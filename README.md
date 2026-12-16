@@ -18,7 +18,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Find file | By part of the name, its capitals (`FTO`), or `folder/name`. | Shift twice, or Ctrl+Shift+G |
 | Find in files | Text search with `git grep`. Enter opens the file at the line. | Ctrl+Shift+S |
 | Recent files | The files opened and written last. Enter goes back to the previous one. | Ctrl+Shift+R |
-| Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the session. The details list reset times, sessions and tokens. | Click the chip left of Files |
+| Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the session. The details list reset times, sessions and tokens, and the kit's installed version with a link to its releases. | Click the chip left of Files |
 
 The three dialogs search this repository, all repositories around it, or one chosen from a side panel (Tab changes the
 scope). Send to Claude puts `path:12-30` into the prompt of the agent's terminal without submitting it.
@@ -62,6 +62,7 @@ folders: `--herdr-home DIR`, `--claude-home DIR`. Remove everything with `python
 | `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
 | The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row uses `ide-tabs` and `md-view` handles file links. |
 | `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s` and `ctrl-shift-r`, each only if it is free |
+| `<herdr home>/herdr-ide-kit.json` | The version installed and the day, shown in the Claude usage dialog |
 | `<claude home>/settings.json` | Adds one `PostToolUse` hook for `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. Sets `statusLine` to the kit's script, which saves the limits, model and effort and prints nothing; a status line you already have is kept and still shows. |
 | `<claude home>/hooks/` | `herdr-recent-file.py` (the hook) and `herdr-usage-statusline.py` (the status line) |
 | `<claude home>/CLAUDE.md` | Appends one rule between `herdr-ide-kit` markers: print Markdown paths as full paths with forward slashes in backticks, which is what Ctrl+click needs |

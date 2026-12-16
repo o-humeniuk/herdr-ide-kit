@@ -4,8 +4,12 @@
 // are added up from the session transcripts by usage.py (in this folder), which this mod runs.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, watchFolder, theme, props, appHome, closeOverlay, checking, window } from "herdr";
+import { exec, watchFolder, readTextFile, theme, props, appHome, closeOverlay, checking, window } from "herdr";
 import { DIR, readJson, usageSet, usageStatus, limits, session, heat, bar, left, clock, pctText } from "./chip.js";
+
+// The kit's version, as its installer recorded it, and where the releases are to compare with.
+const RELEASES = "https://github.com/o-humeniuk/herdr-ide-kit/releases";
+const kitVersion = async () => { try { return JSON.parse(await readTextFile(`${appHome()}/herdr-ide-kit.json`) ?? "null"); } catch { return null; } };
 
 function ago(ms) {
   const m = Math.floor((Date.now() - ms) / 60000);
@@ -19,7 +23,8 @@ const folder = path => (path ?? "").replace(/\\/g, "/").replace(/\/+$/, "").spli
 
 export default class ClaudeUsage extends View {
   init(_props, cx) {
-    this.usage = null; this.busy = false; this.error = "";
+    this.usage = null; this.busy = false; this.error = ""; this.kit = undefined;
+    cx.spawn(async cx => { this.kit = await kitVersion(); cx.notify(); });
     if (checking()) return;
     cx.spawn(async cx => {
       for (;;) {
@@ -139,6 +144,11 @@ export default class ClaudeUsage extends View {
           .child(this.section("By project · last 7 days", t))
           .child(this.projects(t))
           .child(div().flex_none().pt(4).text_size(11.5).text_color(t.dim).child(`Counted from ${usage.transcripts} Claude Code transcripts on this computer. Cache reads are listed apart: they weigh least.`)))
-        .when(!usage, el => el.child(div().flex_none().pt(8).text_color(t.dim).child(this.busy ? "Counting tokens for the first time…" : "No token count yet"))));
+        .when(!usage, el => el.child(div().flex_none().pt(8).text_color(t.dim).child(this.busy ? "Counting tokens for the first time…" : "No token count yet"))))
+      .child(h_flex().h(32).flex_none().px(16).gap(6).items_center().border_t(1).border_color(t.border)
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(this.kit === undefined ? ""
+          : this.kit?.version ? `Herdr IDE kit ${this.kit.version}${this.kit.installed ? ` · installed ${this.kit.installed}` : ""}`
+          : "Herdr IDE kit · version not recorded (installed before 1.4.0)"))
+        .child(button("kit-releases", "Releases", (_e, cx) => cx.open_url(RELEASES))));
   }
 }

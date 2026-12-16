@@ -42,6 +42,8 @@ STATUSLINE = "herdr-usage-statusline.py"
 KEYS = {"shift shift": "mod.open:file-find", "ctrl-shift-g": "mod.open:file-find",
         "ctrl-shift-s": "mod.open:text-find", "ctrl-shift-r": "mod.open:recent-files"}
 KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the text search", "mod.open:recent-files": "the recent files"}
+# In the Herdr home: the version installed, shown by the usage dialog. Beside the mods, so their files stay as built.
+VERSION_FILE = "herdr-ide-kit.json"
 HOOK = "herdr-recent-file.py"
 # The Claude Code tools after which the hook runs: a new file is highlighted, a changed one marked.
 MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
@@ -498,6 +500,13 @@ class Kit:
             sys.exit("Herdr's folder was not found at %s. Install the Herdr desktop app, open it once, and run this "
                      "again (or pass --herdr-home)." % self.home)
 
+    def install_version(self):
+        path = os.path.join(self.home, VERSION_FILE)
+        if (self.read_json(path) or {}).get("version") == VERSION:
+            self.say("ok", "version %s recorded" % VERSION)
+        elif self.act("record version %s in %s" % (VERSION, path)):
+            self.write_json(path, {"version": VERSION, "installed": time.strftime("%Y-%m-%d")})
+
     def install(self):
         self.need_home()
         print("Herdr IDE kit %s -> %s%s\n" % (VERSION, self.home, "   (dry run: nothing is changed)" if self.dry else ""))
@@ -513,6 +522,7 @@ class Kit:
             self.install_statusline()
         if not self.args.no_claude_md:
             self.install_rule()
+        self.install_version()
         self.verify()
         print()
         if self.dry:
@@ -554,6 +564,9 @@ class Kit:
             if os.path.isdir(folder) and self.act("remove mod %s" % mod):
                 self.backup(folder, self.home, "herdr")
                 shutil.rmtree(folder)
+        path = os.path.join(self.home, VERSION_FILE)
+        if os.path.isfile(path) and self.act("delete %s" % path):
+            os.remove(path)
         path = os.path.join(self.claude, "settings.json")
         settings = self.read_json(path)
         if settings:
@@ -636,6 +649,9 @@ class Kit:
         except OSError:
             rule = False
         print("  CLAUDE.md  : %s" % ("rule present" if rule else "no rule"))
+        recorded = self.read_json(os.path.join(self.home, VERSION_FILE)) or {}
+        print("  recorded   : %s" % ("version %s, installed %s" % (recorded.get("version"), recorded.get("installed"))
+                                     if recorded.get("version") else "no version (installed before 1.4.0, or not installed)"))
         return 0
 
 
