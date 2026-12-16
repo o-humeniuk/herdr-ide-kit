@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.3
+
+Files panel, folders added beside the terminal's own:
+
+- A file opened from an added folder is selected there. The project's tree used to be replaced by the file's folder.
+- The list of added folders belongs to the space. It used to be shared by all spaces made in the same folder; each of
+  them starts from that list.
+- The root of a drive (`D:\`) can be added.
+- A folder with more than 500 entries keeps all its sub-folders and says that the list was cut.
+- A folder that is gone shows "Cannot open this folder" instead of its old files.
+- Open sub-folders are kept when you go to another space and come back.
+
 ## 1.2.2
 
 - Files panel: only the rows on screen are drawn. With many folders open the panel used to stop with "This view could
