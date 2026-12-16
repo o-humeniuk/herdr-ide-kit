@@ -13,7 +13,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 |---|---|---|
 | File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. A folder opens in the system's file manager. | Ctrl+click a path in a terminal; `path:12` opens at that line |
 | In the viewer | Find, Markdown outline, diff against the last commit, copy path, send the selected lines to Claude's prompt. | Ctrl+F, Ctrl+F12, Ctrl+D, Ctrl+Shift+C, Ctrl+Enter |
-| Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Click opens a viewer tab; right-click for path actions |
+| Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Double-click opens a file in a viewer tab; right-click for a menu: open, copy path, send to Claude |
 | Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. | "+ Add folder" in the panel's header |
 | Find file | By part of the name, its capitals (`FTO`), or `folder/name`. | Shift twice, or Ctrl+Shift+G |
 | Find in files | Text search with `git grep`. Enter opens the file at the line. | Ctrl+Shift+S |

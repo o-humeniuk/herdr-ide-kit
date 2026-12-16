@@ -3,7 +3,7 @@
 // in viewer tabs, and on a right-click offers to copy a path or send it to the agent.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { openFile, reference, sendToAgent } from "./open.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -263,14 +263,19 @@ async function directory(path, on) {
 
 export default class Files extends View {
   init(_props, cx) {
+    // A copy opened as the right-click menu (see pressRight) is only that.
+    if (props()?.menu) { this.asMenu = true; return; }
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.recent = new Map(); this.dismissed = new Set(); this.revealKey = null; this.revealIndex = -1; this.needScroll = false;
-    this.lastReveal = Date.now(); this.scroll = VirtualListScrollHandle.new(); this.menu = null;
+    this.lastReveal = Date.now(); this.scroll = VirtualListScrollHandle.new();
+    // `picked`: the row clicked last, shown selected; `lastClick` tells a double-click; `panelId` names this copy to
+    // the menu it opens.
+    this.picked = null; this.lastClick = null; this.panelId = `${Date.now()}:${Math.random()}`;
     // Folders added beside the terminal's own, each a tree of its own; `shut` holds the roots folded away.
     this.extras = []; this.extrasFor = null; this.extrasAt = 0; this.opened = new Map(); allRoots(); this.shut = new Set(stored("shut") ?? []);
     this.refresh(cx);
-    cx.timer.every(500, cx => this.refreshIfDue(cx));
+    cx.timer.every(500, cx => { this.answer(cx); this.refreshIfDue(cx); });
     if (checking()) return;
     cx.spawn(async cx => {
       for (;;) {
@@ -334,7 +339,7 @@ export default class Files extends View {
   removeFolder(tree, cx) {
     this.unwatch(tree);
     this.extras = this.extras.filter(x => x !== tree);
-    this.saveExtras(); this.menu = null;
+    this.saveExtras();
     cx.notify();
   }
   // Folds a root away or opens it.
@@ -731,7 +736,7 @@ export default class Files extends View {
   // One row on screen. No handlers here: a virtual list takes its clicks as a whole (press, pressRight).
   row(item, t) {
     if (item.note) return h_flex().h(28).pl(40).pr(12).items_center().text_size(12).text_color(t.dim).child(div().min_w(0).truncate().child(item.note));
-    const { tree, path } = item, picked = this.menu === item.key;
+    const { tree, path } = item, picked = this.picked === item.key;
     if (item.root) {
       // A root: the folder's name, its full path in small type under it.
       const root = tree.root, base = norm(root), name = slashes(root).split("/").pop() || root;
@@ -758,41 +763,69 @@ export default class Files extends View {
       .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
   }
 
-  // A click on a row: a root folds, a folder opens or closes, a file opens.
+  // A click on a row: a root folds, a folder opens or closes, a file is picked and opens on a double-click.
   press(key, cx) {
-    const item = this.byKey?.get(key);
-    this.menu = null;
+    const item = this.byKey?.get(key), now = Date.now();
+    const again = this.lastClick?.key === key && now - this.lastClick.at < 500;
+    this.lastClick = again ? null : { key, at: now };
     if (item?.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; }
     else if (item?.entry?.dir) return this.toggle(item.tree, item.path, cx);
-    else if (item?.entry) return this.open(item.tree, item.path, cx);
-    cx.notify();
-  }
-  // A right-click picks the row for the actions under the tree; a second one lets it go.
-  pressRight(key, cx) {
-    const item = this.byKey?.get(key);
-    this.menu = !item || item.note || this.menu === key ? null : key;
+    else if (item?.entry) { this.picked = key; if (again) return this.open(item.tree, item.path, cx); }
     cx.notify();
   }
 
-  // What can be done with the row picked by a right-click: a strip under the tree.
-  actions(item, t) {
+  // A right-click opens a small menu at the pointer: a copy of this mod (see menuView). It copies paths itself and
+  // asks this panel for the rest (see answer), since a closed menu's own work would be dropped.
+  pressRight(key, cx) {
+    const item = this.byKey?.get(key);
+    if (!item || item.note) return;
     const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
-    const act = (id, label, go) => h_flex().id(`act-${id}`).px(7).h(22).flex_none().rounded(5).items_center().cursor_pointer()
-      .text_size(11).text_color(t.muted).border_1().border_color(t.border).hover(s => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { go(cx); this.menu = null; cx.notify(); }).child(label);
-    return v_flex().flex_none().px(12).pt(7).pb(9).gap(6).border_t(1).border_color(t.border)
-      .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(path || slashes(tree.root)))
-        .child(div().id("act-close").size(18).flex_none().flex().items_center().justify_center().rounded(5).cursor_pointer().text_size(11).text_color(t.dim)
-          .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.menu = null; cx.notify(); }).child("✕")))
-      .child(h_flex().gap(5).items_center()
-        .child(act("copy-path", "Copy path", cx => cx.write_to_clipboard(abs)))
-        .when(Boolean(path), el => el.child(act("copy-relative", "Copy relative", cx => cx.write_to_clipboard(path))))
-        .when(!(tree.main && this.on), el => el.child(act("send-path", "Send to Claude", cx => sendToAgent(cwd => `${reference(abs, cwd)} `, cx))))
-        .when(!path && Boolean(tree.extra), el => el.child(act("remove-root", "Remove folder", cx => this.removeFolder(tree, cx)))));
+    const rows = [item.root ? ["fold", item.shut ? "Expand" : "Collapse"] : item.entry.dir ? ["toggle", item.open ? "Collapse" : "Expand"] : ["open", "Open"],
+      ["copy", "Copy path"]];
+    if (path) rows.push(["copy-relative", "Copy relative path"]);
+    if (!(tree.main && this.on)) rows.push(["send", "Send to Claude"]);
+    if (!path && tree.extra) rows.push(["remove", "Remove folder"]);
+    this.picked = key;
+    openOverlay({ mod: "claude-files", kind: "popup", width: 190, height: rows.length * 27 + 12,
+      props: { menu: { rows, key, abs, path, from: this.panelId } } });
+    cx.notify();
+  }
+
+  // The menu copy's view.
+  menuView(t) {
+    const { menu, overlay } = props();
+    const go = (op, cx) => {
+      if (op === "copy") cx.write_to_clipboard(menu.abs);
+      else if (op === "copy-relative") cx.write_to_clipboard(menu.path);
+      else setShared("claude-files", { ...(shared("claude-files") ?? {}), ask: { id: `${Date.now()}:${Math.random()}`, to: menu.from, op, key: menu.key } });
+      closeOverlay(overlay);
+    };
+    return v_flex().id("files-menu").size_full().p(5).gap(1).text_color(t.foreground).text_size(12.5)
+      .children(menu.rows.map(([op, label]) => h_flex().id(`menu-${op}`).h(26).flex_none().px(9).rounded(5).items_center().cursor_pointer()
+        .hover(s => s.bg(t.hover)).when(op === "remove", el => el.text_color(t.ansi1)).on_click((_e, cx) => go(op, cx)).child(label)));
+  }
+
+  // What the menu asked for: only the panel that opened it acts, once, and not on an old request.
+  answer(cx) {
+    const ask = shared("claude-files")?.ask;
+    if (!ask || ask.to !== this.panelId || ask.id === this.answered) return;
+    this.answered = ask.id;
+    const item = this.byKey?.get(ask.key);
+    if (!item || Date.now() - parseInt(ask.id, 10) > 10000) return;
+    const { tree, path } = item;
+    if (ask.op === "open") this.open(tree, path, cx);
+    else if (ask.op === "toggle") this.toggle(tree, path, cx);
+    else if (ask.op === "fold") { this.fold(tree.root, !item.shut); this.extrasAt = 0; }
+    else if (ask.op === "remove") this.removeFolder(tree, cx);
+    else if (ask.op === "send") {
+      const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
+      sendToAgent(cwd => `${reference(abs, cwd)} `, cx);
+    }
+    cx.notify();
   }
 
   render(cx) {
+    if (this.asMenu) return this.menuView(theme());
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const viewedFile = location().file ?? null, viewedKey = viewedFile ? norm(viewedFile) : null;
@@ -805,7 +838,6 @@ export default class Files extends View {
     const items = !this.file && this.root ? this.flatten() : [];
     this.byKey = new Map(items.map(item => [item.key, item]));
     if (this.needScroll && this.revealIndex >= 0) { this.scroll.scroll_to_item(this.revealIndex, "center"); this.needScroll = false; }
-    const picked = this.menu ? this.byKey.get(this.menu) : null;
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
@@ -827,7 +859,6 @@ export default class Files extends View {
           .on_item_secondary_click((key, _e, cx) => this.pressRight(key, cx)))
         .child(Scrollbar.vertical("files-rows").viewport_from_layout().absolute().inset_0())))
       .when(!this.file && (this.limited || (!this.on && this.extras.some(x => x.limited))), el => el.child(div().flex_none().px(14).py(5).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))
-      .when(!this.file && Boolean(picked), el => el.child(this.actions(picked, t)))
       .when(Boolean(this.file), el => el.child(this.code
         ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
         : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
