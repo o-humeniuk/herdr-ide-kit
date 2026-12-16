@@ -1,0 +1,53 @@
+# Makes the GitHub release of a version tag, after checking that the tag carries the installer it names.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  # For a tag that was pushed before this workflow existed.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag, for example v1.2.2"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Check the installer against the manifest
+        run: |
+          python3 - "$TAG" <<'EOF'
+          import hashlib, json, sys
+          tag = sys.argv[1]
+          manifest = json.load(open("dist/manifest.json", encoding="utf-8"))
+          prompt = open("dist/INSTALL-PROMPT.txt", encoding="utf-8").read()
+          if tag != "v" + manifest["version"]:
+              sys.exit("tag %s, but dist/manifest.json is version %s" % (tag, manifest["version"]))
+          if hashlib.sha256(open("dist/herdr-ide-kit.py", "rb").read()).hexdigest() != manifest["sha256"]:
+              sys.exit("dist/herdr-ide-kit.py does not have the sha256 of dist/manifest.json")
+          if manifest["sha256"] not in prompt or "/%s/dist/herdr-ide-kit.py" % tag not in prompt:
+              sys.exit("dist/INSTALL-PROMPT.txt names another installer")
+          print("%s: installer, manifest and install prompt agree" % tag)
+          EOF
+
+      - name: Take the notes from the changelog
+        run: |
+          awk -v v="${TAG#v}" '$0 == "## " v { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no entry for ${TAG#v}"; exit 1; }
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$TAG" dist/herdr-ide-kit.py dist/INSTALL-PROMPT.txt dist/manifest.json
+          --verify-tag --title "Herdr IDE kit ${TAG#v}" --notes-file notes.md

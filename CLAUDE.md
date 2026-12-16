@@ -87,6 +87,34 @@ These cost a day each to find. Keep to them.
   least possible, and keep what was there: a taken key is left alone, an existing status line still runs.
 - Never edit Herdr's own layouts or mods. A personal copy of the layout is made and changed instead.
 
+## Issues, branches and versions
+
+GitHub Flow with version tags: `main` is what the next release is built from, and every change reaches it through a
+pull request.
+
+- A change starts from a GitHub issue, labelled `bug` or `enhancement`.
+- Work on a branch from `main`: `fix/<issue>-<short-name>` or `feat/<issue>-<short-name>`; `docs/...` and
+  `chore/...` for changes that need no issue.
+- A mod is still changed live first and then pulled into the branch. `pull.py` brings every live change at once, so
+  finish one branch before starting the next.
+- Open a pull request into `main` with `Fixes #<issue>` in its text. It carries one commit, no `dist/` and no
+  version number: those belong to the release.
+- Merge it from the clone, never with GitHub's button or API, which write the account's own e-mail into the commit:
+  `git merge --ff-only <branch>` on `main`, push `main`, delete the branch. GitHub then shows it as merged.
+- Versions are `X.Y.Z`: a fix raises Z, a new feature Y, a change that needs a manual step from its user X.
+
+## Working without asking
+
+The maintainer's Claude Code sessions run this project end to end. Do not ask before each step:
+
+- file and close issues, make branches, commit, push, open and merge pull requests, delete merged branches;
+- build, tag and push a release once its checks pass, then confirm that the tag's download has the manifest's sha256.
+
+Ask only before what cannot be taken back or reaches other people: deleting a repository, a tag or a release,
+rewriting pushed history, changing who can see something, and publishing the share page (`src/page.py`).
+
+The rules for the person's Herdr window stay as they are: never the pointer or keys there, tests in a second window.
+
 ## Build and release
 
 ```
@@ -94,10 +122,12 @@ python src/pull.py
 python src/build.py --version X.Y.Z
 ```
 
-1. Add the version to `CHANGELOG.md`.
-2. Commit, tag `vX.Y.Z`, push the branch and the tag. `dist/INSTALL-PROMPT.txt` downloads the installer from that tag
-   and checks its sha256, so a version without its tag cannot be installed from the prompt.
-3. `build.py` stops when a file carries a personal path (`C:/Users/...`, `/home/...`). Screenshots in `docs/img/`
+1. On `main`, with the pull requests of the version merged: add the version to `CHANGELOG.md` and build.
+2. Commit as `Herdr IDE kit X.Y.Z`, tag `vX.Y.Z`, push `main` and the tag. `dist/INSTALL-PROMPT.txt` downloads the
+   installer from that tag and checks its sha256, so a version without its tag cannot be installed from the prompt.
+3. The pushed tag runs `.github/workflows/release.yml`: it stops when the tag, `dist/manifest.json` and the
+   installer's sha256 disagree, and else makes the GitHub release with the changelog entry and the installer.
+4. `build.py` stops when a file carries a personal path (`C:/Users/...`, `/home/...`). Screenshots in `docs/img/`
    show a sample project only, never a real one.
 
 `src/page.py` writes a share page into `page/` for a place that serves static files. `page/` and `artifact.json` are
