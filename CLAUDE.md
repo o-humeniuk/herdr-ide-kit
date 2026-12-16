@@ -96,9 +96,11 @@ These cost a day each to find. Keep to them.
 GitHub Flow with version tags: `main` is what the next release is built from, and every change reaches it through a
 pull request.
 
-- A change starts from a GitHub issue, labelled `bug` or `enhancement`.
-- Work on a branch from `main`: `fix/<issue>-<short-name>` or `feat/<issue>-<short-name>`; `docs/...` and
-  `chore/...` for changes that need no issue.
+- Every change starts from a GitHub issue, labelled `bug`, `enhancement` or `documentation`; documentation and build
+  changes too. A follow-up fix names the issue it follows (`Refs #<issue>`). File the issue before the work, and one
+  for a rule the maintainer gives along the way.
+- Work on a branch from `main`: `fix/<issue>-<short-name>`, `feat/<issue>-<short-name>`, `docs/<issue>-...` or
+  `chore/<issue>-...`.
 - A mod is still changed live first and then pulled into the branch. `pull.py` brings every live change at once, so
   finish one branch before starting the next.
 - Open a pull request into `main` with `Fixes #<issue>` in its text. It carries one commit, no `dist/` and no
