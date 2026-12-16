@@ -101,6 +101,18 @@ pull request.
   carries no `dist/` and no version number: those belong to the release.
 - Versions are `X.Y.Z`: a fix raises Z, a new feature Y, a change that needs a manual step from its user X.
 
+## Working without asking
+
+The maintainer's Claude Code sessions run this project end to end. Do not ask before each step:
+
+- file and close issues, make branches, commit, push, open and squash-merge pull requests, delete merged branches;
+- build, tag and push a release once its checks pass, then confirm that the tag's download has the manifest's sha256.
+
+Ask only before what cannot be taken back or reaches other people: deleting a repository, a tag or a release,
+rewriting pushed history, changing who can see something, and publishing the share page (`src/page.py`).
+
+The rules for the person's Herdr window stay as they are: never the pointer or keys there, tests in a second window.
+
 ## Build and release
 
 ```
