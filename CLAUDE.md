@@ -62,6 +62,8 @@ These cost a day each to find. Keep to them.
 - **Every process start is paid for.** On Windows PowerShell takes 0.5 s or more to start, Python 0.17 s, Git's
   `usr/bin/ls.exe` 0.03 s. List many folders in one run. Herdr has no folder listing of its own for mods.
 - **`exec` rejects when the program cannot start**, and has a timeout (30 s by default). Always pass one, and catch.
+- **`localStorage` can read empty in a task.** A read in a `cx.spawn` task that has waited came back `undefined` some
+  60 ms after a switch to a viewer tab. Read it in `init`, keep the value, and write from the kept value.
 - **Hide vs reload.** Hiding a panel or switching tabs keeps the copy; saving one of the mod's files reloads it.
 
 ## Testing without disturbing the user
