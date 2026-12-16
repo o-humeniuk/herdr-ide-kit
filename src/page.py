@@ -21,6 +21,7 @@ def main():
     with open(os.path.join(root, "src", "page.template.html"), encoding="utf-8") as f:
         page = f.read()
     page = (page.replace("@PROMPT_JSON@", json.dumps(prompt.fill(root, "artifact")).replace("<", "\\u003c"))
+            .replace("@REPO@", prompt.REPO).replace("@REPO_NAME@", prompt.REPO.split("://")[1])
             .replace("@VERSION@", manifest["version"]).replace("@SHA256@", manifest["sha256"])
             .replace("@KB@", str(round(manifest["bytes"] / 1024))))
     out = os.path.join(root, "page")

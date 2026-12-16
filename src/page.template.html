@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Herdr IDE kit</title>
-<meta name="claude:search" content="Install page for the Herdr IDE kit, a set of mods for the Herdr desktop app used with Claude Code: a Markdown and code viewer opened by Ctrl+click on a path and line, with outline, git diff and send to Claude; a Files panel with file-type icons, folder roots and marks on new and changed files; dialogs to find a file by name, find text in files and switch between recent files; and a chip in the tab row with the Claude Code plan limits, model and effort. The page shows screenshots, explains each part and its shortcuts, gives a prompt to paste into Claude Code so it installs the kit, lists what the installer changes, and offers the single-file Python installer to download or copy.">
+<meta name="claude:search" content="Install page for the Herdr IDE kit, mods for the Herdr desktop app used with Claude Code: a Markdown and code viewer opened by Ctrl+click on a path, a Files panel with file icons, folder roots and git marks, dialogs to find a file, find text and switch between recent files, and a chip with the Claude Code plan limits. The page shows screenshots, lists each part with its shortcuts, gives a prompt to paste into Claude Code, and offers the single-file Python installer to download or copy. It links to the GitHub repository, where later versions are released.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -45,6 +45,7 @@ a { color: var(--accent); }
 section { display: flex; flex-direction: column; gap: 0.9rem; }
 .lede { font-size: 1.1rem; color: var(--quiet); max-width: 40rem; }
 .meta { font: 400 0.8rem/1.5 var(--mono); color: var(--quiet); overflow-wrap: anywhere; }
+.note { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0.8rem 1rem; font-size: 0.94rem; overflow-wrap: anywhere; }
 code, kbd, pre { font-family: var(--mono); font-size: 0.86em; }
 code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; }
 kbd { display: inline-block; padding: 0.05em 0.45em; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--panel); white-space: nowrap; }
@@ -91,6 +92,7 @@ dialog.zoom img { display: block; border-radius: 8px; }
       <h1>Herdr IDE kit</h1>
       <p class="lede">Open, browse and search files in the Herdr desktop app the way you do in an IDE, next to your Claude Code sessions. Plan limits, model and effort stay in view in the tab row. Six mods, two small Claude Code scripts, one installer.</p>
       <p class="meta">version @VERSION@ · tested with herdr-app 0.1.21 on Windows 11 · installer @KB@ KB</p>
+      <p class="note">Version @VERSION@ is the last one on this page. Later versions are released on GitHub only: <a href="@REPO@">@REPO_NAME@</a>. Each <a href="@REPO@/releases">release</a> there has the installer and the prompt for Claude Code. The source and the issue list are there too.</p>
     </section>
   </header>
 
