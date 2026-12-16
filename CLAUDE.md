@@ -111,11 +111,15 @@ pull request.
 
 The maintainer's Claude Code sessions run this project end to end. Do not ask before each step:
 
-- file and close issues, make branches, commit, push, open and merge pull requests, delete merged branches;
-- build, tag and push a release once its checks pass, then confirm that the tag's download has the manifest's sha256.
+- file and close issues, make branches, commit, push, open and merge pull requests, delete merged branches.
+
+A release (version, build, tag) is made only when the maintainer asks for it: merged changes wait on `main` until then.
+Once asked, build, tag and push it without further questions and confirm that the tag's download has the manifest's
+sha256.
 
 Ask only before what cannot be taken back or reaches other people: deleting a repository, a tag or a release,
-rewriting pushed history, changing who can see something, and publishing the share page (`src/page.py`).
+rewriting pushed history, changing who can see something, and publishing the share page (`src/page.py`). Since 1.2.3
+the share page is no longer updated: releases are on GitHub only.
 
 The rules for the person's Herdr window stay as they are: never the pointer or keys there, tests in a second window.
 

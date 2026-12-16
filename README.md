@@ -11,7 +11,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 
 | Part | What it does | How |
 |---|---|---|
-| File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. | Ctrl+click a path in a terminal; `path:12` opens at that line |
+| File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. A folder opens in the system's file manager. | Ctrl+click a path in a terminal; `path:12` opens at that line |
 | In the viewer | Find, Markdown outline, diff against the last commit, copy path, send the selected lines to Claude's prompt. | Ctrl+F, Ctrl+F12, Ctrl+D, Ctrl+Shift+C, Ctrl+Enter |
 | Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Click opens a viewer tab; right-click for path actions |
 | Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. | "+ Add folder" in the panel's header |
@@ -70,8 +70,10 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 
 ## Good to know
 
-- Ctrl+click on a code file path opens the viewer instead of the system's program for that file type. Remove `md-view`
-  from `link_handlers` in the layout to get the old behaviour back.
+- Ctrl+click on a file path opens the viewer instead of the system's program for that file type, as a click in the
+  Files panel does. Images, PDFs, Office documents, archives, media and programs still go to the system's program. A
+  folder opens in Explorer, Finder or the Linux file manager. Remove `md-view` from `link_handlers` in the layout to
+  get Herdr's own handling back.
 - A personal layout and an edited `keys.json` no longer receive Herdr's updates to its own layout and default keys.
 - `claude-files` is a changed copy of Herdr's Files mod as of 0.1.21: later changes to Herdr's own do not reach it.
 - `ide-tabs` is made from Herdr's `sheet-tabs` at install. After a Herdr update run install again. When the tab row

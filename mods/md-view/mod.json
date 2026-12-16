@@ -3,11 +3,7 @@
   "link_handlers": [
     {
       "kind": "file",
-      "pattern": "(?i)\\.(md|markdown|txt|log|java|kt|kts|groovy|gradle|scala|py|go|rb|php|lua|rs|c|h|cpp|cs|js|mjs|cjs|jsx|ts|tsx|json|jsonc|json5|xml|xsd|xsl|wsdl|bpmn|rptdesign|html|htm|jsp|ftl|vue|css|scss|less|yaml|yml|toml|properties|ini|conf|cfg|sql|drl|sh|bash|ps1|bat|cmd|tf|tfvars|hcl|csv|svg|patch|diff)$"
-    },
-    {
-      "kind": "file",
-      "pattern": "(?i)(^|/)(dockerfile|makefile|jenkinsfile)[^/]*$"
+      "pattern": "."
     }
   ],
   "focusable": true
