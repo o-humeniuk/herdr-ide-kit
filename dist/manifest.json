@@ -1,7 +1,7 @@
 {
-  "version": "1.2.3",
-  "sha256": "f833b5271d90f1a526b38bebf2f9548d931010c7f3faa797e3201f9c59bdfcb2",
-  "bytes": 195262,
+  "version": "1.3.0",
+  "sha256": "0808703ea0435743c4ad8d6314bb9908a39ca23d3677ab08dfc1bc98dbf0d837",
+  "bytes": 199522,
   "files": {
     "mods/md-view/link.js": 306,
     "mods/md-view/main.js": 29163,
@@ -11,7 +11,7 @@
     "mods/claude-files/chevron-right.svg": 275,
     "mods/claude-files/file.svg": 302,
     "mods/claude-files/folder.svg": 373,
-    "mods/claude-files/main.js": 44804,
+    "mods/claude-files/main.js": 48951,
     "mods/claude-files/mod.json": 90,
     "mods/claude-files/open.js": 4682,
     "mods/file-find/main.js": 37188,

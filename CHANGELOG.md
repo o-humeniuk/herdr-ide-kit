@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+Files panel, folders added beside the terminal's own:
+
+- A change on disk shows at once: the first eight added folders are watched. A drive root and further folders are
+  still read every 10 seconds.
+- A folder that holds several repositories gets git marks for the open ones, up to eight.
+- Little work on battery: nothing is read while Herdr is not the window in front, a folder that keeps changing is read
+  less often, and repositories are found from the folder listing without starting git.
+
 ## 1.2.3
 
 Files panel, folders added beside the terminal's own:
