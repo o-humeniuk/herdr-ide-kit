@@ -86,7 +86,10 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 - Text search needs 3 letters, takes at most 20 lines from one file and shows the first 120 lines.
 - The viewer shows text files up to Herdr's 1 MiB read limit. Its own keys work while it has the keyboard, not while
   a terminal has it.
-- Added folders in the Files panel are kept per space, on this computer.
+- Added folders in the Files panel are kept per space, on this computer. The first eight are watched, so a change
+  on disk shows at once; a drive root and any further folders are read again every 10 seconds. Nothing is read while
+  Herdr is not the window in front.
+- An added folder that holds several repositories gets git marks for the open ones (up to eight).
 
 ## Repository
 

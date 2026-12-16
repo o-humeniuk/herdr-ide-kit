@@ -76,6 +76,8 @@ These cost a day each to find. Keep to them.
   the first window, so make a test space first (`space.new` with `focus: false`) and point the copy's `view.json`
   `active` at it. Set `"frame.welcomed": "finished"` in the copy's `shared.json`, or the welcome dialog covers it.
   Close the window and the test spaces afterwards.
+- A minimized test window may not be drawn (seen on battery), so a mod's state from its last render goes stale, and
+  its `window().active` follows what the person does in their own window. A test driver makes what it needs itself.
 - To exercise a handler without a click, call the method from a `cx.spawn` in a scratch copy and show the result in
   the view.
 - Test the installer against scratch folders: `--herdr-home DIR --claude-home DIR`. Install twice (the second run

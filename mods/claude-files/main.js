@@ -142,6 +142,13 @@ const rootsOf = () => {
   const all = allRoots(), space = spaces().find(s => s.active);
   return (all[space?.id ?? ""] ?? all[norm(space?.folder || "")] ?? []).map(slashes);
 };
+// An added folder as a tree. `changes` counts what its watch saw since the tree was read last.
+// `tops` holds its folders whose listing has a .git: the tops of repositories.
+const added = (root, folders) => ({ root, entries: new Map(), folders: new Set(folders), pending: new Set(), marks: {}, tops: new Set(), dueAt: 0, watchAt: 0, changes: 0, extra: true });
+// Herdr keeps 64 folder watches for all mods together: the first added folders get one, the rest wait for the timer.
+const WATCHED = 8;
+// An added folder that only holds repositories: so many of the open ones are asked for their git status.
+const REPOS = 8;
 
 // Windows: PowerShell takes half a second or more to start, for every folder listed. The `ls` that comes with Git
 // starts in about 30 ms and lists many folders in one run; PowerShell stays as the way when it is not there.
@@ -184,7 +191,9 @@ async function listMany(paths) {
       const name = line.endsWith("\r") ? line.slice(0, -1) : line;
       if (!name) continue;
       if (part.length > 1 && name.endsWith(":") && wanted.has(name.slice(0, -1))) { current = name.slice(0, -1); out.set(current, []); continue; }
-      if (!current || name === ".git/" || name === ".git") continue;
+      if (!current) continue;
+      // Not shown, but it says the folder is the top of a repository (a .git file for a worktree or a submodule).
+      if (name === ".git/" || name === ".git") { out.get(current).git = true; continue; }
       // Every folder is kept and one file more than is shown: the cut comes later, after folders are put first.
       const list = out.get(current), dir = name.endsWith("/"), seen = files.get(current) ?? 0;
       if (dir ? list.length < TOTAL : seen <= PER_FOLDER) list.push(dir ? { name: name.slice(0, -1), dir } : { name, dir });
@@ -236,7 +245,7 @@ async function directory(path, on) {
     return Array.isArray(result) ? result : [result];
   };
   if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
-  const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
+  const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && { printf "g\\0.git\\0"; continue; }; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
   let r;
   try { r = await exec("sh", ["-c", script, "files", path], { on }); }
   catch (e) {
@@ -245,7 +254,10 @@ async function directory(path, on) {
   }
   if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
   const fields = r.stdout.split("\0"), out = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) out.push({ name: fields[i + 1], dir: fields[i] === "d" });
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    if (fields[i] === "g") out.git = true;
+    else out.push({ name: fields[i + 1], dir: fields[i] === "d" });
+  }
   return out;
 }
 
@@ -291,9 +303,9 @@ export default class Files extends View {
     // The open folders of the space that is left are kept, as they are for the terminal's own tree.
     if (this.extrasFor !== null && this.extrasFor !== key) this.opened.set(this.extrasFor, new Map(this.extras.map(x => [x.root, x.folders])));
     const opened = this.opened.get(key);
-    this.extras = list.map(root => (this.extrasFor === key && this.extras.find(x => x.root === root))
-      || { root, entries: new Map(), folders: new Set(opened?.get(root)), pending: new Set(), marks: {}, dueAt: 0, extra: true });
-    this.extrasFor = key; this.extrasAt = 0;
+    const next = list.map(root => (this.extrasFor === key && this.extras.find(x => x.root === root)) || added(root, opened?.get(root)));
+    for (const tree of this.extras) if (!next.includes(tree)) this.unwatch(tree);
+    this.extras = next; this.extrasFor = key; this.extrasAt = 0;
   }
   saveExtras() {
     // An empty list is kept too: without it the list of the start folder would come back.
@@ -310,7 +322,7 @@ export default class Files extends View {
         const root = slashes(picked);
         if (this.extrasFor !== project()) this.syncExtras();
         if (norm(root) !== norm(this.root ?? "") && !this.extras.some(x => norm(x.root) === norm(root))) {
-          this.extras.push({ root, entries: new Map(), folders: new Set(), pending: new Set(), marks: {}, dueAt: 0, extra: true });
+          this.extras.push(added(root));
           this.saveExtras();
         }
         this.fold(root, false);
@@ -320,13 +332,17 @@ export default class Files extends View {
     });
   }
   removeFolder(tree, cx) {
+    this.unwatch(tree);
     this.extras = this.extras.filter(x => x !== tree);
     this.saveExtras(); this.menu = null;
     cx.notify();
   }
   // Folds a root away or opens it.
   fold(root, shut) {
+    const was = this.shut.has(norm(root));
     if (shut) this.shut.add(norm(root)); else this.shut.delete(norm(root));
+    // A folded folder is not watched; opened again, it is read at once.
+    if (was !== shut) for (const tree of this.extras) if (norm(tree.root) === norm(root)) { if (shut) this.unwatch(tree); else tree.dueAt = 0; }
     localStorage.setItem("shut", JSON.stringify([...this.shut]));
   }
 
@@ -335,16 +351,61 @@ export default class Files extends View {
     if (!this.extras.includes(tree) || (path && !tree.folders.has(path))) return;
     tree.entries.set(path, [...entries].sort(byKind).slice(0, PER_FOLDER));
     if (entries.length > PER_FOLDER) tree.limited = true;
+    if (entries.git) tree.tops.add(path); else tree.tops.delete(path);
   }
 
-  // Lists the added folders again, and their git marks: when one is due, and not more often than its git status allows.
+  // The open folders of a tree that are the top of a repository, the highest first.
+  reposIn(tree) {
+    const tops = [];
+    for (const path of [...tree.tops].filter(p => p && tree.folders.has(p)).sort((a, b) => a.split("/").length - b.split("/").length)) {
+      if (tops.length >= REPOS) break;
+      if (!tops.some(top => path.startsWith(top + "/"))) tops.push(path);
+    }
+    return tops;
+  }
+
+  // An added folder is watched like the terminal's own, so that a change shows at once. The timer stays: a watch
+  // can be refused, and only the first few folders get one.
+  // A whole drive is not watched: every file written on it would wake the panel.
+  watchExtra(tree, cx) {
+    if (tree.watch || /^([a-z]:)?\/$/i.test(tree.root) || this.extras.filter(x => x.watch).length >= WATCHED) return;
+    const watch = tree.watch = {};
+    cx.spawn(async cx => {
+      try {
+        while (tree.watch === watch) {
+          watch.pending = watchFolder(tree.root);
+          const paths = await watch.pending;
+          if (tree.watch !== watch) return;
+          // Nothing changed: the watch was taken back. Not asked again at once.
+          if (!paths.length) { await cx.sleep(1000); continue; }
+          if (!tree.changes) tree.changedAt = Date.now();
+          tree.changes += 1;
+          this.refreshIfDue(cx);
+        }
+      } catch { if (tree.watch === watch) tree.watch = null; }
+    });
+  }
+  unwatch(tree) {
+    tree.watch?.pending?.cancel();
+    tree.watch = null; tree.changes = 0;
+  }
+
+  // Lists the added folders again, and their git marks: when a watch saw a change or the folder's time has come, and
+  // not more often than its git status allows.
   refreshExtras(cx) {
     for (const tree of this.extras) {
-      if (tree.loading || Date.now() < tree.dueAt || this.shut.has(norm(tree.root))) continue;
-      tree.loading = true;
+      const now = Date.now(), changed = tree.changes > 0 && now >= tree.watchAt;
+      if (tree.loading || (now < tree.dueAt && !changed && !tree.again) || this.shut.has(norm(tree.root))) continue;
+      tree.loading = true; tree.again = false;
+      // Changes that follow one another are answered at a growing distance: a folder that never rests (a drive, a
+      // build's output) must not be read all the time.
+      tree.hurry = changed && tree.changedAt - (tree.doneAt ?? 0) < 3000 ? Math.min((tree.hurry ?? 0) + 1, 4) : 0;
+      const seen = tree.changes;
       cx.spawn(async cx => {
         const started = Date.now();
+        let spent = 0;
         try {
+          this.watchExtra(tree, cx);
           if (localWindows(null)) await listAhead(["", ...tree.folders].map(path => path ? under(tree.root, path) : tree.root));
           tree.limited = false;
           for (const path of ["", ...tree.folders]) {
@@ -356,16 +417,26 @@ export default class Files extends View {
           cx.notify();
           if (localWindows(null)) { const paths = this.closed(tree); cx.spawn(() => readAhead(paths)); }
           const marks = {};
+          const read = async at => {
+            const asked = Date.now(), status = await exec("git", STATUS, { cwd: at }).catch(() => null);
+            spent = Math.max(spent, Date.now() - asked);
+            if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) marks[norm(under(at, entry.slice(3)))] = markOf(entry.slice(0, 2));
+          };
           const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: tree.root }).catch(() => null);
-          if (top?.code === 0) {
-            const root = top.stdout.trim(), status = await exec("git", STATUS, { cwd: root }).catch(() => null);
-            if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) marks[norm(under(root, entry.slice(3)))] = markOf(entry.slice(0, 2));
-          }
+          tree.inRepo = top?.code === 0;
+          if (tree.inRepo) await read(top.stdout.trim());
+          // No repository around the folder: the open folders that are one are asked, each for itself.
+          else await Promise.all(this.reposIn(tree).map(path => read(under(tree.root, path))));
           tree.marks = marks; tree.error = null;
         } catch { tree.error = "Cannot open this folder"; tree.entries = new Map(); tree.marks = {}; }
         finally {
-          tree.loading = false; tree.loaded = true;
-          tree.dueAt = Date.now() + Math.max(10000, Math.min(60000, 5 * (Date.now() - started)));
+          const done = Date.now(), took = done - started;
+          tree.loading = false; tree.loaded = true; tree.doneAt = done;
+          // What the watch saw while the tree was read is read once more.
+          if (tree.changes === seen) tree.changes = 0; else tree.changedAt = done;
+          tree.dueAt = done + Math.max(10000, Math.min(60000, 5 * took));
+          // A slow git status is not asked for again at once, as for the terminal's own folder.
+          tree.watchAt = done + Math.max(500 << tree.hurry, spent < 500 ? 0 : Math.min(60000, 5 * spent));
           cx.notify();
         }
       });
@@ -427,7 +498,7 @@ export default class Files extends View {
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
     if (!active) return;
     const now = Date.now();
-    if (!this.on && this.extras.length && now >= this.extrasAt) { this.extrasAt = now + 2000; this.refreshExtras(cx); }
+    if (!this.on && this.extras.length && (now >= this.extrasAt || this.extras.some(x => x.changes))) { this.extrasAt = now + 2000; this.refreshExtras(cx); }
     if (this.loading) return;
     if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
   }
@@ -576,7 +647,10 @@ export default class Files extends View {
         const context = this.context;
         pending.add(path);
         cx.spawn(async cx => {
-          try { await (tree.main ? this.loadFolder(path, context) : this.loadIn(tree, path)); }
+          try {
+            await (tree.main ? this.loadFolder(path, context) : this.loadIn(tree, path));
+            if (!tree.main && tree.loaded && !tree.inRepo && tree.tops.has(path)) { tree.again = true; this.extrasAt = 0; }
+          }
           catch (e) { if (!tree.main || this.current(context)) this.error = message(e); }
           finally { if (!tree.main || this.context === context) pending.delete(path); cx.notify(); }
           if (local && localWindows(null)) { const paths = this.closed(tree, path); cx.spawn(() => readAhead(paths)); }
