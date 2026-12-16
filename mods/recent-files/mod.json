@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "title": "Recent files",
+  "overlay": {
+    "kind": "dialog",
+    "width": 760,
+    "height": 480
+  },
+  "palette": [
+    {
+      "title": "Recent files",
+      "command": "mod.open",
+      "args": {
+        "name": "recent-files"
+      },
+      "words": "recent switch last opened files"
+    }
+  ]
+}

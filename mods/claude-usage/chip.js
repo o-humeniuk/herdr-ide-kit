@@ -1,0 +1,111 @@
+// Claude Code's plan limits as a chip for the tab row, left of the Files button: the model and effort of the session
+// in front, and the 5-hour and 7-day limits, each a small bar running from green to red. A click opens the details.
+// Shared by the claude-usage mod and the tab row: the kit copies this file into its copy of the tab row.
+import { div } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { readTextFile, watchFolder, home, run, checking, focused } from "herdr";
+
+export const DIR = () => `${home()}/.claude/run/herdr-usage`;
+const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// What the status line saved last. Module state: every copy of the view shows the same.
+let status = null;
+export const usageStatus = () => status;
+export function usageSet(value) { status = value; }
+export async function readJson(name) {
+  try { return JSON.parse(await readTextFile(`${DIR()}/${name}`) ?? "null"); } catch { return null; }
+}
+
+// Keeps the status fresh for the view that called it: on every change of the folder, and once a minute for the clock.
+export function usageStart(cx) {
+  if (checking()) return;
+  cx.spawn(async cx => {
+    for (;;) {
+      status = await readJson("status.json") ?? status;
+      cx.notify();
+      try { await watchFolder(DIR()); } catch { await cx.sleep(15000); }
+    }
+  });
+  cx.timer.every(60000, cx => cx.notify());
+}
+
+// Green at 0, yellow in the middle, red at 1.
+export function heat(share) {
+  const h = 125 * (1 - Math.min(1, Math.max(0, share))), s = 0.64, l = 0.46;
+  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : [0, c, x];
+  return "#" + [r, g, b].map(v => Math.round((v + m) * 255).toString(16).padStart(2, "0")).join("");
+}
+
+// One window of the plan: how much is used, and when it starts over. A window whose reset time has passed is empty.
+function limit(w) {
+  if (!w || typeof w.used_percentage !== "number") return null;
+  const reset = typeof w.resets_at === "number" && w.resets_at > 0 ? w.resets_at : null;
+  return reset !== null && reset * 1000 <= Date.now() ? { pct: 0, reset: null } : { pct: Math.max(0, Math.min(100, w.used_percentage)), reset };
+}
+export const limits = (s = status) => ({ five: limit(s?.rate_limits?.five_hour), seven: limit(s?.rate_limits?.seven_day), at: s?.at ?? null });
+
+// The session to name: the latest one working in the focused terminal's folder, else the latest of all.
+export function session(s = status) {
+  const list = Object.values(s?.sessions ?? {}).filter(x => x && typeof x.at === "number");
+  if (!list.length) return null;
+  const norm = p => (p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  let cwd = "";
+  try { cwd = norm(focused()?.cwd); } catch { }
+  const here = cwd ? list.filter(x => norm(x.cwd) === cwd || norm(x.project) === cwd) : [];
+  return (here.length ? here : list).reduce((a, b) => b.at > a.at ? b : a);
+}
+// "Fable 5.2 · high"
+export function sessionText(one) {
+  return one ? [one.model, one.effort].filter(Boolean).join(" · ") : "";
+}
+
+const two = n => String(n).padStart(2, "0");
+// "2h 10m", "45m", "3d 4h": the time until `reset` (epoch seconds).
+export function left(reset) {
+  if (!reset) return "";
+  const s = Math.max(0, reset - Date.now() / 1000), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${two(m)}m` : `${Math.max(1, m)}m`;
+}
+// "14:30" today, else "Thu 09:00".
+export function clock(reset) {
+  const at = new Date(reset * 1000), time = `${two(at.getHours())}:${two(at.getMinutes())}`;
+  return at.toDateString() === new Date().toDateString() ? time : `${WEEKDAY[at.getDay()]} ${time}`;
+}
+export const pctText = pct => `${Math.round(pct)}%`;
+
+// A bar of `cells` pieces, each colored by its place from green to red, lit up to `pct`.
+export function bar(pct, cells, width, height, t) {
+  const lit = pct <= 0 ? 0 : Math.max(1, Math.round(pct / 100 * cells));
+  const piece = i => div().flex_1().h(height).rounded(1).bg(i < lit ? heat(i / (cells - 1)) : t.border);
+  return h_flex().gap(1).items_center().when(width > 0, el => el.w(width).flex_none()).when(!width, el => el.flex_1().min_w(0))
+    .children(Array.from({ length: cells }, (_x, i) => piece(i)));
+}
+
+// The chip's widths, widest first: with the model, the two bars alone, the two numbers alone.
+const FULL = 318, BARS = 190, NUMBERS = 116;
+// The widest chip that fits into `room` px, 0 for none.
+export function usageWidth(room) {
+  return room >= FULL ? FULL : room >= BARS ? BARS : room >= NUMBERS ? NUMBERS : 0;
+}
+
+function hint(five, seven, one) {
+  const part = (name, w) => w ? `${name} ${pctText(w.pct)}${w.reset ? `, resets in ${left(w.reset)} (${clock(w.reset)})` : ""}` : `${name}: no data`;
+  if (!five && !seven) return "Claude usage: no data yet. Send a message in a Claude Code session.";
+  return [sessionText(one), part("5-hour", five), part("7 days", seven)].filter(Boolean).join("  ·  ");
+}
+
+// `width` is one of usageWidth's; `stop` keeps a press from dragging the window.
+export function usageChip(width, t, stop) {
+  const { five, seven } = limits(), one = session();
+  const meter = (label, w) => h_flex().flex_none().gap(5).items_center()
+    .child(div().flex_none().text_size(10.5).text_color(t.dim).child(label))
+    .when(width >= BARS, el => el.child(w ? bar(w.pct, 10, 40, 5, t) : div().w(40).flex_none().h(5).rounded(1).bg(t.border)))
+    .child(div().w(30).flex_none().text_size(11.5).font_medium().text_color(w ? heat(w.pct / 100) : t.dim).child(w ? pctText(w.pct) : "–"));
+  return h_flex().id("claude-usage-chip").h(28).w(width - 8).mr(8).px(8).gap(10).flex_none().items_center().justify_end().rounded(7).cursor_pointer()
+    .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover)).tooltip(hint(five, seven, one))
+    .on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "claude-usage" }))
+    .when(width >= FULL && Boolean(sessionText(one)), el => el.child(div().flex_1().min_w(0).truncate().text_right().child(sessionText(one))))
+    .child(meter("5h", five))
+    .child(meter("7d", seven));
+}

@@ -1,0 +1,109 @@
+# Herdr IDE kit: working on the mods
+
+Mods for the Herdr desktop app (`herdr-app`) that give it an IDE-like file workflow beside Claude Code, and the
+installer that puts them on a machine. `README.md` says what each part does for its user; this file is for changing
+them.
+
+## Where things are
+
+| Path | What |
+|---|---|
+| `mods/<name>/` | A mod as installed: `mod.json`, `main.js` (default export, a class extending `View`), helpers |
+| `hooks/` | `herdr-recent-file.py` (PostToolUse hook) and `herdr-usage-statusline.py` (status line) |
+| `src/kit.py` | The installer's code: install, status, uninstall, layout and settings changes |
+| `src/sync.py`, `pull.py`, `build.py`, `prompt.py`, `page.py` | Build scripts, see "Build and release" |
+| `dist/` | Built: `herdr-ide-kit.py`, `manifest.json`, `INSTALL-PROMPT.txt`. Never edit by hand |
+
+Herdr's own documentation is on the machine, in the Herdr home (`~/.config/herdr-app`, or `$HERDR_APP_HOME`):
+`AGENTS.md`, `herdr.d.ts` and `gpui-kit.d.ts`. Read the part you need before using an API; do not guess one.
+
+## The mods are developed live
+
+Herdr reloads a mod when its file is saved, so the working copy is `<herdr home>/mods/<name>/`, not this repository.
+
+1. Edit the mod in the Herdr home.
+2. `herdr-app check <mod folder>` loads it and renders once. It must pass.
+3. `herdr-app status` must show `"errors": []`.
+4. `python src/pull.py` brings the live mods and scripts into `mods/` and `hooks/`.
+
+Never edit `mods/` here and expect it to run: pull overwrites it from the live folders.
+
+## Shared code has one source
+
+A mod cannot import from another mod, so shared files are copied. Edit the source, never a copy; `src/sync.py` (run
+by `pull.py`) makes the copies, and `build.py` refuses to build when one differs.
+
+| Source | Copied to |
+|---|---|
+| `md-view/open.js` | `claude-files`, `file-find`, `text-find`, `recent-files` |
+| `file-find/main.js`, `file-find/types.js` | `text-find`, `recent-files` (the same dialog; `mode.js` says which) |
+| `claude-usage/chip.js` | `ide-tabs`, by the installer, on the user's machine |
+
+`file-find/types.js` repeats the file-type table of `claude-files/main.js`. Keep the two in step by hand.
+
+`ide-tabs` is not in the repository. The installer makes it from the `sheet-tabs` mod of the Herdr it finds, with the
+text patches in `TABS_PATCHES` (`src/kit.py`). After changing `chip.js` or a patch, run the installer here to remake it.
+
+## What Herdr does to a mod
+
+These cost a day each to find. Keep to them.
+
+- **`render` has about 50 ms.** Past that Herdr stops it and shows "This view could not be re-rendered … interrupted".
+  30 ms passes, 60 ms fails. Background tasks (`cx.spawn`) have no such limit.
+- **Long lists go through `v_virtual_list`.** A plain column of a few hundred rows of elements is already too slow.
+  Inside its row renderer no handlers are allowed: take clicks with `on_item_click` and `on_item_secondary_click` on
+  the list, and put buttons outside it.
+- **The top of a mod's file is shared by all copies of the mod.** Keep per-copy state in the class. At the top keep
+  plain values only, never a promise still running or a "busy" flag: Herdr drops a copy's running work when the copy
+  closes, and another copy would wait for it for ever.
+- **Keep `render` free of side effects that need finishing.** A render that is cut off stops where it is.
+- **A new mod folder must arrive whole.** Herdr docks a mod that shows up without its `mod.json`. Build it beside
+  `mods/` and move the folder in (the installer and `sync.py` do this).
+- **Every process start is paid for.** On Windows PowerShell takes 0.5 s or more to start, Python 0.17 s, Git's
+  `usr/bin/ls.exe` 0.03 s. List many folders in one run. Herdr has no folder listing of its own for mods.
+- **`exec` rejects when the program cannot start**, and has a timeout (30 s by default). Always pass one, and catch.
+- **Hide vs reload.** Hiding a panel or switching tabs keeps the copy; saving one of the mod's files reloads it.
+
+## Testing without disturbing the user
+
+- Never move the pointer or press keys in the person's Herdr window, and never open test tabs or dialogs there.
+- `herdr-app check <folder>` works on any folder, also a scratch copy of a mod. `init` runs for real there
+  (`checking()` is true); a `throw new Error(value)` in `init` reads a value back.
+- A second window: copy the Herdr home, start `herdr-app` with `HERDR_APP_HOME=<copy>`, and drive it with
+  `herdr-app do <command> '<json>'`, `status` and `shot <file.png>` under the same variable. It shares the spaces of
+  the first window, so make a test space first (`space.new` with `focus: false`) and point the copy's `view.json`
+  `active` at it. Set `"frame.welcomed": "finished"` in the copy's `shared.json`, or the welcome dialog covers it.
+  Close the window and the test spaces afterwards.
+- To exercise a handler without a click, call the method from a `cx.spawn` in a scratch copy and show the result in
+  the view.
+- Test the installer against scratch folders: `--herdr-home DIR --claude-home DIR`. Install twice (the second run
+  must change nothing), check `status`, then `uninstall` and compare with the folders before.
+
+## The installer
+
+- It must be safe to run again, show its plan with `--dry-run`, back up everything it replaces to
+  `<herdr home>/herdr-ide-kit-backup/<time>/`, and put all of it back on `uninstall`.
+- It changes the user's own files (`keys.json`, a layout, Claude Code's `settings.json` and `CLAUDE.md`). Change the
+  least possible, and keep what was there: a taken key is left alone, an existing status line still runs.
+- Never edit Herdr's own layouts or mods. A personal copy of the layout is made and changed instead.
+
+## Build and release
+
+```
+python src/pull.py
+python src/build.py --version X.Y.Z
+```
+
+1. Add the version to `CHANGELOG.md`.
+2. Commit, tag `vX.Y.Z`, push the branch and the tag. `dist/INSTALL-PROMPT.txt` downloads the installer from that tag
+   and checks its sha256, so a version without its tag cannot be installed from the prompt.
+3. `build.py` stops when a file carries a personal path (`C:/Users/...`, `/home/...`). Screenshots in `docs/img/`
+   show a sample project only, never a real one.
+
+`src/page.py` writes a share page into `page/` for a place that serves static files. `page/` and `artifact.json` are
+not in the repository.
+
+## Writing
+
+Comments say why, in a line or two. User-facing text is plain: what it does and which key, no slogans. Paths in
+documents use forward slashes.

@@ -1,0 +1,662 @@
+#!/usr/bin/env python3
+"""Herdr IDE kit: an IDE-like file workflow for the Herdr desktop app (herdr-app) used with Claude Code.
+
+  python herdr-ide-kit.py status              what is installed here
+  python herdr-ide-kit.py install --dry-run   what an install would change, changing nothing
+  python herdr-ide-kit.py install             install or update
+  python herdr-ide-kit.py uninstall           put things back
+
+Everything it replaces is first copied to <herdr home>/herdr-ide-kit-backup/<time>/.
+The files it installs are carried at the end of this script, in the lines that start with "#KIT ".
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+VERSION = "@VERSION@"
+TESTED = "herdr-app 0.1.21, Windows 11"
+MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage"]
+# The dialogs: never a panel of the layout.
+DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage")
+# The usage chip sits in the tab row, which is Herdr's own mod: the kit makes a copy of it with the chip added.
+TABS, TABS_COPY = "sheet-tabs", "ide-tabs"
+TABS_PATCHES = [
+    ('} from "./sidebar.js";\n',
+     '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\n'),
+    ('    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n  }\n',
+     '    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n    usageStart(cx);\n  }\n'),
+    ('    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;\n',
+     '    // The usage chip gets what the active tab and the panel buttons leave.\n'
+     '    const usageW = usageWidth(rowWidth - left - right - restore - captionWidth - 28 - 260);\n'
+     '    const tabRoom = rowWidth - left - right - restore - captionWidth - 28 - usageW;\n'),
+    ('        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files",',
+     '        .when(usageW > 0, el => el.child(usageChip(usageW, t, stop)))\n'
+     '        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files",'),
+]
+# Claude Code's status line command: it saves the plan limits, the model and the effort for the chip.
+STATUSLINE = "herdr-usage-statusline.py"
+KEYS = {"shift shift": "mod.open:file-find", "ctrl-shift-g": "mod.open:file-find",
+        "ctrl-shift-s": "mod.open:text-find", "ctrl-shift-r": "mod.open:recent-files"}
+KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the text search", "mod.open:recent-files": "the recent files"}
+HOOK = "herdr-recent-file.py"
+# The Claude Code tools after which the hook runs: a new file is highlighted, a changed one marked.
+MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
+MD_START, MD_END = "<!-- herdr-ide-kit:start -->", "<!-- herdr-ide-kit:end -->"
+MD_HEADING = "## Markdown file paths"
+MD_RULE = """%s
+%s
+
+When naming a `.md` / `.markdown` file in a reply, write its full absolute path with forward slashes
+(`C:/work/project/docs/notes.md`), never backslashes, and put it in backticks so the terminal shows it coloured.
+Ctrl+click on such a path in the Herdr app opens it in the `md-view` viewer; backslash paths and bare filenames
+are not picked up.
+%s
+""" % (MD_START, MD_HEADING, MD_END)
+
+
+class Kit:
+    def __init__(self, args):
+        self.dry = getattr(args, "dry_run", False)
+        self.args = args
+        self.home = os.path.abspath(args.herdr_home or os.environ.get("HERDR_APP_HOME")
+                                    or os.path.join(os.path.expanduser("~"), ".config", "herdr-app"))
+        self.claude = os.path.abspath(args.claude_home or os.environ.get("CLAUDE_CONFIG_DIR")
+                                      or os.path.join(os.path.expanduser("~"), ".claude"))
+        self.stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.pending = []
+        self.files = None
+        self.tabs_ready = False
+
+    # ---- small tools -------------------------------------------------------------------------------------------
+
+    def say(self, mark, text):
+        print("  %-6s %s" % (mark, text))
+
+    def act(self, text):
+        """Announces a change. False in a dry run: the caller then changes nothing."""
+        self.say("would" if self.dry else "do", text)
+        return not self.dry
+
+    def payload(self):
+        if self.files is None:
+            with open(os.path.abspath(__file__), encoding="utf-8") as f:
+                data = "".join(line[5:].rstrip("\r\n") for line in f if line.startswith("#KIT "))
+            if not data:
+                sys.exit("This copy of the installer carries no files (the #KIT lines at its end are missing).")
+            files = json.loads(data)
+            # A file that repeats another is carried once: {"same": <the other's path>}.
+            self.files = {path: files[text["same"]] if isinstance(text, dict) else text for path, text in files.items()}
+        return self.files
+
+    def read_json(self, path, default=None):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return default
+
+    def write_text(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = "%s.kit-tmp" % path
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.replace(tmp, path)
+
+    def write_json(self, path, value):
+        self.write_text(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+    def backup(self, path, root, label):
+        """Copies a file or folder aside before it is changed. `root`: the folder its kept path is relative to."""
+        if not os.path.exists(path):
+            return
+        target = os.path.join(self.home, "herdr-ide-kit-backup", self.stamp, label, os.path.relpath(path, root))
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.isdir(path):
+            shutil.copytree(path, target, ignore=shutil.ignore_patterns("gpui-kit.d.ts"))
+        else:
+            shutil.copy2(path, target)
+
+    def cli(self):
+        found = shutil.which("herdr-app")
+        if not found and os.name == "nt":
+            guess = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "herdr-app", "herdr-app.exe")
+            found = guess if os.path.isfile(guess) else None
+        return found
+
+    def run_cli(self, *args, timeout=60):
+        exe = self.cli()
+        if not exe:
+            return 127, "herdr-app was not found on PATH"
+        env = dict(os.environ, HERDR_APP_HOME=self.home)
+        try:
+            r = subprocess.run([exe, *args], env=env, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=timeout)
+            return r.returncode, (r.stdout or "") + (r.stderr or "")
+        except (OSError, subprocess.SubprocessError) as e:
+            return 1, str(e)
+
+    # ---- the parts ---------------------------------------------------------------------------------------------
+
+    def mod_files(self, name):
+        prefix = "mods/%s/" % name
+        return {path[len(prefix):]: text for path, text in self.payload().items() if path.startswith(prefix)}
+
+    def mod_state(self, name):
+        """'absent', 'same' or 'differs', against the files this installer carries."""
+        folder = os.path.join(self.home, "mods", name)
+        if not os.path.isdir(folder):
+            return "absent"
+        for rel, text in self.mod_files(name).items():
+            try:
+                with open(os.path.join(folder, rel), encoding="utf-8") as f:
+                    if f.read().replace("\r\n", "\n") != text:
+                        return "differs"
+            except OSError:
+                return "differs"
+        return "same"
+
+    def install_mods(self):
+        print("Mods (%s)" % os.path.join(self.home, "mods"))
+        for name in MODS:
+            state = self.mod_state(name)
+            if state == "same":
+                self.say("ok", "%s is up to date" % name)
+                continue
+            if not self.act("%s mod %s" % ("replace" if state == "differs" else "add", name)):
+                continue
+            folder = os.path.join(self.home, "mods", name)
+            # Built beside mods/ and moved in whole: Herdr docks a mod that shows up without its mod.json.
+            staging = os.path.join(self.home, "herdr-ide-kit-staging", name)
+            shutil.rmtree(staging, ignore_errors=True)
+            for rel, text in self.mod_files(name).items():
+                self.write_text(os.path.join(staging, rel), text)
+            if state == "differs":
+                self.backup(folder, self.home, "herdr")
+                shutil.rmtree(folder)
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            os.replace(staging, folder)
+        shutil.rmtree(os.path.join(self.home, "herdr-ide-kit-staging"), ignore_errors=True)
+
+    def tabs_build(self):
+        """The files of the kit's tab row, made from this Herdr's own: {name: text or bytes}. A string: why not."""
+        source = os.path.join(self.home, "mods", TABS)
+        try:
+            with open(os.path.join(source, "main.js"), encoding="utf-8") as f:
+                text = f.read().replace("\r\n", "\n")
+        except OSError:
+            return "this Herdr has no '%s' mod" % TABS
+        for find, put in TABS_PATCHES:
+            if text.count(find) != 1:
+                return "this Herdr's tab row is not the one the kit knows (tested with %s)" % TESTED
+            text = text.replace(find, put)
+        # The copy's own pictures and its own popup.
+        text = text.replace("mods/%s/" % TABS, "mods/%s/" % TABS_COPY).replace('mod: "%s"' % TABS, 'mod: "%s"' % TABS_COPY)
+        files = {"main.js": text, "chip.js": self.payload()["mods/claude-usage/chip.js"]}
+        for name in sorted(os.listdir(source)):
+            path = os.path.join(source, name)
+            if name not in files and os.path.isfile(path) and name not in ("gpui-kit.d.ts", "jsconfig.json"):
+                with open(path, "rb") as f:
+                    files[name] = f.read()
+        return files
+
+    def tabs_state(self, files):
+        folder = os.path.join(self.home, "mods", TABS_COPY)
+        if not os.path.isdir(folder):
+            return "absent"
+        for name, want in files.items():
+            try:
+                with open(os.path.join(folder, name), "rb") as f:
+                    have = f.read()
+            except OSError:
+                return "differs"
+            if (have.replace(b"\r\n", b"\n") if isinstance(want, str) else have) != (want.encode("utf-8") if isinstance(want, str) else want):
+                return "differs"
+        return "same"
+
+    def install_tabs(self):
+        print("Usage chip in the tab row (%s)" % os.path.join(self.home, "mods", TABS_COPY))
+        files = self.tabs_build()
+        if isinstance(files, str):
+            # Without the copy the layout keeps, or goes back to, Herdr's own tab row.
+            self.tabs_ready = None
+            self.say("note", "%s: no chip in the tab row. The limits still open from the command palette (Claude usage)." % files)
+            return
+        state = self.tabs_state(files)
+        if state == "same":
+            self.tabs_ready = True
+            self.say("ok", "%s is up to date with this Herdr's tab row" % TABS_COPY)
+            return
+        if not self.act("%s mod %s: a copy of Herdr's tab row (%s) with the usage chip left of the Files button"
+                        % ("remake" if state == "differs" else "add", TABS_COPY, TABS)):
+            self.tabs_ready = True
+            return
+        folder = os.path.join(self.home, "mods", TABS_COPY)
+        staging = os.path.join(self.home, "herdr-ide-kit-staging", TABS_COPY)
+        shutil.rmtree(staging, ignore_errors=True)
+        os.makedirs(staging)
+        for name, value in files.items():
+            if isinstance(value, str):
+                self.write_text(os.path.join(staging, name), value)
+            else:
+                with open(os.path.join(staging, name), "wb") as f:
+                    f.write(value)
+        # A tab row that does not load would take the window's buttons with it: checked before it is used.
+        if self.cli():
+            code, out = self.run_cli("check", staging)
+            if code != 0 or "check passed" not in out:
+                shutil.rmtree(os.path.join(self.home, "herdr-ide-kit-staging"), ignore_errors=True)
+                self.tabs_ready = None
+                self.say("note", "the copy of the tab row does not load here: no chip in the tab row, Herdr's own row stays (%s)"
+                         % " / ".join(line.strip() for line in out.splitlines() if line.strip() and "WARN" not in line)[:300])
+                return
+        if state == "differs":
+            self.backup(folder, self.home, "herdr")
+            shutil.rmtree(folder)
+        os.replace(staging, folder)
+        shutil.rmtree(os.path.join(self.home, "herdr-ide-kit-staging"), ignore_errors=True)
+        self.tabs_ready = True
+
+    def layout_name(self):
+        return (self.read_json(os.path.join(self.home, "shared.json"), {}) or {}).get("layout") or "main"
+
+    def shipped(self, name):
+        manifest = self.read_json(os.path.join(self.home, "installed.json"), {}) or {}
+        return ("layout:%s" % name) in manifest or (not manifest and name in ("main", "terminals", "win98"))
+
+    def patch_layout(self, tree, install):
+        """Swaps the Files panel's mod and the Markdown link handler in or out. Returns what it changed."""
+        changed = []
+        was, now = ("files", "claude-files") if install else ("claude-files", "files")
+        # The tab row goes to the kit's copy only when that copy was made and loads.
+        row = (TABS, TABS_COPY) if install and self.tabs_ready else (TABS_COPY, TABS) if not install or self.tabs_ready is None else None
+
+        def walk(node):
+            if isinstance(node, dict):
+                content = node.get("content")
+                if isinstance(content, dict) and content.get("mod") == was:
+                    content["mod"] = now
+                    changed.append("Files panel: %s -> %s" % (was, now))
+                if row and isinstance(content, dict) and content.get("mod") == row[0]:
+                    content["mod"] = row[1]
+                    changed.append("tab row: %s -> %s" % row)
+                kids = node.get("children")
+                if isinstance(kids, list):
+                    # A dialog is never a panel; Herdr adds one if it met the mod half-copied.
+                    keep = [k for k in kids if not (isinstance(k, dict) and (k.get("content") or {}).get("mod") in DIALOGS)]
+                    if len(keep) != len(kids):
+                        node["children"] = keep
+                        changed.append("removed a docked dialog panel")
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(tree)
+        handlers = tree.get("link_handlers") if isinstance(tree.get("link_handlers"), list) else []
+        if install and "md-view" not in handlers:
+            tree["link_handlers"] = handlers + ["md-view"]
+            changed.append("link handler md-view added")
+        if not install and "md-view" in handlers:
+            tree["link_handlers"] = [h for h in handlers if h != "md-view"]
+            if not tree["link_handlers"]:
+                del tree["link_handlers"]
+            changed.append("link handler md-view removed")
+        return changed
+
+    def install_layout(self):
+        print("Layout (%s)" % os.path.join(self.home, "layouts"))
+        name = self.layout_name()
+        if self.shipped(name):
+            # Herdr's own layouts are read-only and take no link handlers: a personal copy is needed.
+            copy = "my-%s" % name
+            exists = os.path.isfile(os.path.join(self.home, "layouts", "%s.json" % copy))
+            if not self.act("the shown layout '%s' is Herdr's own: %s the personal copy '%s' (needs Herdr running)"
+                            % (name, "switch to" if exists else "make and show", copy)):
+                self.say("would", "then point the Files panel at claude-files and add the md-view link handler")
+                return
+            if exists:
+                code, out = self.run_cli("do", "layout.switch", json.dumps({"name": copy}))
+            else:
+                code, out = self.run_cli("do", "layout.clone", json.dumps({"name": name, "as": copy}))
+            for _ in range(20):
+                if code != 0 or self.layout_name() == copy:
+                    break
+                time.sleep(0.25)
+            if code != 0 or self.layout_name() != copy:
+                self.pending.append("Layout: could not switch Herdr to a personal layout (%s). Start Herdr and run "
+                                    "install again." % (out.strip().splitlines() or ["no answer"])[-1])
+                self.say("FAILED", self.pending[-1])
+                return
+            name = copy
+        path = os.path.join(self.home, "layouts", "%s.json" % name)
+        tree = self.read_json(path)
+        if tree is None:
+            self.pending.append("Layout: %s does not exist." % path)
+            self.say("FAILED", self.pending[-1])
+            return
+        before = json.dumps(tree, sort_keys=True)
+        changed = self.patch_layout(tree, True)
+        if json.dumps(tree, sort_keys=True) == before:
+            self.say("ok", "layout '%s' already uses the kit" % name)
+        elif self.act("layout '%s': %s" % (name, "; ".join(sorted(set(changed))))):
+            self.backup(path, self.home, "herdr")
+            self.write_json(path, tree)
+        if "claude-files" not in json.dumps(tree):
+            self.say("note", "layout '%s' has no Files panel: new-file highlighting has nowhere to show" % name)
+        if self.tabs_ready and '"%s"' % TABS_COPY not in json.dumps(tree):
+            self.say("note", "layout '%s' does not use Herdr's sheet tab row: the usage chip has nowhere to show; "
+                             "the limits open from the command palette (Claude usage)" % name)
+
+    def install_keys(self):
+        print("Keys (%s)" % os.path.join(self.home, "keys.json"))
+        path = os.path.join(self.home, "keys.json")
+        keys = self.read_json(path)
+        if keys is None:
+            self.pending.append("Keys: %s does not exist; open Herdr once and run install again." % path)
+            self.say("FAILED", self.pending[-1])
+            return
+        section = keys.setdefault("global", {})
+        todo = []
+        for stroke, action in KEYS.items():
+            if section.get(stroke) == action:
+                self.say("ok", "%s opens %s" % (stroke, KEY_OPENS[action]))
+            elif stroke in section:
+                self.say("skip", "%s is already bound to %s: left as it is" % (stroke, section[stroke]))
+            else:
+                todo.append(stroke)
+        if todo and self.act("bind %s (Herdr then stops adding its new default keys to this file)"
+                             % ", ".join("%s to %s" % (stroke, KEY_OPENS[KEYS[stroke]]) for stroke in todo)):
+            self.backup(path, self.home, "herdr")
+            for stroke in todo:
+                section[stroke] = KEYS[stroke]
+            self.write_json(path, keys)
+
+    def hook_command(self):
+        script = os.path.join(self.claude, "hooks", HOOK).replace("\\", "/")
+        return '%s -I "%s"' % ("python" if os.name == "nt" else "python3", script)
+
+    def install_hook(self):
+        print("Claude Code hook (%s)" % self.claude)
+        script = os.path.join(self.claude, "hooks", HOOK)
+        text = self.payload()["hooks/%s" % HOOK]
+        try:
+            with open(script, encoding="utf-8") as f:
+                same = f.read().replace("\r\n", "\n") == text
+        except OSError:
+            same = False
+        if same:
+            self.say("ok", "hook script is up to date")
+        elif self.act("write %s" % script):
+            self.backup(script, self.claude, "claude")
+            self.write_text(script, text)
+        path = os.path.join(self.claude, "settings.json")
+        settings = self.read_json(path, {}) or {}
+        entries = settings.setdefault("hooks", {}).setdefault("PostToolUse", [])
+        mine = [e for e in entries if isinstance(e, dict) and any(HOOK in (h.get("command") or "") for h in e.get("hooks") or [])]
+        if mine and all(e.get("matcher") == MATCHER for e in mine):
+            self.say("ok", "settings.json already runs the hook after Write and Edit")
+        elif mine:
+            # An earlier version of the kit ran it after Write only.
+            if self.act("run the hook after edits too (matcher %s) in %s" % (MATCHER, path)):
+                self.backup(path, self.claude, "claude")
+                for e in mine:
+                    e["matcher"] = MATCHER
+                self.write_json(path, settings)
+        elif self.act("add a PostToolUse hook for Write and Edit to %s" % path):
+            self.backup(path, self.claude, "claude")
+            entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": self.hook_command(), "timeout": 10}]})
+            self.write_json(path, settings)
+
+    def statusline_command(self, then=None):
+        script = os.path.join(self.claude, "hooks", STATUSLINE).replace("\\", "/")
+        return '%s -I "%s"%s' % ("python" if os.name == "nt" else "python3", script, ' --then "%s"' % then.replace("\\", "/") if then else "")
+
+    def install_statusline(self):
+        print("Claude Code status line (%s)" % self.claude)
+        script = os.path.join(self.claude, "hooks", STATUSLINE)
+        text = self.payload()["hooks/%s" % STATUSLINE]
+        try:
+            with open(script, encoding="utf-8") as f:
+                same = f.read().replace("\r\n", "\n") == text
+        except OSError:
+            same = False
+        if same:
+            self.say("ok", "status line script is up to date")
+        elif self.act("write %s" % script):
+            self.backup(script, self.claude, "claude")
+            self.write_text(script, text)
+        path = os.path.join(self.claude, "settings.json")
+        settings = self.read_json(path, {}) or {}
+        line = settings.get("statusLine")
+        if isinstance(line, dict) and STATUSLINE in (line.get("command") or ""):
+            self.say("ok", "settings.json already hands the limits to the kit")
+        elif isinstance(line, dict) and line.get("command"):
+            # Someone's own status line: it keeps showing, the kit's script runs it after taking its copy of the input.
+            then = os.path.join(self.claude, "hooks", "herdr-usage-statusline.then.txt")
+            if self.act("keep the status line command of %s and run it through the kit's script, which saves the limits first" % path):
+                self.backup(path, self.claude, "claude")
+                self.write_text(then, line["command"] + "\n")
+                self.write_json(os.path.join(self.claude, "hooks", "herdr-usage-statusline.before.json"), line)
+                settings["statusLine"] = dict(line, type="command", command=self.statusline_command(then))
+                self.write_json(path, settings)
+        elif self.act("set statusLine in %s to the kit's script (it prints nothing: Claude Code shows no extra line)" % path):
+            self.backup(path, self.claude, "claude")
+            settings["statusLine"] = {"type": "command", "command": self.statusline_command()}
+            self.write_json(path, settings)
+
+    def install_rule(self):
+        print("CLAUDE.md rule (%s)" % os.path.join(self.claude, "CLAUDE.md"))
+        path = os.path.join(self.claude, "CLAUDE.md")
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        if MD_START in text or MD_HEADING in text:
+            self.say("ok", "the Markdown path rule is already there")
+        elif self.act("append the Markdown path rule (full path, forward slashes, backticks)"):
+            self.backup(path, self.claude, "claude")
+            self.write_text(path, (text.rstrip("\n") + "\n\n" if text.strip() else "") + MD_RULE)
+
+    def verify(self):
+        print("Checks")
+        if self.dry:
+            self.say("would", "run 'herdr-app check' on each mod and read 'herdr-app status'")
+            return
+        if not self.cli():
+            self.say("note", "herdr-app is not on PATH: mods were not checked")
+            return
+        for name in MODS + ([TABS_COPY] if self.tabs_ready else []):
+            code, out = self.run_cli("check", os.path.join(self.home, "mods", name))
+            passed = code == 0 and "check passed" in out
+            self.say("ok" if passed else "FAILED", "herdr-app check %s" % name)
+            if not passed:
+                self.pending.append("Mod %s does not load: %s" % (name, " / ".join(
+                    line.strip() for line in out.splitlines() if line.strip() and "WARN" not in line)[:400]))
+        code, out = self.run_cli("status", timeout=20)
+        try:
+            errors = json.loads(out).get("errors") if code == 0 else None
+        except ValueError:
+            errors = None
+        if errors is None:
+            self.say("note", "Herdr is not running: its window was not checked")
+        elif errors:
+            self.pending.append("Herdr reports errors: %s" % json.dumps(errors)[:600])
+            self.say("FAILED", self.pending[-1])
+        else:
+            self.say("ok", "Herdr's window reports no errors")
+
+    # ---- commands ----------------------------------------------------------------------------------------------
+
+    def need_home(self):
+        if not os.path.isdir(os.path.join(self.home, "layouts")):
+            sys.exit("Herdr's folder was not found at %s. Install the Herdr desktop app, open it once, and run this "
+                     "again (or pass --herdr-home)." % self.home)
+
+    def install(self):
+        self.need_home()
+        print("Herdr IDE kit %s -> %s%s\n" % (VERSION, self.home, "   (dry run: nothing is changed)" if self.dry else ""))
+        self.install_mods()
+        if not self.args.no_usage:
+            self.install_tabs()
+        self.install_layout()
+        if not self.args.no_keys:
+            self.install_keys()
+        if not self.args.no_hook:
+            self.install_hook()
+        if not self.args.no_usage:
+            self.install_statusline()
+        if not self.args.no_claude_md:
+            self.install_rule()
+        self.verify()
+        print()
+        if self.dry:
+            print("Dry run finished. Run it again without --dry-run to install.")
+            return 0
+        if self.pending:
+            print("Installed with %d thing(s) left to do:" % len(self.pending))
+            for line in self.pending:
+                print("  - " + line)
+            return 2
+        print("Installed. Start a new Claude Code session so the hook, the status line and the CLAUDE.md rule load.")
+        print("Try it: Ctrl+click a path like src/App.java:12 in a terminal, press Shift twice (find file), Ctrl+Shift+S (find in")
+        print("files), Ctrl+Shift+R (recent files); right-click a file in Files; click the usage chip left of the Files button")
+        print("(it fills in after the first reply of a Claude Code session).")
+        return 0
+
+    def uninstall(self):
+        self.need_home()
+        print("Herdr IDE kit %s: removing from %s%s\n" % (VERSION, self.home, "   (dry run)" if self.dry else ""))
+        # The layout first, so the Files panel never points at a mod that is gone.
+        name = self.layout_name()
+        path = os.path.join(self.home, "layouts", "%s.json" % name)
+        tree = self.read_json(path)
+        if tree is not None and not self.shipped(name):
+            changed = self.patch_layout(tree, False)
+            if changed and self.act("layout '%s': %s" % (name, "; ".join(sorted(set(changed))))):
+                self.backup(path, self.home, "herdr")
+                self.write_json(path, tree)
+        path = os.path.join(self.home, "keys.json")
+        keys = self.read_json(path) or {}
+        mine = [s for s, a in KEYS.items() if (keys.get("global") or {}).get(s) == a]
+        if mine and self.act("unbind %s" % " and ".join(mine)):
+            self.backup(path, self.home, "herdr")
+            for stroke in mine:
+                del keys["global"][stroke]
+            self.write_json(path, keys)
+        for mod in MODS + [TABS_COPY]:
+            folder = os.path.join(self.home, "mods", mod)
+            if os.path.isdir(folder) and self.act("remove mod %s" % mod):
+                self.backup(folder, self.home, "herdr")
+                shutil.rmtree(folder)
+        path = os.path.join(self.claude, "settings.json")
+        settings = self.read_json(path)
+        if settings:
+            entries = (settings.get("hooks") or {}).get("PostToolUse") or []
+            keep = [e for e in entries if not (isinstance(e, dict) and any(HOOK in (h.get("command") or "") for h in e.get("hooks") or []))]
+            if len(keep) != len(entries) and self.act("remove the hook from %s" % path):
+                self.backup(path, self.claude, "claude")
+                settings["hooks"]["PostToolUse"] = keep
+                if not keep:
+                    del settings["hooks"]["PostToolUse"]
+                if not settings["hooks"]:
+                    del settings["hooks"]
+                self.write_json(path, settings)
+        script = os.path.join(self.claude, "hooks", HOOK)
+        if os.path.isfile(script) and self.act("delete %s" % script):
+            os.remove(script)
+        settings = self.read_json(path)
+        line = (settings or {}).get("statusLine")
+        before = os.path.join(self.claude, "hooks", "herdr-usage-statusline.before.json")
+        if isinstance(line, dict) and STATUSLINE in (line.get("command") or ""):
+            old = self.read_json(before)
+            if self.act("%s in %s" % ("put back the status line that was there" if old else "remove the kit's statusLine", path)):
+                self.backup(path, self.claude, "claude")
+                if old:
+                    settings["statusLine"] = old
+                else:
+                    del settings["statusLine"]
+                self.write_json(path, settings)
+        for name in (STATUSLINE, "herdr-usage-statusline.then.txt", "herdr-usage-statusline.before.json"):
+            script = os.path.join(self.claude, "hooks", name)
+            if os.path.isfile(script) and self.act("delete %s" % script):
+                os.remove(script)
+        path = os.path.join(self.claude, "CLAUDE.md")
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        if MD_START in text and MD_END in text:
+            if self.act("remove the Markdown path rule from %s" % path):
+                self.backup(path, self.claude, "claude")
+                head, rest = text.split(MD_START, 1)
+                self.write_text(path, (head.rstrip("\n") + "\n" + rest.split(MD_END, 1)[1].lstrip("\n")).lstrip("\n"))
+        elif MD_HEADING in text:
+            self.say("note", "CLAUDE.md has a '%s' section this installer did not write: left as it is" % MD_HEADING)
+        print("\n%s" % ("Dry run finished." if self.dry else "Removed. Backups are in %s."
+                        % os.path.join(self.home, "herdr-ide-kit-backup", self.stamp)))
+        return 0
+
+    def status(self):
+        print("Herdr IDE kit %s (tested with %s)" % (VERSION, TESTED))
+        print("  Herdr home : %s%s" % (self.home, "" if os.path.isdir(self.home) else "   (not found)"))
+        print("  Claude home: %s" % self.claude)
+        code, out = self.run_cli("--version", timeout=15)
+        print("  herdr-app  : %s" % (out.strip().splitlines()[0] if code == 0 and out.strip() else "not found on PATH"))
+        if not os.path.isdir(self.home):
+            return 1
+        for name in MODS:
+            print("  mod %-13s: %s" % (name, {"absent": "not installed", "same": "installed, this version",
+                                             "differs": "installed, another version"}[self.mod_state(name)]))
+        name = self.layout_name()
+        text = json.dumps(self.read_json(os.path.join(self.home, "layouts", "%s.json" % name)) or {})
+        print("  layout     : %s (%s)%s%s" % (name, "Herdr's own" if self.shipped(name) else "personal",
+                                             ", Files panel uses the kit" if '"claude-files"' in text else "",
+                                             ", md-view link handler on" if '"md-view"' in text else ""))
+        keys = (self.read_json(os.path.join(self.home, "keys.json")) or {}).get("global") or {}
+        print("  keys       : %s" % (", ".join(s for s, a in KEYS.items() if keys.get(s) == a) or "none bound"))
+        files = self.tabs_build()
+        state = "cannot be made here (%s)" % files if isinstance(files, str) else {
+            "absent": "not installed", "same": "installed", "differs": "made from another Herdr or kit version: run install again"}[self.tabs_state(files)]
+        print("  usage chip : tab row copy %s%s" % (state, ", shown by the layout" if '"%s"' % TABS_COPY in text else ""))
+        line = (self.read_json(os.path.join(self.claude, "settings.json")) or {}).get("statusLine")
+        print("  status line: %s" % ("hands the limits to the kit" if isinstance(line, dict) and STATUSLINE in (line.get("command") or "")
+                                     else "not set up: the chip has no data"))
+        settings = json.dumps(self.read_json(os.path.join(self.claude, "settings.json")) or {})
+        print("  hook       : %s" % ("off" if HOOK not in settings else "on" if MATCHER in settings else "on, for new files only (older version)"))
+        try:
+            with open(os.path.join(self.claude, "CLAUDE.md"), encoding="utf-8") as f:
+                rule = MD_HEADING in f.read()
+        except OSError:
+            rule = False
+        print("  CLAUDE.md  : %s" % ("rule present" if rule else "no rule"))
+        return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=["install", "uninstall", "status"])
+    parser.add_argument("--dry-run", action="store_true", help="show what would change and change nothing")
+    parser.add_argument("--no-keys", action="store_true", help="leave keys.json alone (the dialogs then open from the command palette only)")
+    parser.add_argument("--no-hook", action="store_true", help="leave Claude Code's settings alone (no marks on new and changed files)")
+    parser.add_argument("--no-claude-md", action="store_true", help="leave the user's CLAUDE.md alone")
+    parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
+    parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")
+    parser.add_argument("--claude-home", help="Claude Code's folder (default: $CLAUDE_CONFIG_DIR or ~/.claude)")
+    args = parser.parse_args()
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    kit = Kit(args)
+    sys.exit({"install": kit.install, "uninstall": kit.uninstall, "status": kit.status}[args.command]())
+
+
+if __name__ == "__main__":
+    main()

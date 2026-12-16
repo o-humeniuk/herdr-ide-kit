@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Herdr IDE kit</title>
+<meta name="claude:search" content="Install page for the Herdr IDE kit, a set of mods for the Herdr desktop app used with Claude Code: a Markdown and code viewer opened by Ctrl+click on a path and line, with outline, git diff and send to Claude; a Files panel with file-type icons, folder roots and marks on new and changed files; dialogs to find a file by name, find text in files and switch between recent files; and a chip in the tab row with the Claude Code plan limits, model and effort. The page shows screenshots, explains each part and its shortcuts, gives a prompt to paste into Claude Code so it installs the kit, lists what the installer changes, and offers the single-file Python installer to download or copy.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* Layout: one reading column, 46rem wide; a strip of key caps and code blocks carry the IDE feel. */
+:root {
+  --paper: #f5f6f8;
+  --panel: #ffffff;
+  --ink: #1c2230;
+  --quiet: #5b6577;
+  --line: #d9dde5;
+  --accent: #2f6fe4;
+  --code-bg: #eceff4;
+  --good: #1f8a5b;
+  --display: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, "Courier New", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #1e1f22; --panel: #2b2d30; --ink: #dfe1e5; --quiet: #9aa0aa; --line: #43454a;
+    --accent: #6ea4ff; --code-bg: #26282c; --good: #6aab73; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #1e1f22; --panel: #2b2d30; --ink: #dfe1e5; --quiet: #9aa0aa; --line: #43454a;
+  --accent: #6ea4ff; --code-bg: #26282c; --good: #6aab73; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 16px/1.6 var(--body); }
+main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; display: flex; flex-direction: column; gap: 2.5rem; }
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: 2.1rem; font-weight: 600; letter-spacing: -0.01em; }
+h2 { font-size: 1.3rem; font-weight: 600; }
+h3 { font-size: 1rem; font-weight: 600; }
+p { margin: 0; }
+a { color: var(--accent); }
+section { display: flex; flex-direction: column; gap: 0.9rem; }
+.lede { font-size: 1.1rem; color: var(--quiet); max-width: 40rem; }
+.meta { font: 400 0.8rem/1.5 var(--mono); color: var(--quiet); overflow-wrap: anywhere; }
+code, kbd, pre { font-family: var(--mono); font-size: 0.86em; }
+code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; }
+kbd { display: inline-block; padding: 0.05em 0.45em; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--panel); white-space: nowrap; }
+.parts { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); }
+.part { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: 0.45rem; }
+.part p { color: var(--quiet); font-size: 0.94rem; }
+.part .how { font-size: 0.86rem; color: var(--ink); }
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.box-head { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between; padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--line); }
+.box-head span { font-size: 0.85rem; color: var(--quiet); }
+pre { margin: 0; padding: 0.9rem; overflow-x: auto; background: var(--code-bg); line-height: 1.55; }
+pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow-y: auto; }
+button { font: 500 0.88rem/1 var(--body); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 0.5rem 0.8rem; cursor: pointer; }
+button.main { background: var(--accent); border-color: var(--accent); color: #fff; }
+button:hover { border-color: var(--accent); }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.said { font-size: 0.85rem; color: var(--good); min-height: 1.2em; }
+.table { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.93rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.55rem 0.7rem; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--quiet); font-size: 0.82rem; }
+td:first-child { white-space: nowrap; }
+ol, ul { margin: 0; padding-left: 1.3rem; display: flex; flex-direction: column; gap: 0.4rem; }
+[hidden] { display: none !important; }
+/* Screenshots: wider than the reading column; a click opens one at full size. */
+.shots { display: grid; gap: 0.9rem; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(100vw - 2.5rem, 66rem); margin-inline: calc((100% - min(100vw - 2.5rem, 66rem)) / 2); }
+.shots figure { margin: 0; display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
+.shots figure.wide { grid-column: 1 / -1; }
+.shots button { padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #1a1b1e; cursor: zoom-in; display: block; width: 100%; }
+.shots img { display: block; width: 100%; height: auto; }
+.shots figcaption { font-size: 0.88rem; color: var(--quiet); }
+dialog.zoom { border: 0; padding: 0; background: transparent; max-width: 96vw; max-height: 94vh; overflow: auto; cursor: zoom-out; }
+dialog.zoom::backdrop { background: rgba(0, 0, 0, 0.75); }
+dialog.zoom img { display: block; border-radius: 8px; }
+@media (max-width: 44rem) { .shots { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 30rem) { h1 { font-size: 1.7rem; } td:first-child { white-space: normal; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <section>
+      <h1>Herdr IDE kit</h1>
+      <p class="lede">Open, browse and search files in the Herdr desktop app the way you do in an IDE, next to your Claude Code sessions. Plan limits, model and effort stay in view in the tab row. Six mods, two small Claude Code scripts, one installer.</p>
+      <p class="meta">version @VERSION@ · tested with herdr-app 0.1.21 on Windows 11 · installer @KB@ KB</p>
+    </section>
+  </header>
+
+  <section aria-labelledby="h-look">
+    <h2 id="h-look">How it looks</h2>
+    <div class="shots">
+      <figure class="wide"><button type="button"><img src="img/overview.png" width="1292" height="960" alt="Herdr window: a rendered README with its outline on the left, the usage chip in the tab row, and the Files panel with two folder roots and a highlighted new file"></button><figcaption>A Markdown file in the viewer with its outline; the Files panel with two folder roots and the file Claude Code just wrote; the usage chip left of the Files button.</figcaption></figure>
+      <figure><button type="button"><img src="img/terminal.png" width="1292" height="330" alt="Terminal with two file paths printed, one with a line number"></button><figcaption>Ctrl + click a path in the terminal. <code>:23</code> opens the file at that line.</figcaption></figure>
+      <figure><button type="button"><img src="img/diff.png" width="1292" height="600" alt="Viewer showing the changes of a Java file since the last commit, added lines marked green"></button><figcaption>Diff against the last commit, in the viewer.</figcaption></figure>
+      <figure><button type="button"><img src="img/find-text.png" width="1016" height="228" alt="Find in files dialog with five matching lines for the word reserve"></button><figcaption>Find in files. Enter opens the file at the line.</figcaption></figure>
+      <figure><button type="button"><img src="img/find-file.png" width="916" height="188" alt="Find file dialog matching OrderService for the letters ordser"></button><figcaption>Find file by parts of its name.</figcaption></figure>
+      <figure class="wide"><button type="button"><img src="img/usage.png" width="1292" height="900" alt="Claude usage dialog: 5-hour and 7-day limit bars from green to red, sessions with model, effort and context, and token tables by window, model, day and project"></button><figcaption>A click on the chip: limits and reset times, sessions with model, effort and context, tokens by window, model, day and project. The numbers here are sample data.</figcaption></figure>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-parts">
+    <h2 id="h-parts">What you get</h2>
+    <div class="parts">
+      <div class="part">
+        <h3>Viewer tab</h3>
+        <p>A path in a terminal opens as a tab, at the line when the path carries one. Markdown is rendered with tables and highlighted code blocks; other text opens as highlighted code with line numbers. A file that is already open is shown again.</p>
+        <p class="how"><kbd>Ctrl</kbd> + click <code>src/App.java:12</code> in a terminal</p>
+      </div>
+      <div class="part">
+        <h3>In the viewer</h3>
+        <p>Search the file, jump by the outline of a Markdown document, and see what changed since the last commit without leaving Herdr.</p>
+        <p class="how"><kbd>Ctrl</kbd>+<kbd>F</kbd> find · <kbd>Ctrl</kbd>+<kbd>F12</kbd> outline · <kbd>Ctrl</kbd>+<kbd>D</kbd> diff</p>
+      </div>
+      <div class="part">
+        <h3>Send to Claude</h3>
+        <p>Select lines and put <code>path:12-30</code> into the prompt of Claude's terminal, ready to finish the sentence. Copy path does the same to the clipboard. Both are on the right-click of a file in Files too.</p>
+        <p class="how"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> send · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> copy</p>
+      </div>
+      <div class="part">
+        <h3>Files panel</h3>
+        <p>File-type and folder icons as in an IDE. Files Claude Code created are highlighted and revealed; files it changed get a quieter mark. The file shown in the viewer is selected in the tree.</p>
+        <p class="how">Click opens a viewer tab · right-click for path actions, shown under the tree</p>
+      </div>
+      <div class="part">
+        <h3>Folder roots</h3>
+        <p>The terminal's folder is a root row with its full path under the name; a click folds it away. Other folders can stand beside it, each with its own tree and git marks. They are remembered for the space.</p>
+        <p class="how"><kbd>+ Add folder</kbd> in the panel's header · right-click a root, then <kbd>Remove folder</kbd></p>
+      </div>
+      <div class="part">
+        <h3>Claude usage</h3>
+        <p>The 5-hour and 7-day plan limits in the tab row, each a bar from green to red, with the model and effort of the session in front. The details list reset times, sessions and tokens.</p>
+        <p class="how">Click the chip left of <kbd>Files</kbd></p>
+      </div>
+      <div class="part">
+        <h3>Find file</h3>
+        <p>Type part of a name, its capitals (<code>FTO</code>) or <code>folder/name</code>. With nothing typed it lists the files opened and written last.</p>
+        <p class="how"><kbd>Shift</kbd> <kbd>Shift</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>G</kbd></p>
+      </div>
+      <div class="part">
+        <h3>Find in files</h3>
+        <p>Text search across the repository, including notes and plans that git is told to leave out locally. Enter opens the file at the line.</p>
+        <p class="how"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd></p>
+      </div>
+      <div class="part">
+        <h3>Recent files</h3>
+        <p>The files you opened and the ones Claude Code wrote, newest first. Enter right away goes back to the previous file.</p>
+        <p class="how"><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd></p>
+      </div>
+      <div class="part">
+        <h3>Search scope</h3>
+        <p>The dialogs search this repository, every repository around it, or one you choose from a side panel. The choice is remembered.</p>
+        <p class="how"><kbd>Tab</kbd> changes the scope</p>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-claude">
+    <h2 id="h-claude">Install with Claude Code</h2>
+    <p>Open Herdr, start Claude Code in any folder and paste this prompt. Claude fetches the installer, shows you the planned changes and waits for your OK before it changes anything.</p>
+    <div class="box">
+      <div class="box-head">
+        <span>Prompt for Claude Code</span>
+        <div class="row"><span class="said" id="said-prompt" role="status"></span><button class="main" id="copy-prompt" type="button">Copy prompt</button></div>
+      </div>
+      <pre class="wrap" id="prompt" tabindex="0"></pre>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-hand">
+    <h2 id="h-hand">Install by hand</h2>
+    <p>You need the Herdr desktop app (open), Python 3.8 or newer, and git. The installer is one Python file that carries the mods and the hook.</p>
+    <div class="row">
+      <button class="main" id="download" type="button" hidden>Download installer</button>
+      <button id="copy-installer" type="button">Copy installer text</button>
+      <span class="said" id="said-installer" role="status"></span>
+    </div>
+    <p class="meta">herdr-ide-kit.py · sha256 @SHA256@</p>
+    <p>The download is named <code>herdr-ide-kit.py.txt</code>; Python runs it under that name. If you copied the text, save it as <code>herdr-ide-kit.py</code>.</p>
+    <div class="box">
+      <div class="box-head"><span>In the folder with the installer</span></div>
+<pre>python herdr-ide-kit.py.txt status
+python herdr-ide-kit.py.txt install --dry-run
+python herdr-ide-kit.py.txt install</pre>
+    </div>
+    <p>Then start a new Claude Code session. Leave a part out with <code>--no-keys</code>, <code>--no-hook</code>, <code>--no-usage</code> or <code>--no-claude-md</code>.</p>
+  </section>
+
+  <section aria-labelledby="h-changes">
+    <h2 id="h-changes">What the installer changes</h2>
+    <div class="table">
+      <table>
+        <thead><tr><th>Where</th><th>Change</th></tr></thead>
+        <tbody>
+          <tr><td>Herdr <code>mods/</code></td><td>Adds <code>md-view</code>, <code>claude-files</code>, <code>file-find</code>, <code>text-find</code>, <code>recent-files</code> and <code>claude-usage</code>, and <code>ide-tabs</code>: a copy of your Herdr's tab row with the usage chip added.</td></tr>
+          <tr><td>Your layout</td><td>If Herdr's own layout is shown, makes a personal copy named <code>my-&lt;name&gt;</code> and shows it. In it, the Files panel uses <code>claude-files</code>, the tab row uses <code>ide-tabs</code> and <code>md-view</code> handles file links.</td></tr>
+          <tr><td>Herdr <code>keys.json</code></td><td>Binds <code>shift shift</code>, <code>ctrl-shift-g</code>, <code>ctrl-shift-s</code> and <code>ctrl-shift-r</code> to the dialogs, each only when it is free.</td></tr>
+          <tr><td>Claude <code>settings.json</code></td><td>Adds one <code>PostToolUse</code> hook for <code>Write</code> and <code>Edit</code>, and sets <code>statusLine</code> to a script that saves the limits, model and effort and prints nothing. A status line you already have is kept and still shows. Both scripts go to <code>hooks/</code>.</td></tr>
+          <tr><td>Claude <code>CLAUDE.md</code></td><td>Appends the Markdown path rule between <code>herdr-ide-kit</code> markers.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Everything it replaces is first copied to <code>herdr-ide-kit-backup/</code> in Herdr's folder. <code>python herdr-ide-kit.py.txt uninstall</code> puts the layout, keys, settings and <code>CLAUDE.md</code> back and removes the mods.</p>
+  </section>
+
+  <section aria-labelledby="h-limits">
+    <h2 id="h-limits">Good to know</h2>
+    <ul>
+      <li>Already installed? The same install command updates an earlier version.</li>
+      <li><kbd>Ctrl</kbd> + click on a code file path now opens the viewer instead of the system's program for that file type.</li>
+      <li>A personal layout and an edited <code>keys.json</code> no longer receive Herdr's updates to its own layout and default keys.</li>
+      <li><code>claude-files</code> is a copy of Herdr's Files mod as of 0.1.21. Later changes to Herdr's own Files mod do not reach it.</li>
+      <li>"All repositories" looks one or two folders above the current repository and prefers the folder that has a <code>CLAUDE.md</code> or <code>AGENTS.md</code>.</li>
+      <li>The searches cover git repositories on this computer. Spaces on another machine are not searched.</li>
+      <li>Send to Claude pastes into the terminal's prompt, so the reference is left on the clipboard too.</li>
+      <li>The limits are the ones Claude Code hands its status line: subscription accounts only, and fresh with every reply. While no session is working the numbers stand still. The chip names the session of the focused terminal's folder.</li>
+      <li>Tokens are added up from Claude Code's session transcripts on this computer. Their format is not a promised interface, so a Claude Code update may break the count; the limits do not depend on it.</li>
+      <li><code>ide-tabs</code> is made from your Herdr's own tab row at install. After a Herdr update, run install again: it remakes the copy, or leaves Herdr's own row in place when the row has changed too much. The details then open from the command palette (Claude usage).</li>
+      <li>Developed and used on Windows. The installer and mods avoid Windows-only paths, but macOS and Linux are untested.</li>
+    </ul>
+  </section>
+</main>
+<dialog class="zoom" id="zoom" aria-label="Screenshot at full size"><img id="zoom-img" alt=""></dialog>
+<script>
+const PROMPT = @PROMPT_JSON@;
+const INSTALLER = "herdr-ide-kit.py.txt";
+const $ = id => document.getElementById(id);
+$("prompt").textContent = PROMPT;
+
+function say(id, text) { const el = $(id); el.textContent = text; setTimeout(() => { if (el.textContent === text) el.textContent = ""; }, 6000); }
+async function copy(text, saidId, fallbackEl) {
+  try { await navigator.clipboard.writeText(text); say(saidId, "Copied"); }
+  catch {
+    // The clipboard was refused: select the text so Ctrl+C takes it.
+    if (fallbackEl) { const range = document.createRange(); range.selectNodeContents(fallbackEl); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); say(saidId, "Selected: press Ctrl+C"); }
+    else say(saidId, "Copying was refused here. Use the Claude Code prompt instead.");
+  }
+}
+$("copy-prompt").addEventListener("click", () => copy(PROMPT, "said-prompt", $("prompt")));
+
+// A screenshot opens at full size; a click or Esc closes it.
+for (const button of document.querySelectorAll(".shots button")) button.addEventListener("click", () => {
+  const img = button.querySelector("img");
+  $("zoom-img").src = img.src; $("zoom-img").alt = img.alt;
+  try { $("zoom").showModal(); } catch { /* stays small */ }
+});
+$("zoom").addEventListener("click", () => $("zoom").close());
+
+let installer = null;
+async function loadInstaller() {
+  if (installer === null) { const r = await fetch(INSTALLER); if (!r.ok) throw new Error("The installer file did not load (" + r.status + ")."); installer = await r.text(); }
+  return installer;
+}
+// Loaded ahead of the click, so the copy and the save happen inside it.
+loadInstaller().catch(() => {});
+$("copy-installer").addEventListener("click", async () => {
+  if (installer !== null) return copy(installer, "said-installer", null);
+  try { await loadInstaller(); say("said-installer", "Loaded. Press the button again to copy."); }
+  catch (e) { say("said-installer", e.message); }
+});
+
+(async () => {
+  const downloads = await (window.claude && window.claude.use ? window.claude.use("downloads") : null);
+  if (!downloads) return;
+  $("download").hidden = false;
+  $("download").addEventListener("click", async () => {
+    try {
+      const data = await loadInstaller();
+      await downloads.save({ filename: INSTALLER, data });
+      say("said-installer", "Saved");
+    } catch (e) {
+      const code = e && e.code;
+      say("said-installer", code === "declined" ? "Not saved" : code === "rate_limited" ? "A save is already open. Try again in a moment." : "Saving is not available here. Copy the installer text instead.");
+    }
+  });
+})();
+</script>
+</body>
+</html>

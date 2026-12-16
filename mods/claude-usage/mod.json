@@ -1,0 +1,20 @@
+{
+  "place": "none",
+  "title": "Claude usage",
+  "focusable": true,
+  "overlay": {
+    "kind": "dialog",
+    "width": 760,
+    "height": 800
+  },
+  "palette": [
+    {
+      "title": "Claude usage: limits and tokens",
+      "command": "mod.open",
+      "args": {
+        "name": "claude-usage"
+      },
+      "words": "claude usage limits tokens session week model effort"
+    }
+  ]
+}

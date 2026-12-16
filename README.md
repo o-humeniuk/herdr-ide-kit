@@ -1,0 +1,117 @@
+# Herdr IDE kit
+
+Open, browse and search files in the [Herdr](https://github.com/herdrdev/herdr) desktop app the way you do in an IDE,
+next to your Claude Code sessions. Six mods, two small Claude Code scripts, one installer.
+
+Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
+
+![A Markdown file in the viewer with its outline, the Files panel with two folder roots, and the usage chip in the tab row](docs/img/overview.png)
+
+## What you get
+
+| Part | What it does | How |
+|---|---|---|
+| File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. | Ctrl+click a path in a terminal; `path:12` opens at that line |
+| In the viewer | Find, Markdown outline, diff against the last commit, copy path, send the selected lines to Claude's prompt. | Ctrl+F, Ctrl+F12, Ctrl+D, Ctrl+Shift+C, Ctrl+Enter |
+| Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Click opens a viewer tab; right-click for path actions |
+| Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. | "+ Add folder" in the panel's header |
+| Find file | By part of the name, its capitals (`FTO`), or `folder/name`. | Shift twice, or Ctrl+Shift+G |
+| Find in files | Text search with `git grep`. Enter opens the file at the line. | Ctrl+Shift+S |
+| Recent files | The files opened and written last. Enter goes back to the previous one. | Ctrl+Shift+R |
+| Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the session. The details list reset times, sessions and tokens. | Click the chip left of Files |
+
+The three dialogs search this repository, all repositories around it, or one chosen from a side panel (Tab changes the
+scope). Send to Claude puts `path:12-30` into the prompt of the agent's terminal without submitting it.
+
+| | |
+|---|---|
+| ![Ctrl+click a path in the terminal](docs/img/terminal.png) | ![Diff against the last commit](docs/img/diff.png) |
+| ![Find in files](docs/img/find-text.png) | ![Find file](docs/img/find-file.png) |
+
+![Claude usage: limits, sessions and tokens](docs/img/usage.png)
+
+The numbers in the usage screenshot are sample data.
+
+## Install
+
+Needs the Herdr desktop app (open), Python 3.8 or newer, and git.
+
+**With Claude Code:** paste the text of [`dist/INSTALL-PROMPT.txt`](dist/INSTALL-PROMPT.txt) into a session. Claude
+downloads the installer, checks its sha256, shows you the planned changes and waits for your OK.
+
+**By hand:**
+
+```
+git clone https://github.com/o-humeniuk/herdr-ide-kit
+cd herdr-ide-kit
+python dist/herdr-ide-kit.py status
+python dist/herdr-ide-kit.py install --dry-run
+python dist/herdr-ide-kit.py install
+```
+
+Then start a new Claude Code session: the hook, the status line and the CLAUDE.md rule load at start. The same
+commands update an earlier version.
+
+Leave a part out with `--no-keys`, `--no-hook`, `--no-usage` (tab row and status line) or `--no-claude-md`. Other
+folders: `--herdr-home DIR`, `--claude-home DIR`. Remove everything with `python dist/herdr-ide-kit.py uninstall`.
+
+## What the installer changes
+
+| Where | Change |
+|---|---|
+| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
+| The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row uses `ide-tabs` and `md-view` handles file links. |
+| `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s` and `ctrl-shift-r`, each only if it is free |
+| `<claude home>/settings.json` | Adds one `PostToolUse` hook for `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. Sets `statusLine` to the kit's script, which saves the limits, model and effort and prints nothing; a status line you already have is kept and still shows. |
+| `<claude home>/hooks/` | `herdr-recent-file.py` (the hook) and `herdr-usage-statusline.py` (the status line) |
+| `<claude home>/CLAUDE.md` | Appends one rule between `herdr-ide-kit` markers: print Markdown paths as full paths with forward slashes in backticks, which is what Ctrl+click needs |
+
+Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>/`, and `uninstall` puts it back.
+
+## Good to know
+
+- Ctrl+click on a code file path opens the viewer instead of the system's program for that file type. Remove `md-view`
+  from `link_handlers` in the layout to get the old behaviour back.
+- A personal layout and an edited `keys.json` no longer receive Herdr's updates to its own layout and default keys.
+- `claude-files` is a changed copy of Herdr's Files mod as of 0.1.21: later changes to Herdr's own do not reach it.
+- `ide-tabs` is made from Herdr's `sheet-tabs` at install. After a Herdr update run install again. When the tab row
+  has changed too much, the installer leaves Herdr's own row in place and the usage details open from the command
+  palette (Claude usage).
+- The limits are what Claude Code hands its status line: subscription accounts only, fresh with every reply, standing
+  still while no session works. They are kept in `<claude home>/run/herdr-usage/`.
+- Tokens are added up from Claude Code's session transcripts on this computer. Their format is not a promised
+  interface, so a Claude Code update may break the count. The limits do not depend on it.
+- "All repositories" looks one or two folders above the current repository and prefers the folder that has a
+  `CLAUDE.md` or `AGENTS.md`. Spaces on another machine are not searched.
+- Text search needs 3 letters, takes at most 20 lines from one file and shows the first 120 lines.
+- The viewer shows text files up to Herdr's 1 MiB read limit. Its own keys work while it has the keyboard, not while
+  a terminal has it.
+- Added folders in the Files panel are kept per space, on this computer.
+
+## Repository
+
+| Folder | Holds |
+|---|---|
+| `mods/` | The six mods, as they are installed into Herdr |
+| `hooks/` | The two Claude Code scripts |
+| `src/` | The installer's code (`kit.py`) and the scripts that build it |
+| `dist/` | The built installer, its manifest and the install prompt |
+| `docs/img/` | Screenshots |
+
+The mods are developed in place, in Herdr's own `mods/` folder, because Herdr reloads a mod when its file is saved.
+After a change:
+
+```
+python src/pull.py                    # live mods and scripts -> mods/ and hooks/
+python src/build.py --version X.Y.Z   # -> dist/
+```
+
+[`CLAUDE.md`](CLAUDE.md) has the rules for working on the mods, for people and for Claude Code alike.
+[`CHANGELOG.md`](CHANGELOG.md) lists the versions.
+
+## Licence
+
+Apache License 2.0, see [`LICENSE`](LICENSE). `mods/claude-files` is a changed copy of the Files mod of Herdr, which
+is under the same licence, and its four icons are Lucide icons under the ISC License; [`NOTICE`](NOTICE) says what
+was taken and what was changed. This kit is not part of Herdr
+and is not made by its authors.

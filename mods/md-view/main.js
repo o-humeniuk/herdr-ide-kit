@@ -1,0 +1,507 @@
+// A viewer for one file, opened as a tab by link.js, the Files panel or a search: Markdown rendered, other text as code.
+// It can show a line, a Markdown outline and the diff against the last commit, and hands the file to an agent's prompt.
+// Prose goes through TextView; tables and fenced code are drawn here so that
+// tables fit their content and code is syntax-highlighted.
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list } from "gpui-base";
+import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared } from "herdr";
+import { register, fileKey, reference, sendToAgent } from "./open.js";
+
+const LIMIT = 400000;
+// IntelliJ's dark Markdown preview and editor colors; a light theme uses Herdr's own.
+const IDEA = { background: "#1e1f22", text: "#bcbec4", heading: "#cf8e6d", code: "#6aab73", link: "#56a8f5", quote: "#7a7e85",
+  block: "#2b2d30", border: "#43454a", number: "#2aacb8", constant: "#c77dbb" };
+const PROSE = "Arial", MONO = "JetBrains Mono";
+const FOUND = "#2d543f", FOUND_AT = "#806000";
+const LANG = { shell: "bash", sh: "bash", zsh: "bash", console: "bash", javascript: "js", typescript: "js", ts: "js", tsx: "js", jsx: "js",
+  yml: "yaml", toml: "yaml", jsonc: "json", py: "python", kt: "kotlin", ps1: "powershell", htm: "html" };
+const CODE_LINE = 21, CODE_MAX_LINES = 400;
+const OUTLINE = 250, DIFF_ROW = 22, DIFF_CHAR = 7.9, DIFF_MAX = 6000;
+// Grammars the editor has no own of borrow the closest one it has.
+const FILE_LANG = { tf: "bash", tfvars: "bash", hcl: "bash", kt: "scala", kts: "scala", gradle: "groovy", drl: "java",
+  bpmn: "xml", rptdesign: "xml", xsd: "xml", xsl: "xml", wsdl: "xml", fmw: "xml", svg: "xml", iml: "xml",
+  conf: "properties", ini: "properties", cfg: "properties", env: "properties", editorconfig: "properties",
+  ftl: "html", vue: "html", mjs: "js", cjs: "js", json5: "json", cmd: "bat", mk: "makefile", patch: "diff", gitignore: "bash", dockerignore: "bash" };
+// Fence names with no grammar of their own, shown with the nearest one.
+const FENCE = { dockerfile: "bash", docker: "bash", terraform: "bash", kotlin: "scala", properties: "properties", dotenv: "properties", text: "txt", plaintext: "txt" };
+const FILE_NAMES = [[/^dockerfile/i, "bash"], [/^docker-compose.*\.ya?ml$/i, "yaml"], [/^makefile$/i, "makefile"], [/^jenkinsfile/i, "groovy"], [/^\.env(\.|$)/i, "properties"]];
+function fileLanguage(file) {
+  const name = file.split(/[\\/]/).pop(), ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  return FILE_NAMES.find(([re]) => re.test(name))?.[1] ?? FILE_LANG[ext] ?? LANG[ext] ?? (ext || "txt");
+}
+
+function cells(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const out = []; let cur = "", tick = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (ch === "`") tick = !tick;
+    if (ch === "|" && !tick) { out.push(cur.trim()); cur = ""; continue; }
+    cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+const isSeparator = line => line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line);
+// What a cell shows, for a width estimate.
+const plain = cell => cell.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
+
+function parse(text) {
+  const lines = text.split(/\r?\n/), out = [];
+  // `from`: the block's first line in the file, counted from 0. `buf` holds the lines since line `bufAt`.
+  let buf = [], bufAt = 0;
+  // One block per heading section, so a search or the outline can scroll to a section.
+  const flush = () => {
+    let part = [], from = bufAt;
+    const push = next => { const md = part.join("\n"); if (md.trim()) out.push({ kind: "md", md, from }); part = []; from = next; };
+    buf.forEach((line, n) => { if (/^#{1,6}\s/.test(line)) push(bufAt + n); part.push(line); });
+    push(0); buf = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], fence = line.match(/^ {0,3}(```+|~~~+)\s*([^\s`]*)/);
+    if (fence) {
+      const close = new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`), code = [];
+      let j = i + 1;
+      while (j < lines.length && !close.test(lines[j])) code.push(lines[j++]);
+      flush();
+      out.push({ kind: "code", lang: fence[2].toLowerCase(), code, from: i });
+      i = j;
+      continue;
+    }
+    if (line.includes("|") && i + 1 < lines.length && isSeparator(lines[i + 1])) {
+      const head = cells(line), rows = [], from = i;
+      i += 2;
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) rows.push(cells(lines[i++]));
+      i--;
+      flush();
+      out.push({ kind: "table", head, rows: rows.map(r => head.map((_h, c) => r[c] ?? "")), from });
+      continue;
+    }
+    if (!buf.length) bufAt = i;
+    buf.push(line);
+  }
+  flush();
+  return out;
+}
+
+// Numbers each line of a git diff, as Herdr's Changes panel does: old numbers for removed lines, new ones for the rest.
+const untab = text => text.replace(/[^\t]*\t/g, s => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+function diffRows(lines) {
+  let old = 0, next = 0;
+  return lines.map(line => {
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+    if (hunk) { old = +hunk[1]; next = +hunk[2]; return { kind: "@", text: line }; }
+    const kind = line[0];
+    if (kind === "-") return { kind, number: old++, text: untab(line.slice(1)) || " " };
+    if (kind === "+") return { kind, number: next++, text: untab(line.slice(1)) || " " };
+    if (kind === " ") { old++; return { kind, number: next++, text: untab(line.slice(1)) || " " }; }
+    return { kind: "", text: line };
+  });
+}
+
+export default class MdView extends View {
+  init(_props, cx) {
+    this.text = null; this.error = null; this.markdown = /\.(md|markdown)$/i.test(props()?.file ?? ""); this.source = !this.markdown || props()?.source === true; this.code = null;
+    this.blocks = []; this.heads = []; this.width = 0;
+    this.handle = cx.focus_handle();
+    this.finding = false; this.query = ""; this.matches = []; this.at = -1; this.bodyScroll = ScrollHandle.new();
+    // The line to show once the text is there (from a "path:12" click or a search result), and the last request seen.
+    this.wantLine = props()?.line ?? null; this.gotoAt = 0;
+    // The diff against the last commit, shown in place of the text: its rows, or a note when there is none.
+    this.showDiff = false; this.diff = null; this.diffNote = ""; this.diffWide = 0;
+    this.outline = false; this.sel = null; this.said = "";
+    try { this.outline = localStorage.getItem("outline") === "1"; } catch { /* off */ }
+    this.findInput = InputState.new({ placeholder: "Find in file" });
+    this.findInput.on("change", (_e, cx) => { this.query = this.findInput.value(); this.search(); this.go(0); cx.notify(); });
+    this.findInput.on("submit", (_e, cx) => { this.go(1); cx.notify(); });
+    this.load(cx);
+    this.handle.focus();
+    if (checking() || props()?.overlay) return;
+    const file = props()?.file;
+    // Record which tab this file is in, so a second click shows it instead of opening another.
+    if (file) cx.spawn(async cx => {
+      for (let i = 0; i < 30 && !register(file); i++) await cx.sleep(100);
+      this.takeKeyboard();
+    });
+    // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
+    cx.timer.after(300, () => this.takeKeyboard());
+    cx.timer.after(900, () => this.takeKeyboard());
+    cx.spawn(async cx => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "reload") {
+          // Every viewer gets the reload; the line is for the one that shows the named file.
+          const want = shared("md-view")?.goto;
+          if (want && file && want.path === fileKey(file) && want.at > this.gotoAt) { this.gotoAt = want.at; this.wantLine = want.line; }
+          this.load(cx);
+        }
+        if (command === "reload" || command === "focus") this.takeKeyboard();
+      }
+    });
+  }
+
+  // Makes this viewer's pane the focused one and puts the keyboard on the view (not on the find bar when open).
+  takeKeyboard() {
+    const file = props()?.file, tab = file ? shared("md-view")?.tabs?.[fileKey(file)] : null;
+    if (tab && focused()?.tab !== tab) return; // another tab is in front
+    const mine = tab ? panes().find(p => p.tab === tab && p.mod === "md-view") : null;
+    if (mine && focused()?.pane !== mine.pane) run("pane.focus", { pane: mine.pane });
+    if (this.finding) this.findInput.focus(); else this.handle.focus();
+  }
+
+  syntax() {
+    const t = theme();
+    return settings()?.dark !== false
+      ? { heading: IDEA.heading, strong: IDEA.text, list: IDEA.heading, code: IDEA.code, quote: IDEA.quote, link: IDEA.link,
+          keyword: IDEA.heading, string: IDEA.code, comment: IDEA.quote, function: IDEA.link, type: IDEA.text, number: IDEA.number,
+          constant: IDEA.constant, boolean: IDEA.heading, variable: IDEA.text, operator: IDEA.text, punctuation: IDEA.text }
+      : { heading: t.ansi4, strong: t.foreground, list: t.ansi5, code: t.ansi2, quote: t.dim, link: t.ansi6,
+          keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 };
+  }
+
+  release() {
+    this.code?.release(); this.code = null;
+    for (const b of this.blocks) b.state?.release();
+    this.matches = []; this.at = -1; this.sel = null;
+    this.blocks = []; this.heads = [];
+  }
+
+  load(cx) {
+    const file = props()?.file;
+    if (!file) { this.error = "No file given"; return; }
+    cx.spawn(async cx => {
+      try {
+        const text = await readTextFile(file);
+        if (text === null) this.error = "This file is no longer available";
+        else if (text.includes("\0")) { this.text = null; this.error = "Binary file · no text preview"; }
+        // Line ends as "\n" only, so a place in the text is the same place in the editor.
+        else { const plainEnds = text.replace(/\r\n/g, "\n"); this.text = plainEnds.length > LIMIT ? plainEnds.slice(0, LIMIT) + "\n\n… (file truncated)" : plainEnds; this.error = null; }
+      } catch (e) { this.error = `Cannot read this file: ${e}`; }
+      this.release();
+      if (this.text !== null) {
+        this.blocks = this.markdown ? parse(this.text) : [];
+        const syntax = this.syntax();
+        for (const b of this.blocks) if (b.kind === "code") {
+          const shown = b.code.slice(0, CODE_MAX_LINES);
+          if (b.code.length > CODE_MAX_LINES) shown.push("… (block truncated)");
+          b.lines = Math.max(1, shown.length);
+          b.state = EditorState.new({ language: LANG[b.lang] ?? FILE_LANG[b.lang] ?? FENCE[b.lang] ?? (b.lang || "txt"), value: shown.join("\n"), readonly: true,
+            line_numbers: true, folding: false, font_family: MONO, font_size: 13, syntax });
+        }
+        // The outline: every heading that starts a section.
+        this.blocks.forEach((b, block) => {
+          const m = b.kind === "md" ? /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(b.md.split("\n", 1)[0]) : null;
+          if (m) this.heads.push({ level: m[1].length, title: plain(m[2]), block, line: b.from + 1 });
+        });
+      }
+      if (this.source) this.editor();
+      this.search();
+      if (this.showDiff) this.loadDiff(cx);
+      const line = this.wantLine;
+      this.wantLine = null;
+      if (line) {
+        this.showDiff = false;
+        this.jump(line);
+        // Once more when the text is on screen: an editor that was never drawn has nowhere to scroll.
+        cx.spawn(async cx => { await cx.sleep(300); this.jump(line); cx.notify(); });
+      }
+      cx.notify();
+    });
+  }
+
+  // Where a line of the text starts and ends. `line` counts from 1.
+  lineRange(line) {
+    let start = 0;
+    for (let n = 1; n < line; n++) { const next = this.text.indexOf("\n", start); if (next < 0) return null; start = next + 1; }
+    const end = this.text.indexOf("\n", start);
+    return { start, end: end < 0 ? this.text.length : end };
+  }
+
+  // The line a place in `text` is on, counted from 1.
+  lineOf(text, offset) {
+    let n = 1;
+    for (let i = text.indexOf("\n"); i >= 0 && i < offset; i = text.indexOf("\n", i + 1)) n++;
+    return n;
+  }
+
+  // Shows a line: selected in the source, or the section of the preview that holds it.
+  jump(line) {
+    if (!line || this.text === null) return;
+    if (this.source) {
+      this.editor();
+      const range = this.lineRange(line);
+      if (range) this.code?.set_selected_range(range);
+      return;
+    }
+    let index = -1;
+    this.blocks.forEach((b, i) => { if (b.from <= line - 1) index = i; });
+    if (index < 0) return;
+    this.bodyScroll.scroll_to_item(index);
+    const b = this.blocks[index], inner = line - 1 - b.from - 1;
+    if (b.kind === "code" && inner >= 0 && inner < Math.min(b.code.length, CODE_MAX_LINES)) {
+      let start = 0;
+      for (let k = 0; k < inner; k++) start += b.code[k].length + 1;
+      b.state?.set_selected_range({ start, end: start + b.code[inner].length });
+    }
+  }
+
+  // The selected lines { from, to }, counted from 1, or null when nothing is selected.
+  selectedLines() {
+    if (this.showDiff || this.text === null) return null;
+    const span = (text, range, first) => {
+      const a = Math.min(range.start, range.end), b = Math.max(range.start, range.end);
+      // A selection that ends right after a line end does not reach into the next line.
+      return a === b ? null : { from: first + this.lineOf(text, a), to: first + this.lineOf(text, text[b - 1] === "\n" ? b - 1 : b) };
+    };
+    if (this.source) { const range = this.code?.selected_range(); return range ? span(this.text, range, 0) : null; }
+    const picked = this.sel ? this.blocks[this.sel.block] : null;
+    if (picked && this.sel.range) return span(picked.md, this.sel.range, picked.from);
+    for (const b of this.blocks) if (b.kind === "code") {
+      const range = b.state?.selected_range(), lines = range ? span(b.code.slice(0, CODE_MAX_LINES).join("\n"), range, b.from + 1) : null;
+      if (lines) return lines;
+    }
+    return null;
+  }
+
+  // A short note beside the buttons, gone after a moment.
+  say(text, cx) {
+    this.said = text;
+    cx.spawn(async cx => { await cx.sleep(2600); if (this.said === text) { this.said = ""; cx.notify(); } });
+    cx.notify();
+  }
+
+  // Copies the file's path, with the selected lines when there are some: "C:/dir/file.java:12-30".
+  copy(cx) {
+    const lines = this.selectedLines(), text = reference(props()?.file ?? "", null, lines?.from, lines?.to);
+    cx.write_to_clipboard(text);
+    this.say(lines ? `Copied path with line${lines.to > lines.from ? "s" : ""} ${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Copied path", cx);
+  }
+
+  // Puts the file, with the selected lines, into the prompt of the agent's terminal in this space.
+  send(cx) {
+    const lines = this.selectedLines();
+    const text = sendToAgent(cwd => `${reference(props()?.file ?? "", cwd, lines?.from, lines?.to)} `, cx);
+    this.say(text ? `Sent ${text.trim()}` : "No terminal in this space to send to", cx);
+  }
+
+  toggleOutline() {
+    this.outline = !this.outline;
+    try { localStorage.setItem("outline", this.outline ? "1" : "0"); } catch { /* not kept */ }
+  }
+
+  toggleDiff(cx) {
+    this.showDiff = !this.showDiff;
+    if (this.showDiff) { this.closeFind(); this.loadDiff(cx); }
+  }
+
+  // What changed in this file since the last commit, from git.
+  loadDiff(cx) {
+    const file = (props()?.file ?? "").replace(/\\/g, "/"), cut = file.lastIndexOf("/"), dir = file.slice(0, cut), name = file.slice(cut + 1);
+    this.diff = null; this.diffNote = "Comparing with the last commit…";
+    const git = args => exec("git", ["--no-optional-locks", "-c", "core.quotepath=false", ...args], { cwd: dir, timeout: 20000 }).catch(() => null);
+    cx.spawn(async cx => {
+      let note = "", rows = null;
+      const known = await git(["ls-files", "--error-unmatch", "--", name]);
+      if (!known) note = "git did not answer";
+      else if (known.code !== 0) note = (await git(["rev-parse", "--is-inside-work-tree"]))?.code === 0
+        ? "A new file: git has no earlier version to compare with" : "This file is not in a git repository";
+      else {
+        const r = await git(["diff", "HEAD", "--no-ext-diff", "--no-textconv", "--no-color", "--", name]);
+        const lines = r && r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, first = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
+        if (!lines) note = "git could not compare this file";
+        else if (first < 0) note = r.stdout.trim() ? "A binary file: no text to compare" : "No changes since the last commit";
+        else {
+          const all = lines.slice(first);
+          if (all[all.length - 1] === "") all.pop();
+          rows = diffRows(all.slice(0, DIFF_MAX));
+          if (all.length > DIFF_MAX) rows.push({ kind: "", text: `… (${all.length - DIFF_MAX} more lines)` });
+        }
+      }
+      this.diff = rows; this.diffNote = note;
+      this.diffWide = rows ? rows.reduce((n, row) => Math.max(n, row.text.length), 0) : 0;
+      cx.notify();
+    });
+  }
+
+  // Every place the query occurs, in what is shown now: the source, or the preview's blocks.
+  search() {
+    const q = this.query.toLowerCase(), found = [];
+    this.matches = []; this.at = -1;
+    if (!q || this.text === null || this.showDiff) return;
+    const each = (text, make) => {
+      const low = text.toLowerCase();
+      for (let i = low.indexOf(q); i >= 0 && found.length < 2000; i = low.indexOf(q, i + q.length)) found.push(make(i, i + q.length));
+    };
+    if (this.source) each(this.text, (start, end) => ({ start, end }));
+    else this.blocks.forEach((b, block) => {
+      if (b.kind === "md") each(b.md, (start, end) => ({ block, start, end }));
+      else if (b.kind === "code") each(b.code.slice(0, CODE_MAX_LINES).join("\n"), (start, end) => ({ block, code: true, start, end }));
+      else [b.head, ...b.rows].forEach((cellsOf, r) => cellsOf.forEach((cell, col) => {
+        const shift = r === 0 ? 2 : 0; // a header cell is drawn as **cell**
+        each(cell, (start, end) => ({ block, row: r - 1, col, start: start + shift, end: end + shift }));
+      }));
+    });
+    this.matches = found; this.at = found.length ? 0 : -1;
+  }
+
+  // Moves to the next (1), previous (-1) or current (0) match and brings it into view.
+  go(step) {
+    const n = this.matches.length;
+    if (!n) return;
+    this.at = (this.at + step + n) % n;
+    const m = this.matches[this.at];
+    if (this.source) this.code?.set_selected_range({ start: m.start, end: m.end });
+    else {
+      this.bodyScroll.scroll_to_item(m.block);
+      if (m.code) this.blocks[m.block]?.state?.set_selected_range({ start: m.start, end: m.end });
+    }
+  }
+
+  openFind() { this.showDiff = false; this.finding = true; this.findInput.focus(); }
+  closeFind() { this.finding = false; this.matches = []; this.at = -1; this.handle.focus(); }
+
+  key(e, cx) {
+    const k = (e.key ?? "").toLowerCase(), ctrl = e.modifiers?.control || e.modifiers?.platform, shift = e.modifiers?.shift;
+    if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
+    else if (k === "escape" && this.finding) this.closeFind();
+    else if (k === "f3" || (k === "g" && ctrl && !shift)) this.go(shift ? -1 : 1);
+    else if (k === "c" && ctrl && shift) this.copy(cx);
+    else if (k === "enter" && ctrl) this.send(cx);
+    else if (k === "d" && ctrl && !shift) this.toggleDiff(cx);
+    else if (k === "f12" && ctrl && this.markdown) this.toggleOutline();
+    else return;
+    cx.stop_propagation(); cx.notify();
+  }
+
+  // Paints this TextView's matches: all in one color, the current one stronger.
+  marked(view, test) {
+    if (!this.finding) return view;
+    this.matches.forEach((m, i) => { if (test(m)) view = view.highlight_range(m.start, m.end, i === this.at ? FOUND_AT : FOUND); });
+    return view;
+  }
+
+  editor() {
+    if (this.code || this.text === null) return;
+    this.code = EditorState.new({ language: this.markdown ? "markdown" : fileLanguage(props()?.file ?? ""), readonly: true, value: this.text, line_numbers: true, soft_wrap: this.markdown, folding: !this.markdown,
+      font_family: MONO, font_size: 13, syntax: this.syntax() });
+  }
+
+  toggle() {
+    this.showDiff = false;
+    this.source = !this.source;
+    if (this.source) this.editor();
+    this.search(); this.go(0);
+  }
+
+  async close() { this.release(); this.findInput?.release(); }
+
+  dismiss() {
+    const id = props()?.overlay;
+    if (id) closeOverlay(id);
+    if (id) return;
+    // As a tab: the click happens in the shown tab. Close it only when it holds nothing but this viewer.
+    const tab = focused()?.tab, inTab = panes().filter(p => p.tab === tab);
+    if (tab && inTab.length && inTab.every(p => p.mod === "md-view" && !p.terminal)) run("tab.close", { id: tab });
+  }
+
+  button(id, label, t, onClick, on) {
+    return h_flex().id(id).px(8).h(24).flex_none().rounded(6).cursor_pointer().text_size(12).text_color(on ? t.foreground : t.muted)
+      .items_center().when(Boolean(on), el => el.bg(t.selected)).hover(s => s.bg(t.hover)).on_click(onClick).child(label);
+  }
+
+  table(b, index, c) {
+    // Columns as wide as their longest cell; a table wider than the view shrinks and wraps.
+    const cols = b.head.map((h, i) => Math.max(48, 26 + Math.max(plain(h).length * 7.6, ...b.rows.map(r => plain(r[i]).length * 6.8))));
+    const room = Math.max(240, this.width - 60 - (this.outline && this.heads.length ? OUTLINE : 0)), total = cols.reduce((a, w) => a + w, 0);
+    const widths = total > room ? cols.map(w => Math.max(48, w * room / total)) : cols;
+    const row = (cellsOf, r, head) => h_flex().items_stretch().when(r >= 0 || head, el => el.border_b(1).border_color(c.border))
+      .children(cellsOf.map((cell, i) => h_flex().w(widths[i]).flex_none().px(12).py(6).items_center()
+        .when(head, el => el.justify_center()).when(i < cellsOf.length - 1, el => el.border_r(1).border_color(c.border))
+        .child(cell ? this.marked(TextView.markdown(`md-t${index}-${r}-${i}`, head ? `**${cell}**` : cell).text_color(c.text).selectable(true),
+          m => m.block === index && m.row === r && m.col === i) : div())));
+    return h_flex().my(8).child(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
+      .child(row(b.head, -1, true)).children(b.rows.map((r, n) => row(r, n, false))));
+  }
+
+  block(b, index, c) {
+    if (b.kind === "table") return this.table(b, index, c);
+    if (b.kind === "code") return div().my(8).p(12).rounded(4).bg(c.block)
+      .child(Editor.new(b.state).font_family(MONO).text_size(13).w_full().h(b.lines * CODE_LINE + 6));
+    // What is selected in the prose is remembered, so its lines can be copied or sent.
+    const view = TextView.markdown(`md-p${index}`, b.md).text_color(c.text).selectable(true)
+      .on_selection_change(s => { if (s) this.sel = { block: index, range: s.range }; else if (this.sel?.block === index) this.sel = null; });
+    return this.marked(view, m => m.block === index && m.row === undefined && !m.code);
+  }
+
+  // The headings of a Markdown file, beside the text; a click shows the section.
+  outlinePanel(t, c) {
+    const top = this.heads.reduce((n, h) => Math.min(n, h.level), 6);
+    return v_flex().w(OUTLINE).flex_none().min_h(0).border_r(1).border_color(t.border)
+      .child(v_flex().id("md-outline").flex_1().min_h(0).overflow_y_scrollbar().p(6)
+        .children(this.heads.map((h, i) => h_flex().id(`md-h${i}`).h(25).flex_none().pl(8 + (h.level - top) * 14).pr(8).items_center().rounded(6).cursor_pointer()
+          .text_size(12.5).text_color(h.level === top ? c.text : t.muted).hover(s => s.bg(t.hover))
+          .on_click((_e, cx) => { this.showDiff = false; this.jump(h.line); cx.notify(); })
+          .child(div().min_w(0).truncate().child(h.title)))));
+  }
+
+  diffRow({ kind, number, text }, t, gutter) {
+    if (kind === "@") return div().w_full().px(12).h(DIFF_ROW).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
+    return h_flex().w_full().h(DIFF_ROW).flex_none().gap(10).when(kind === "+", el => el.bg(t.ansi2 + "22")).when(kind === "-", el => el.bg(t.ansi1 + "22"))
+      .child(div().w(gutter).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
+      .child(div().w(10).flex_none().text_color(kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : t.dim).child(kind === "+" || kind === "-" ? kind : ""))
+      .child(div().flex_1().min_w(0).truncate().child(text));
+  }
+
+  // The diff, drawn as Herdr's Changes panel draws one: only the rows on screen.
+  diffView(t) {
+    if (!this.diff) return div().p(16).text_color(t.dim).child(this.diffNote);
+    const rows = this.diff, gutter = 46;
+    return div().flex_1().min_h(0).relative().font_family(MONO).text_size(12.5)
+      .child(div().id("md-diff-x").size_full().overflow_x_scrollbar()
+        .child(div().w_full().min_w(Math.max(300, this.diffWide * DIFF_CHAR + gutter + 50)).h_full()
+          .child(v_virtual_list("md-diff", rows.length, DIFF_ROW, i => String(i), range => rows.slice(range.start, range.end).map(row => this.diffRow(row, t, gutter))).size_full())))
+      .child(Scrollbar.vertical("md-diff").viewport_from_layout().absolute().inset_0());
+  }
+
+  render() {
+    const t = theme(), file = props()?.file ?? "", name = file.split(/[\\/]/).pop();
+    const dark = settings()?.dark !== false;
+    const c = dark ? IDEA : { text: t.foreground, block: t.surface, border: t.border };
+    const outlined = this.outline && this.heads.length > 0 && !this.showDiff;
+    const main = this.showDiff ? this.diffView(t)
+      : this.text === null
+        ? div().p(16).text_color(t.dim).child(this.error || "Loading…")
+        : this.source && this.code
+          ? Editor.new(this.code).font_family(MONO).text_size(13).flex_1().min_h(0)
+          : v_flex().id("md-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll).px(28).py(18).font_family(PROSE).text_size(13).text_color(c.text)
+              .children(this.blocks.map((b, i) => this.block(b, i, c)));
+    return v_flex().id("md-view").size_full().min_h(0).overflow_hidden().bg(dark ? IDEA.background : t.background).text_color(t.foreground).text_size(14)
+      .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
+      .on_size_change((size, cx) => { const w = size.width / (settings()?.zoom || 1); if (Math.abs(w - this.width) > 1) { this.width = w; cx.notify(); } })
+      .child(h_flex().h(40).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(div().font_semibold().flex_none().child(name))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(file))
+        .when(Boolean(this.said), el => el.child(div().flex_none().max_w(340).truncate().text_size(12).text_color(t.accent).child(this.said)))
+        .when(this.markdown && this.heads.length > 0, el => el.child(this.button("md-outline-toggle", "Outline", t, (_e, cx) => { this.toggleOutline(); cx.notify(); }, this.outline)))
+        .when(this.markdown, el => el.child(this.button("md-toggle", this.source ? "Preview" : "Source", t, (_e, cx) => { this.toggle(); cx.notify(); })))
+        .child(this.button("md-diff-toggle", "Diff", t, (_e, cx) => { this.toggleDiff(cx); cx.notify(); }, this.showDiff))
+        .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); }))
+        .child(this.button("md-copy", "Copy path", t, (_e, cx) => this.copy(cx)))
+        .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx)))
+        .child(this.button("md-reload", "Reload", t, (_e, cx) => this.load(cx)))
+        .child(this.button("md-close", "✕", t, () => this.dismiss())))
+      .when(this.finding, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(Input.new(this.findInput).w(280).h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
+        .child(div().w(70).text_size(12).text_color(this.query && !this.matches.length ? t.blocked : t.dim).child(this.matches.length ? `${this.at + 1} of ${this.matches.length}` : this.query ? "No results" : ""))
+        .child(this.button("md-find-prev", "↑", t, (_e, cx) => { this.go(-1); cx.notify(); }))
+        .child(this.button("md-find-next", "↓", t, (_e, cx) => { this.go(1); cx.notify(); }))
+        .child(this.button("md-find-close", "✕", t, (_e, cx) => { this.closeFind(); cx.notify(); }))))
+      // With the outline open the text sits in a column of its own beside it, laid out as it is alone.
+      .child(outlined
+        ? h_flex().flex_1().min_h(0).items_stretch().child(this.outlinePanel(t, c)).child(v_flex().flex_1().min_w(0).min_h(0).child(main))
+        : main);
+  }
+}

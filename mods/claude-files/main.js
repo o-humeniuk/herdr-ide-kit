@@ -1,0 +1,731 @@
+// A lazy file browser for the focused pane's folder, with bounded read-only previews.
+// Cloned from files: also reveals and marks the files Claude Code just created or changed (see RECENT), opens files
+// in viewer tabs, and on a right-click offers to copy a path or send it to the agent.
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared } from "herdr";
+import { openFile, reference, sendToAgent } from "./open.js";
+
+// The panels share data in one VM, but their host tasks belong to separate copies.
+const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
+
+async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, cx, current) {
+  const repo = JSON.stringify([on, root]), now = Date.now();
+  for (const [key, scan] of scans) {
+    if (scan.pollAt <= now || (!scan.pollAt && scan.task.is_done())) scans.delete(key);
+  }
+  while (current()) {
+    let scan = scans.get(repo);
+    const pending = scan && !scan.pollAt && !scan.task.is_done();
+    const reusable = scan?.status?.code === 0 && Date.now() < scan.pollAt
+      && (scan.started >= after || (!urgent && Date.now() < scan.watchAt));
+    if (!reusable && (!pending || (visiting && scan.started !== undefined && scan.started < after))) {
+      if (!allowInactive && window()?.active === false) return null;
+      const next = {};
+      next.task = cx.spawn(async cx => {
+        await cx.sleep(25); // Let both listeners for a watch batch join before starting Git.
+        if (!allowInactive && window()?.active === false) return;
+        next.started = Date.now();
+        try {
+          next.status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on });
+        } catch (error) {
+          next.error = error;
+        } finally {
+          const finished = Date.now(), duration = finished - next.started;
+          const delay = duration < 500 ? 0 : Math.min(60000, 5 * duration);
+          next.watchAt = finished + delay;
+          next.pollAt = finished + Math.max(10000, delay);
+          if (next.status?.code !== 0 && scans.get(repo) === next) scans.delete(repo);
+        }
+      });
+      scans.set(repo, next);
+      scan = next;
+    }
+    // Resume through our own host task, so another copy's close cannot cancel our follow-up work.
+    while (current() && !scan.pollAt && !scan.task.is_done()) await cx.sleep(50);
+    if (!current()) return null;
+    if (!scan.pollAt) continue; // The scanning copy closed or reloaded.
+    return scan;
+  }
+  return null;
+}
+
+// The folder of the terminal looked at last: kept while an md-view tab is shown.
+let lastTerminal = null;
+// The file in the shown md-view tab, if that is what is focused.
+function viewed(f) {
+  if (!f?.tab || f.terminal) return null;
+  const state = shared("md-view");
+  return state?.files?.[f.tab] ?? Object.entries(state?.tabs ?? {}).find(([, id]) => id === f.tab)?.[0] ?? null;
+}
+function location() {
+  const space = spaces().find(s => s.active), f = focused();
+  const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
+  const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
+  const file = pane?.terminal ? null : viewed(f);
+  if (file) {
+    // Stay in the terminal's folder when the file is under it, else show the file's own folder.
+    const path = file.replace(/\\/g, "/"), keep = lastTerminal && !lastTerminal.on && norm(path).startsWith(norm(lastTerminal.cwd) + "/");
+    return { cwd: keep ? lastTerminal.cwd : path.slice(0, path.lastIndexOf("/")), on: null, space: space?.id, file: path };
+  }
+  const cwd = pane?.cwd || f?.cwd || space?.folder;
+  if (cwd && (pane?.terminal || f?.terminal)) lastTerminal = { cwd, on };
+  return { cwd, on, space: space?.id };
+}
+const key = () => { const { cwd, on, space } = location(); return JSON.stringify({ cwd, on, space }); };
+const under = (root, path) => `${root.endsWith("/") ? root : root + "/"}${path}`;
+const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
+const PER_FOLDER = 500, TOTAL = 5000;
+// File types, told apart as in an IDE: a tinted glyph from icons/ or a short colored label.
+const glyph = (icon, color) => ({ icon: `icons/${icon}.svg`, color }), label = (text, color) => ({ text, color });
+const TYPES = {
+  java: glyph("java", "#e8894a"), kt: glyph("kotlin", "#a97bff"), kts: glyph("kotlin", "#a97bff"), py: glyph("python", "#5a9fd4"),
+  go: glyph("go", "#00add8"), rb: glyph("ruby", "#e0575b"), php: glyph("php", "#8892bf"), lua: glyph("lua", "#6c8cd5"), scala: glyph("scala", "#e0575b"),
+  sh: glyph("shell", "#89d051"), bash: glyph("shell", "#89d051"), ps1: glyph("shell", "#5a9fd4"), bat: glyph("shell", "#c9a227"), cmd: glyph("shell", "#c9a227"),
+  tf: glyph("terraform", "#8f63d9"), tfvars: glyph("terraform", "#8f63d9"), hcl: glyph("terraform", "#8f63d9"),
+  js: label("JS", "#e8d44d"), mjs: label("JS", "#e8d44d"), cjs: label("JS", "#e8d44d"), jsx: label("JS", "#e8d44d"),
+  ts: label("TS", "#4a9eea"), tsx: label("TS", "#4a9eea"),
+  json: label("{}", "#d9b74a"), jsonc: label("{}", "#d9b74a"),
+  xml: label("<>", "#e8894a"), xsd: label("<>", "#e8894a"), xsl: label("<>", "#e8894a"), wsdl: label("<>", "#e8894a"), bpmn: label("<>", "#5fb85f"),
+  html: label("<>", "#e5673d"), htm: label("<>", "#e5673d"), jsp: label("<>", "#e5673d"), ftl: label("<>", "#e5673d"), vue: label("<>", "#42b883"),
+  css: label("#", "#4a9eea"), scss: label("#", "#d6719f"), less: label("#", "#4a9eea"),
+  md: label("M\u2193", "#56a8f5"), markdown: label("M\u2193", "#56a8f5"), txt: label("T", "#9aa0a8"), log: label("\u2261", "#9aa0a8"),
+  yaml: label("Y", "#d96b6b"), yml: label("Y", "#d96b6b"), toml: label("T", "#d96b6b"), properties: label("P", "#9aa0a8"), ini: label("P", "#9aa0a8"), conf: label("P", "#9aa0a8"), env: label("P", "#c9a227"),
+  sql: label("SQ", "#f0a030"), drl: label("DR", "#d96b6b"), rptdesign: label("RP", "#4a9eea"), csv: label("CS", "#5fb85f"), xlsx: label("XL", "#5fb85f"), xls: label("XL", "#5fb85f"),
+  pdf: label("PD", "#e5484d"), doc: label("W", "#4a9eea"), docx: label("W", "#4a9eea"),
+  png: label("\u25a3", "#b48ead"), jpg: label("\u25a3", "#b48ead"), jpeg: label("\u25a3", "#b48ead"), gif: label("\u25a3", "#b48ead"), svg: label("\u25a3", "#d9b74a"), ico: label("\u25a3", "#b48ead"),
+  zip: label("Z", "#b5a642"), jar: label("Z", "#e8894a"), war: label("Z", "#e8894a"), gz: label("Z", "#b5a642"), tar: label("Z", "#b5a642"),
+  class: label("C", "#6b7280"), lock: label("L", "#6b7280"), pem: label("K", "#c9a227"), key: label("K", "#c9a227"), fmw: label("FM", "#e8894a"),
+};
+const NAMES = [
+  [/^dockerfile/i, glyph("docker", "#2f9bea")], [/^docker-compose.*\.ya?ml$/i, glyph("docker", "#2f9bea")], [/^pom\.xml$/i, glyph("mvn", "#e0575b")],
+  [/^\.git(ignore|attributes|modules)$/i, glyph("git", "#f05032")], [/^\.gitlab-ci\.yml$/i, glyph("glab", "#fc6d26")],
+  [/^package(-lock)?\.json$/i, glyph("npm", "#e0575b")], [/^(claude|agents)(\.local)?\.md$/i, glyph("claude", "#d97757")], [/^makefile$/i, glyph("make", "#9aa0a8")],
+];
+// Folders by role, with an IDE's colors: sources blue, tests green, resources yellow, build output orange.
+const FOLDERS = [
+  [/(^|\/)src\/main\/(java|kotlin|scala|groovy)$/i, "#4a9eea"], [/(^|\/)src\/test\/(java|kotlin|scala|groovy)$/i, "#5fb85f"],
+  [/(^|\/)src\/(main|test)\/resources$/i, "#d9b74a"], [/(^|\/)src\/main\/webapp$/i, "#4a9eea"],
+  [/(^|\/)(target|build|out|dist|node_modules|\.gradle|\.mvn|logs?)$/i, "#d9773a"],
+  [/(^|\/)(tests?|__tests__|e2e)$/i, "#5fb85f"], [/(^|\/)(docs?|documentation)$/i, "#56a8f5"],
+  [/(^|\/)\.(idea|vscode|git|github|gitlab|claude|superpowers|playwright-mcp)$/i, "#6b7280"],
+];
+const folderColor = path => FOLDERS.find(([re]) => re.test(path))?.[1] ?? null;
+const fileType = name => NAMES.find(([re]) => re.test(name))?.[1] ?? TYPES[name.includes(".") ? name.split(".").pop().toLowerCase() : ""] ?? null;
+// A Claude Code hook lists the files it created or changed here: [{ path, at, kind: "new" | "edit" }], newest last.
+const RECENT_DIR = () => `${home()}/.claude/run/herdr-recent`, RECENT = () => `${RECENT_DIR()}/recent.json`;
+const FRESH_MS = 30 * 60 * 1000;
+const norm = path => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+const slashes = path => path.replace(/\\/g, "/").replace(/(.)\/+$/, "$1");
+const stored = name => { try { return JSON.parse(localStorage.getItem(name) ?? "null"); } catch { return null; } };
+const STATUS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"];
+const markOf = xy => xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
+// The folders added to the panel belong to the space: its folder names them.
+const project = () => norm(spaces().find(s => s.active)?.folder || location().cwd || "");
+
+// Windows: PowerShell takes half a second or more to start, for every folder listed. The `ls` that comes with Git
+// starts in about 30 ms and lists many folders in one run; PowerShell stays as the way when it is not there.
+// Only what was found is kept here, never a lookup still under way: the copies of this panel share this module, and
+// Herdr drops a copy's running work when the copy closes, so another copy would wait for it for ever.
+// undefined: not looked for yet; null: not there.
+let lsPath;
+async function findLs() {
+  if (lsPath !== undefined) return lsPath;
+  let found = null;
+  try {
+    const r = await exec("git", ["--exec-path"], { timeout: 5000 });
+    const at = r.code === 0 ? r.stdout.trim().replace(/\\/g, "/").match(/^(.*)\/[^/]+\/libexec\/git-core\/?$/) : null;
+    const ls = at ? `${at[1]}/usr/bin/ls.exe` : null;
+    if (ls && (await exec(ls, ["--version"], { timeout: 5000 })).code === 0) found = ls;
+  } catch { return null; } // not kept: a dropped lookup is tried again
+  return lsPath = found;
+}
+// Listings read ahead of a click, or kept from a folder that was closed: { entries, at } by path. Shown at once,
+// then read again.
+const ahead = new Map();
+// Listings one run has just read for a refresh: each is taken once, within two seconds.
+const batch = new Map();
+const byKind = (a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name);
+const localWindows = on => !on && window()?.platform === "windows" && !settings()?.wsl;
+
+// Lists folders in one run of ls: a Map of path to entries, without the paths that cannot be listed. null: no ls.
+async function listMany(paths) {
+  const ls = await findLs();
+  if (!ls) return null;
+  const out = new Map();
+  for (let i = 0; i < paths.length; i += 40) {
+    const part = paths.slice(i, i + 40), wanted = new Set(part);
+    let r;
+    try { r = await exec(ls, ["-1ApL", "--", ...part], { timeout: 20000 }); } catch { return null; }
+    // One folder comes without its name above the list, several come each under "<path>:".
+    let current = part.length === 1 && (r.stdout || r.code !== 2) ? part[0] : null;
+    if (current) out.set(current, []);
+    for (const line of r.stdout.split("\n")) {
+      const name = line.endsWith("\r") ? line.slice(0, -1) : line;
+      if (!name) continue;
+      if (part.length > 1 && name.endsWith(":") && wanted.has(name.slice(0, -1))) { current = name.slice(0, -1); out.set(current, []); continue; }
+      if (!current || name === ".git/" || name === ".git") continue;
+      const list = out.get(current);
+      if (list.length <= PER_FOLDER) list.push(name.endsWith("/") ? { name: name.slice(0, -1), dir: true } : { name, dir: false });
+    }
+  }
+  return out;
+}
+
+// Reads folders before they are clicked, so that they open at once. Nobody waits for it.
+// `readingAt` is a time and not a flag: a run that Herdr dropped must not keep the next ones out.
+let readingAt = 0;
+async function readAhead(paths) {
+  const now = Date.now(), due = paths.filter(p => !(ahead.get(norm(p))?.at > now - 5000)).slice(0, 120);
+  if (now - readingAt < 3000 || !due.length) return;
+  readingAt = now;
+  try {
+    const got = await listMany(due);
+    if (ahead.size > 3000) ahead.clear();
+    for (const [path, entries] of got ?? []) ahead.set(norm(path), { entries, at: Date.now() });
+  } catch { /* the click reads it then */ } finally { readingAt = 0; }
+}
+// One run lists these folders for the refresh that is about to ask for each of them.
+async function listAhead(paths) {
+  const got = await listMany(paths).catch(() => null), at = Date.now();
+  for (const [path, had] of batch) if (at - had.at > 2000) batch.delete(path);
+  for (const [path, entries] of got ?? []) batch.set(path, { entries, at });
+}
+
+async function directory(path, on) {
+  if (localWindows(on)) {
+    const had = batch.get(path);
+    batch.delete(path);
+    if (had && Date.now() - had.at < 2000) return had.entries;
+    const got = await listMany([path]);
+    if (got) {
+      if (!got.has(path)) throw new Error("Cannot list this folder");
+      return got.get(path);
+    }
+  }
+  const windowsDirectory = async () => {
+    // Windows PowerShell otherwise uses the console code page; exec decodes UTF-8.
+    // Links keep directory attributes even when dangling; check their target.
+    // Other reparse points (OneDrive's folders) have no LinkType and are folders.
+    // PowerShell reads curly single quotes as quotes too, so they're doubled like '.
+    const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) @(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Where-Object Name -ne '.git' | Select-Object -First 501 | ForEach-Object { @{ name=$_.Name; dir=($_.PSIsContainer -and (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $_.LinkType -or ($_.Target -and [IO.Directory]::Exists(([IO.Path]::Combine([IO.Path]::GetDirectoryName($_.FullName), $_.Target[0])))))) } }) | ConvertTo-Json -Compress } '" + path.replace(/['‘’‚‛]/g, "$&$&") + "'"], { on });
+    if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
+    const result = JSON.parse(r.stdout || "[]");
+    return Array.isArray(result) ? result : [result];
+  };
+  if (!on && window()?.platform === "windows" && !settings()?.wsl) return windowsDirectory();
+  const script = 'n=0; for p in "$1"/* "$1"/.[!.]* "$1"/..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; name=${p##*/}; [ "$name" = .git ] && continue; if [ -d "$p" ]; then kind=d; else kind=f; fi; printf "%s\\0%s\\0" "$kind" "$name"; n=$((n+1)); [ "$n" -gt 500 ] && break; done; test -d "$1"';
+  let r;
+  try { r = await exec("sh", ["-c", script, "files", path], { on }); }
+  catch (e) {
+    if (on && String(e).includes("cannot start sh: program not found")) return windowsDirectory();
+    throw e;
+  }
+  if (r.code !== 0) throw new Error(r.stderr || "Cannot list this folder");
+  const fields = r.stdout.split("\0"), out = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) out.push({ name: fields[i + 1], dir: fields[i] === "d" });
+  return out;
+}
+
+export default class Files extends View {
+  init(_props, cx) {
+    this.saved = new Map();
+    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+    this.recent = new Map(); this.dismissed = new Set(); this.revealKey = null; this.revealIndex = -1; this.needScroll = false;
+    this.lastReveal = Date.now(); this.scroll = VirtualListScrollHandle.new(); this.menu = null;
+    // Folders added beside the terminal's own, each a tree of its own; `shut` holds the roots folded away.
+    this.extras = []; this.extrasFor = null; this.extrasAt = 0; this.shut = new Set(stored("shut") ?? []);
+    this.refresh(cx);
+    cx.timer.every(500, cx => this.refreshIfDue(cx));
+    if (checking()) return;
+    cx.spawn(async cx => {
+      for (;;) {
+        await this.loadRecent(cx);
+        try { await watchFolder(RECENT_DIR()); } catch { await cx.sleep(5000); }
+      }
+    });
+  }
+
+  async loadRecent(cx) {
+    let list;
+    try { list = JSON.parse(await readTextFile(RECENT()) || "[]"); } catch { return; }
+    if (!Array.isArray(list)) return;
+    const now = Date.now();
+    this.recent = new Map(list.filter(e => e?.path && now - e.at < FRESH_MS && !this.dismissed.has(`${norm(e.path)}@${e.at}`))
+      .map(e => [norm(e.path), { at: e.at, edit: e.kind === "edit" }]));
+    // A new file is brought into view; a changed one is only marked, or the tree would jump at every edit.
+    const newest = list.reduce((a, e) => e?.path && e.kind !== "edit" && e.at > (a?.at ?? this.lastReveal) ? e : a, null);
+    if (newest) { this.lastReveal = newest.at; this.reveal(newest.path, cx); }
+    this.extrasAt = 0;
+    cx.notify();
+  }
+
+  // The terminal's own folder as a tree, like an added one.
+  main() { return { root: this.root, entries: this.entries, folders: this.folders, marks: this.marks, main: true }; }
+
+  // The added folders of this space, from the saved list. A tree already loaded is kept.
+  syncExtras() {
+    const key = project(), list = (stored("roots") ?? {})[key] ?? [];
+    this.extras = list.map(root => (this.extrasFor === key && this.extras.find(x => x.root === root))
+      || { root, entries: new Map(), folders: new Set(), pending: new Set(), marks: {}, dueAt: 0, extra: true });
+    this.extrasFor = key; this.extrasAt = 0;
+  }
+  saveExtras() {
+    const all = stored("roots") ?? {}, list = this.extras.map(x => x.root);
+    if (list.length) all[this.extrasFor] = list; else delete all[this.extrasFor];
+    localStorage.setItem("roots", JSON.stringify(all));
+  }
+
+  addFolder(cx) {
+    cx.spawn(async cx => {
+      let picked = null;
+      try { picked = await pickFolder({ prompt: "Add a folder to the Files panel" }); } catch (e) { this.error = String(e); }
+      if (picked) {
+        const root = slashes(picked);
+        if (this.extrasFor !== project()) this.syncExtras();
+        if (norm(root) !== norm(this.root ?? "") && !this.extras.some(x => norm(x.root) === norm(root))) {
+          this.extras.push({ root, entries: new Map(), folders: new Set(), pending: new Set(), marks: {}, dueAt: 0, extra: true });
+          this.saveExtras();
+        }
+        this.fold(root, false);
+        this.extrasAt = 0;
+      }
+      cx.notify();
+    });
+  }
+  removeFolder(tree, cx) {
+    this.extras = this.extras.filter(x => x !== tree);
+    this.saveExtras(); this.menu = null;
+    cx.notify();
+  }
+  // Folds a root away or opens it.
+  fold(root, shut) {
+    if (shut) this.shut.add(norm(root)); else this.shut.delete(norm(root));
+    localStorage.setItem("shut", JSON.stringify([...this.shut]));
+  }
+
+  async loadIn(tree, path) {
+    const entries = await directory(path ? under(tree.root, path) : tree.root, null);
+    if (!this.extras.includes(tree) || (path && !tree.folders.has(path))) return;
+    tree.entries.set(path, entries.slice(0, PER_FOLDER).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
+  }
+
+  // Lists the added folders again, and their git marks: when one is due, and not more often than its git status allows.
+  refreshExtras(cx) {
+    for (const tree of this.extras) {
+      if (tree.loading || Date.now() < tree.dueAt || this.shut.has(norm(tree.root))) continue;
+      tree.loading = true;
+      cx.spawn(async cx => {
+        const started = Date.now();
+        try {
+          if (localWindows(null)) await listAhead(["", ...tree.folders].map(path => path ? under(tree.root, path) : tree.root));
+          for (const path of ["", ...tree.folders]) {
+            if (!this.extras.includes(tree)) return;
+            await this.loadIn(tree, path);
+          }
+          cx.notify();
+          if (localWindows(null)) { const paths = this.closed(tree); cx.spawn(() => readAhead(paths)); }
+          const marks = {};
+          const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: tree.root }).catch(() => null);
+          if (top?.code === 0) {
+            const root = top.stdout.trim(), status = await exec("git", STATUS, { cwd: root }).catch(() => null);
+            if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) marks[norm(under(root, entry.slice(3)))] = markOf(entry.slice(0, 2));
+          }
+          tree.marks = marks; tree.error = null;
+        } catch (e) { tree.error = String(e); }
+        finally {
+          tree.loading = false; tree.loaded = true;
+          tree.dueAt = Date.now() + Math.max(10000, Math.min(60000, 5 * (Date.now() - started)));
+          cx.notify();
+        }
+      });
+    }
+  }
+
+  // Opens the folders down to a file under the shown root and scrolls to it.
+  reveal(abs, cx) {
+    const root = this.root, context = this.context;
+    if (!root || this.on) return;
+    const base = norm(root), target = norm(abs);
+    if (!target.startsWith(base + "/")) return this.revealIn(this.extras.find(x => target.startsWith(norm(x.root) + "/")), abs, cx);
+    const parts = abs.replace(/\\/g, "/").slice(base.length + 1).split("/");
+    this.revealKey = target; this.needScroll = true;
+    this.fold(root, false);
+    if (this.file && norm(under(root, this.file)) === target) { this.show(this.file, cx); return; }
+    cx.spawn(async cx => {
+      let prefix = "";
+      try {
+        await this.loadFolder("", context);
+        for (const part of parts.slice(0, -1)) {
+          // The listing's spelling: paths from a click or a hook may differ in case.
+          const real = (this.entries.get(prefix) ?? []).find(e => e.dir && e.name.toLowerCase() === part.toLowerCase())?.name ?? part;
+          prefix = prefix ? `${prefix}/${real}` : real;
+          this.folders.add(prefix);
+          await this.loadFolder(prefix, context);
+          if (!this.current(context)) return;
+        }
+      } catch {}
+      cx.notify();
+    });
+  }
+
+  revealIn(tree, abs, cx) {
+    if (!tree) return;
+    const parts = abs.replace(/\\/g, "/").slice(norm(tree.root).length + 1).split("/");
+    this.revealKey = norm(abs); this.needScroll = true;
+    this.fold(tree.root, false);
+    cx.spawn(async cx => {
+      let prefix = "";
+      try {
+        await this.loadIn(tree, "");
+        for (const part of parts.slice(0, -1)) {
+          const real = (tree.entries.get(prefix) ?? []).find(e => e.dir && e.name.toLowerCase() === part.toLowerCase())?.name ?? part;
+          prefix = prefix ? `${prefix}/${real}` : real;
+          tree.folders.add(prefix);
+          await this.loadIn(tree, prefix);
+        }
+      } catch {}
+      cx.notify();
+    });
+  }
+
+  refreshIfDue(cx) {
+    const active = window()?.active !== false, context = this.context;
+    const refocused = active && this.windowActive === false;
+    this.windowActive = active;
+    if (!context) return;
+    if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
+    if (!active) return;
+    const now = Date.now();
+    if (!this.on && this.extras.length && now >= this.extrasAt) { this.extrasAt = now + 2000; this.refreshExtras(cx); }
+    if (this.loading) return;
+    if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
+  }
+
+  watch(root, context, cx) {
+    if (context.on || context.watch?.root === root) return;
+    context.watch?.pending?.cancel();
+    const watch = { root };
+    context.watch = watch;
+    cx.spawn(async cx => {
+      try {
+        while (this.context === context && context.watch === watch) {
+          watch.pending = watchFolder(root);
+          const paths = await watch.pending;
+          if (paths.length && context.watch === watch && this.current(context)) {
+            context.dirtyAt = Date.now() + 1;
+            this.refreshIfDue(cx);
+          }
+        }
+      } catch {
+        if (context.watch === watch) context.watch = null;
+      }
+    });
+  }
+
+  current(context) {
+    return this.context === context && key() === context.key;
+  }
+
+  async loadFolder(path, context) {
+    const { on, cwd: root } = context;
+    const entries = await directory(path ? under(root, path) : root, on);
+    if (!this.current(context) || (path && !this.folders.has(path))) return;
+    const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
+    this.entries.set(path, entries.slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))).sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name)));
+    if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
+  }
+
+  refresh(cx) {
+    const { cwd, on } = location(), next = key();
+    const visiting = next !== this.context?.key;
+    if (visiting) {
+      if (this.context) {
+        this.saved.set(this.context.key, { folders: this.folders, file: this.file });
+        this.context.watch?.pending?.cancel();
+      }
+      const saved = this.saved.get(next);
+      this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
+      this.loading = false;
+      if (this.extrasFor !== project()) this.syncExtras();
+      if (saved?.file) this.show(saved.file, cx);
+    }
+    const context = this.context;
+    const now = Date.now();
+    if (!cwd) {
+      context.catchUp = false;
+      context.dirtyAt = 0;
+      context.pollAt = now + 10000;
+      return;
+    }
+    if (this.loading) return;
+    if (context.catchUp && !context.dirtyAt) context.dirtyAt = now + 1;
+    const request = {
+      after: visiting ? now + 1 : context.dirtyAt || (context.lastStatus ?? -1) + 1,
+      visiting,
+      urgent: visiting || context.catchUp,
+      allowInactive: visiting,
+    };
+    context.catchUp = false;
+    context.pollAt = context.watchAt = now + 10000;
+    this.loading = true;
+    this.limited = false;
+    cx.spawn(async cx => {
+      try {
+        this.watch(cwd, context, cx);
+        const dirtyAtListing = context.dirtyAt;
+        if (localWindows(on)) await listAhead(["", ...this.folders].map(path => path ? under(cwd, path) : cwd));
+        for (const path of ["", ...this.folders]) {
+          if (!this.current(context)) return;
+          await this.loadFolder(path, context);
+        }
+        cx.notify();
+        if (localWindows(on)) { const paths = this.closed(this.main()); cx.spawn(() => readAhead(paths)); }
+        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        if (!this.current(context)) return;
+        const marks = {};
+        let covered = dirtyAtListing;
+        if (top?.code === 0) {
+          const root = top.stdout.trim();
+          const scan = await repoStatus(root, on, request, cx, () => this.context === context);
+          if (!scan || !this.current(context)) return;
+          const { status, started, pollAt, watchAt } = scan;
+          context.lastStatus = started;
+          context.pollAt = pollAt;
+          context.watchAt = watchAt;
+          covered = Math.min(dirtyAtListing, started);
+          if (request.urgent && request.after > started) context.catchUp = true;
+          if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
+            const xy = entry.slice(0, 2);
+            marks[norm(under(root, entry.slice(3)))] = markOf(xy);
+          }
+        } else {
+          context.watchAt = Date.now();
+        }
+        if (!this.current(context)) return;
+        if (context.dirtyAt <= covered) context.dirtyAt = 0;
+        this.marks = marks; this.error = null;
+      } catch (e) { if (this.current(context)) this.error = String(e); }
+      finally {
+        if (this.context === context) this.loading = false;
+        cx.notify();
+      }
+    });
+  }
+
+  // The closed folders in sight, as paths on disk: all of a tree, or those right under one folder of it.
+  closed(tree, under_ = null) {
+    const out = [];
+    for (const [prefix, entries] of tree.entries) {
+      if (under_ !== null && prefix !== under_) continue;
+      for (const entry of entries) {
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.dir && !tree.folders.has(path)) out.push(under(tree.root, path));
+      }
+    }
+    return out;
+  }
+
+  toggle(tree, path, cx) {
+    const local = !(tree.main && this.on);
+    if (tree.folders.has(path)) {
+      for (const folder of [...tree.folders]) if (folder === path || folder.startsWith(path + "/")) {
+        // Kept, so that opening it again shows at once.
+        if (local && tree.entries.has(folder)) ahead.set(norm(under(tree.root, folder)), { entries: tree.entries.get(folder), at: Date.now() });
+        tree.folders.delete(folder);
+        tree.entries.delete(folder);
+      }
+    } else {
+      tree.folders.add(path);
+      const pending = tree.main ? this.pending : tree.pending;
+      // What is known of the folder shows at once; the listing read now replaces it.
+      const known = local && !tree.entries.has(path) ? ahead.get(norm(under(tree.root, path))) : null;
+      if (known) tree.entries.set(path, known.entries.slice(0, PER_FOLDER).sort(byKind));
+      if ((known || !tree.entries.has(path)) && !pending.has(path)) {
+        const context = this.context;
+        pending.add(path);
+        cx.spawn(async cx => {
+          try { await (tree.main ? this.loadFolder(path, context) : this.loadIn(tree, path)); }
+          catch (e) { if (!tree.main || this.current(context)) this.error = String(e); }
+          finally { if (!tree.main || this.context === context) pending.delete(path); cx.notify(); }
+          if (local && localWindows(null)) { const paths = this.closed(tree, path); cx.spawn(() => readAhead(paths)); }
+        });
+      }
+    }
+    cx.notify();
+  }
+
+  // A file on this computer opens in an md-view tab, where there is room; a remote one previews here.
+  open(tree, path, cx) {
+    if (tree.main && this.on) return this.show(path, cx);
+    const abs = under(tree.root, path).replace(/\\/g, "/"), key = norm(abs);
+    if (this.recent.has(key)) { this.dismissed.add(`${key}@${this.recent.get(key).at}`); this.recent.delete(key); }
+    openFile(abs, location().space ?? undefined);
+    cx.notify();
+  }
+
+  show(path, cx) {
+    this.code?.release(); this.code = null; this.file = path; this.fileError = null;
+    if (!path || !cx) return;
+    const shownKey = norm(under(this.root, path));
+    if (this.recent.has(shownKey)) { this.dismissed.add(`${shownKey}@${this.recent.get(shownKey).at}`); this.recent.delete(shownKey); }
+    const context = this.context, root = this.root, on = this.on;
+    cx.spawn(async cx => {
+      try {
+        const text = await readTextFile(under(root, path), { on });
+        if (this.file !== path || !this.current(context)) return;
+        if (text === null) { this.fileError = "This file is no longer available"; return; }
+        if (text.includes("\0")) { this.fileError = "Binary file · no text preview"; return; }
+        const t = theme(), ext = path.includes(".") ? path.split(".").pop() : "txt";
+        this.code = EditorState.new({ language: LANG[ext] ?? ext, readonly: true,
+          value: text.length > 400000 ? text.slice(0, 400000) + "\n… (file truncated)" : text,
+          syntax: { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 } });
+      } catch { if (this.file === path && this.current(context)) this.fileError = "Cannot preview this file (binary, too large, or unreadable)"; }
+      finally { cx.notify(); }
+    });
+  }
+
+  // The tree as plain rows, top to bottom. Elements are made later and only for the rows on screen (see render):
+  // Herdr stops a render that runs longer than about 50 ms, and a few hundred rows of elements already do.
+  flatten() {
+    const out = [], reveal = this.revealKey;
+    this.revealIndex = -1;
+    const walk = (tree, base, prefix, depth) => {
+      for (const entry of tree.entries.get(prefix) ?? []) {
+        if (out.length >= TOTAL || depth > 40) return;
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name, open = entry.dir && tree.folders.has(path);
+        if (reveal && reveal.length === base.length + 1 + path.length && reveal === `${base}/${path.toLowerCase()}`) this.revealIndex = out.length;
+        out.push({ key: `${tree.root}|${path}`, tree, path, entry, depth, open, h: 28 });
+        if (open) walk(tree, base, path, depth + 1);
+      }
+    };
+    const add = tree => {
+      const shut = this.shut.has(norm(tree.root));
+      out.push({ key: `${tree.root}|`, tree, path: "", root: true, shut, h: 40 });
+      if (shut) return;
+      walk(tree, norm(tree.root), "", 1);
+      const empty = !tree.entries.get("")?.length;
+      const note = tree.main ? this.error || (empty ? (this.loading ? "Loading files…" : "No files") : null)
+        : tree.error || (empty ? (tree.loaded ? "No files" : "Loading files…") : null);
+      // "?" cannot be in a file's name, so this key is no file's.
+      if (note) out.push({ key: `${tree.root}|?note`, note, h: 28 });
+    };
+    add(this.main());
+    // The added folders: on this computer only, and not the terminal's own folder twice.
+    if (!this.on) for (const tree of this.extras) if (norm(tree.root) !== norm(this.root)) add(tree);
+    return out;
+  }
+
+  icon(entry, path, t) {
+    const type = entry.dir ? null : fileType(entry.name);
+    if (type?.icon) return svg(type.icon).size(14).flex_none().text_color(type.color);
+    if (type?.text) return h_flex().w(14).h(14).flex_none().justify_center().items_center().text_size(type.text.length > 1 ? 8.5 : 11).font_bold().text_color(type.color).child(type.text);
+    return svg(`mods/claude-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color((entry.dir && folderColor(path)) || t.muted);
+  }
+
+  // One row on screen. No handlers here: a virtual list takes its clicks as a whole (press, pressRight).
+  row(item, t) {
+    if (item.note) return h_flex().h(28).pl(40).pr(12).items_center().text_size(12).text_color(t.dim).child(div().min_w(0).truncate().child(item.note));
+    const { tree, path } = item, picked = this.menu === item.key;
+    if (item.root) {
+      // A root: the folder's name, its full path in small type under it.
+      const root = tree.root, base = norm(root), name = slashes(root).split("/").pop() || root;
+      const inside = item.shut ? [...this.recent].filter(([k]) => k.startsWith(base + "/")).map(([, v]) => v) : [];
+      const dot = inside.some(v => !v.edit) ? t.accent : inside.length ? t.ansi4 : null;
+      return div().h(40).px(6).child(h_flex().id(`root-${root}`).size_full().pl(8).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected))
+        .child(svg(`mods/claude-files/chevron-${item.shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.dim))
+        .child(svg("mods/claude-files/folder.svg").size(15).flex_none().text_color(t.accent))
+        .child(v_flex().flex_1().min_w(0)
+          .child(div().truncate().font_semibold().child(name))
+          .child(div().truncate().text_size(10.5).text_color(t.dim).child(`${tree.main && this.on ? `${this.on}: ` : ""}${slashes(root)}`)))
+        .when(Boolean(dot), el => el.child(div().flex_none().text_size(9).text_color(dot).child("●"))));
+    }
+    // Claude Code's work: a new file stands out, a changed one gets a quieter mark, a closed folder shows what it holds.
+    const { entry, open } = item, abs = norm(under(tree.root, path)), mark = tree.marks[abs];
+    const touched = this.recent.get(abs), fresh = !!touched && !touched.edit, edited = !!touched && touched.edit;
+    const inside = entry.dir && !open ? [...this.recent].filter(([k]) => k.startsWith(abs + "/")).map(([, v]) => v) : [];
+    const dot = fresh || inside.some(v => !v.edit) ? t.accent : edited || inside.length ? t.ansi4 : null;
+    return div().h(28).px(6).child(h_flex().id(`file-${item.key}`).size_full().pl(8 + item.depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(fresh || abs === this.selectedKey || picked, el => el.bg(t.selected))
+      .child(entry.dir ? svg(`mods/claude-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
+      .child(this.icon(entry, path, t))
+      .child(div().flex_1().min_w(0).truncate().when(fresh, el => el.text_color(t.accent).font_semibold()).when(edited, el => el.text_color(t.ansi4)).child(entry.name))
+      .when(Boolean(dot), el => el.child(div().text_size(9).text_color(dot).child("●")))
+      .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
+  }
+
+  // A click on a row: a root folds, a folder opens or closes, a file opens.
+  press(key, cx) {
+    const item = this.byKey?.get(key);
+    this.menu = null;
+    if (item?.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; }
+    else if (item?.entry?.dir) return this.toggle(item.tree, item.path, cx);
+    else if (item?.entry) return this.open(item.tree, item.path, cx);
+    cx.notify();
+  }
+  // A right-click picks the row for the actions under the tree; a second one lets it go.
+  pressRight(key, cx) {
+    const item = this.byKey?.get(key);
+    this.menu = !item || item.note || this.menu === key ? null : key;
+    cx.notify();
+  }
+
+  // What can be done with the row picked by a right-click: a strip under the tree.
+  actions(item, t) {
+    const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
+    const act = (id, label, go) => h_flex().id(`act-${id}`).px(7).h(22).flex_none().rounded(5).items_center().cursor_pointer()
+      .text_size(11).text_color(t.muted).border_1().border_color(t.border).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, cx) => { go(cx); this.menu = null; cx.notify(); }).child(label);
+    return v_flex().flex_none().px(12).pt(7).pb(9).gap(6).border_t(1).border_color(t.border)
+      .child(h_flex().gap(6).items_center()
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(path || slashes(tree.root)))
+        .child(div().id("act-close").size(18).flex_none().flex().items_center().justify_center().rounded(5).cursor_pointer().text_size(11).text_color(t.dim)
+          .hover(s => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.menu = null; cx.notify(); }).child("✕")))
+      .child(h_flex().gap(5).items_center()
+        .child(act("copy-path", "Copy path", cx => cx.write_to_clipboard(abs)))
+        .when(Boolean(path), el => el.child(act("copy-relative", "Copy relative", cx => cx.write_to_clipboard(path))))
+        .when(!(tree.main && this.on), el => el.child(act("send-path", "Send to Claude", cx => sendToAgent(cwd => `${reference(abs, cwd)} `, cx))))
+        .when(!path && Boolean(tree.extra), el => el.child(act("remove-root", "Remove folder", cx => this.removeFolder(tree, cx)))));
+  }
+
+  render(cx) {
+    if (key() !== this.context?.key) this.refresh(cx);
+    else this.refreshIfDue(cx);
+    const viewedFile = location().file ?? null, viewedKey = viewedFile ? norm(viewedFile) : null;
+    if (viewedKey !== this.selectedKey) {
+      this.selectedKey = viewedKey;
+      if (viewedFile) { if (this.file) this.show(null); this.reveal(viewedFile, cx); }
+    }
+    const t = theme();
+    const font = this.code ? settings() : null;
+    const items = !this.file && this.root ? this.flatten() : [];
+    this.byKey = new Map(items.map(item => [item.key, item]));
+    if (this.needScroll && this.revealIndex >= 0) { this.scroll.scroll_to_item(this.revealIndex, "center"); this.needScroll = false; }
+    const picked = this.menu ? this.byKey.get(this.menu) : null;
+    const bare = props()?.bare === true;
+    return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
+      .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
+        .when(bare, el => el.text_size(12.5))
+        .when(!bare, el => el.border_b(1).border_color(t.border))
+        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
+        .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(this.file ?? ""))
+        .when(!this.file && Boolean(this.root) && !this.on, el => el.child(h_flex().id("files-add").h(22).px(7).gap(4).flex_none().items_center().rounded(6).cursor_pointer()
+          .text_size(11.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).tooltip("Show another folder in this panel")
+          .on_click((_e, cx) => this.addFolder(cx)).child("+ Add folder"))))
+      .when(!this.file && !this.root, el => el.child(div().p(14).text_size(12).text_color(t.dim).child("No folder")))
+      .when(!this.file && Boolean(this.root), el => el.child(div().id("files-tree").flex_1().min_h(0).relative().mt(6)
+        .child(v_virtual_list("files-rows", items.length, items.map(item => item.h), index => items[index].key,
+          range => items.slice(range.start, range.end).map(item => this.row(item, t)))
+          .size_full().track_scroll(this.scroll)
+          .on_item_click((key, cx) => this.press(key, cx))
+          .on_item_secondary_click((key, _e, cx) => this.pressRight(key, cx)))
+        .child(Scrollbar.vertical("files-rows").viewport_from_layout().absolute().inset_0())))
+      .when(!this.file && this.limited, el => el.child(div().flex_none().px(14).py(5).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))
+      .when(!this.file && Boolean(picked), el => el.child(this.actions(picked, t)))
+      .when(Boolean(this.file), el => el.child(this.code
+        ? Editor.new(this.code).font_family(font.font_family).text_size(font.font_size).flex_1().min_h(0)
+        : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
+  }
+}

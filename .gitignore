@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+
+# The share page is built by src/page.py; where it is published is one's own business.
+/page/
+/artifact.json
+
+# Herdr writes these into a mod's folder itself.
+gpui-kit.d.ts
+jsconfig.json

@@ -1,0 +1,15 @@
+Herdr IDE kit
+Copyright 2026 the Herdr IDE kit authors
+
+This product includes software from Herdr (https://github.com/herdrdev/herdr), licensed under the Apache License,
+Version 2.0:
+
+- mods/claude-files/main.js is a changed copy of the Files mod (mods/files/main.js) of the Herdr desktop app,
+  version 0.1.21. Changes: file-type and folder icons, marks and reveal for files Claude Code created or changed,
+  opening files in viewer tabs, selection of the viewed file, folder roots with added folders, a right-click
+  action strip, a virtual list for the tree, and folder listing through Git's ls on Windows.
+- mods/claude-files/chevron-down.svg, chevron-right.svg, file.svg and folder.svg are copied from the same mod. They are
+  Lucide icons (https://lucide.dev), under the ISC License: see licenses/LICENSE-Lucide.txt.
+
+At install the kit also makes a mod named ide-tabs on the user's machine by copying the tab row mod (sheet-tabs) of
+the Herdr installed there and adding a usage chip to it. That copy is not part of this repository.
