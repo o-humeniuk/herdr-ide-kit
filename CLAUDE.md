@@ -87,6 +87,20 @@ These cost a day each to find. Keep to them.
   least possible, and keep what was there: a taken key is left alone, an existing status line still runs.
 - Never edit Herdr's own layouts or mods. A personal copy of the layout is made and changed instead.
 
+## Issues, branches and versions
+
+GitHub Flow with version tags: `main` is what the next release is built from, and every change reaches it through a
+pull request.
+
+- A change starts from a GitHub issue, labelled `bug` or `enhancement`.
+- Work on a branch from `main`: `fix/<issue>-<short-name>` or `feat/<issue>-<short-name>`; `docs/...` and
+  `chore/...` for changes that need no issue.
+- A mod is still changed live first and then pulled into the branch. `pull.py` brings every live change at once, so
+  finish one branch before starting the next.
+- Open a pull request into `main` with `Fixes #<issue>` in its text, squash-merge it and delete the branch. It
+  carries no `dist/` and no version number: those belong to the release.
+- Versions are `X.Y.Z`: a fix raises Z, a new feature Y, a change that needs a manual step from its user X.
+
 ## Build and release
 
 ```
@@ -94,10 +108,12 @@ python src/pull.py
 python src/build.py --version X.Y.Z
 ```
 
-1. Add the version to `CHANGELOG.md`.
-2. Commit, tag `vX.Y.Z`, push the branch and the tag. `dist/INSTALL-PROMPT.txt` downloads the installer from that tag
-   and checks its sha256, so a version without its tag cannot be installed from the prompt.
-3. `build.py` stops when a file carries a personal path (`C:/Users/...`, `/home/...`). Screenshots in `docs/img/`
+1. On `main`, with the pull requests of the version merged: add the version to `CHANGELOG.md` and build.
+2. Commit as `Herdr IDE kit X.Y.Z`, tag `vX.Y.Z`, push `main` and the tag. `dist/INSTALL-PROMPT.txt` downloads the
+   installer from that tag and checks its sha256, so a version without its tag cannot be installed from the prompt.
+3. The pushed tag runs `.github/workflows/release.yml`: it stops when the tag, `dist/manifest.json` and the
+   installer's sha256 disagree, and else makes the GitHub release with the changelog entry and the installer.
+4. `build.py` stops when a file carries a personal path (`C:/Users/...`, `/home/...`). Screenshots in `docs/img/`
    show a sample project only, never a real one.
 
 `src/page.py` writes a share page into `page/` for a place that serves static files. `page/` and `artifact.json` are
