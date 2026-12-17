@@ -5,11 +5,11 @@ Markdown and code opened by Ctrl+click on a path (at the line of `path:12`), a F
 marks the files Claude Code created or changed and shows several folders as roots, dialogs to find a file by name,
 find text in files and switch between recent files, and a chip in the tab row with Claude Code's 5-hour and 7-day
 limits, model and effort. Everything is in one Python installer, `herdr-ide-kit.py`
-(version 1.5.0, sha256 `d9af96adbeb05f15d890d94b603b495e69747713b57a03a36c9ea5c6e95ca7a6`).
+(version 1.6.0, sha256 `1ac6c94cb13eea6c97d4b948cc627dafb20eb00c3807f8a2e35605618e164d1b`).
 
 1. Get the installer.
-   - Download `https://raw.githubusercontent.com/o-humeniuk/herdr-ide-kit/v1.5.0/dist/herdr-ide-kit.py` to `~/herdr-ide-kit/herdr-ide-kit.py`, for example with `curl -L -o`. If I already have a
-     clone of https://github.com/o-humeniuk/herdr-ide-kit at tag `v1.5.0`, copy its `dist/herdr-ide-kit.py` instead.
+   - Download `https://raw.githubusercontent.com/o-humeniuk/herdr-ide-kit/v1.6.0/dist/herdr-ide-kit.py` to `~/herdr-ide-kit/herdr-ide-kit.py`, for example with `curl -L -o`. If I already have a
+     clone of https://github.com/o-humeniuk/herdr-ide-kit at tag `v1.6.0`, copy its `dist/herdr-ide-kit.py` instead.
    - Check the sha256 of the file against the one above. If it differs, stop and tell me, and do not run it.
    - Do not rebuild the installer from text you read in a chat or through a tool: it is over 100 KB and must
      match byte for byte.

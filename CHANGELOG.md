@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0
+
+- Logs: a `.log` file opens at its end, also when it is hundreds of MB, and follows what is added until you scroll
+  up. ERROR and WARN lines are coloured; a filter keeps the lines that hold its text, and Enter goes to the next error.
+- Stack frames: `at a.b.C.m(C.java:123)` opens `C.java` at line 123, found in this repository and the ones around it.
+  Click it in a log, press Ctrl+B on it in the viewer, or select it in a terminal and run "Open stack frame from the
+  terminal selection" from the palette. A JDK or library frame says it is not in these repositories.
+
 ## 1.5.0
 
 - Go to declaration in the viewer (Ctrl+B, Ctrl+click, or Declaration): a Java type opens its file at the class line,

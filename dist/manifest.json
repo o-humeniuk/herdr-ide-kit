@@ -1,12 +1,14 @@
 {
-  "version": "1.5.0",
-  "sha256": "d9af96adbeb05f15d890d94b603b495e69747713b57a03a36c9ea5c6e95ca7a6",
-  "bytes": 278201,
+  "version": "1.6.0",
+  "sha256": "1ac6c94cb13eea6c97d4b948cc627dafb20eb00c3807f8a2e35605618e164d1b",
+  "bytes": 298711,
   "files": {
     "mods/md-view/diff.js": 18345,
-    "mods/md-view/goto.js": 8822,
+    "mods/md-view/frames.js": 7485,
+    "mods/md-view/goto.js": 9687,
     "mods/md-view/link.js": 2068,
-    "mods/md-view/main.js": 34525,
+    "mods/md-view/log.js": 7998,
+    "mods/md-view/main.js": 35115,
     "mods/md-view/mod.json": 123,
     "mods/md-view/notes.js": 2435,
     "mods/md-view/open.js": 4682,
@@ -41,6 +43,11 @@
     "mods/review/mod.json": 380,
     "mods/review/notes.js": 2435,
     "mods/review/open.js": 4682,
+    "mods/stack-frame/frames.js": 7485,
+    "mods/stack-frame/goto.js": 9687,
+    "mods/stack-frame/main.js": 1995,
+    "mods/stack-frame/mod.json": 373,
+    "mods/stack-frame/open.js": 4682,
     "hooks/herdr-recent-file.py": 2042,
     "hooks/herdr-usage-statusline.py": 3384
   }
