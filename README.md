@@ -15,6 +15,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. A folder opens in the system's file manager. | Ctrl+click a path in a terminal; `path:12` opens at that line |
 | In the viewer | Find, Markdown outline, diff against the last commit, copy path, send the selected lines to Claude's prompt, a review note on the selected lines. | Ctrl+F, Ctrl+F12, Ctrl+D, Ctrl+Shift+C, Ctrl+Enter, Alt+N |
 | Go to declaration | In the viewer, on a name: a Java type opens its file (the package of the `import` decides between files of the same name), an ExtJS class name its `Ext.define`, an `xtype` the file with its `widget.` alias, each at the declaring line. A name the repository does not have opens Find file on all repositories around it; a JDK type just says so. | Ctrl+B or Ctrl+click; Declaration |
+| Quick edit | Edit makes the viewer's code view writable for a small fix; Ctrl+S saves and keeps the file's line ends. When the file changed on disk since it was read (Claude edited it), nothing is overwritten: save anyway, or reload. A ● marks unsaved edits; Esc asks before dropping them. | Edit, Ctrl+S, Esc |
 | Logs | A `.log` file (also `*.out`, `*.log.1`) opens at its end, also when it is hundreds of MB, and follows what is added until you scroll up. ERROR and WARN lines are coloured; the filter keeps the lines that hold its text, Enter goes to the next error. | Open it as any file; Ctrl+F filters |
 | Stack frames | `at a.b.C.m(C.java:123)` opens `C.java` at line 123, found by its package path in this repository and the ones around it. A JDK or library frame says it is not in these repositories. | Click it in a log; Ctrl+B on it in the viewer; in a terminal select it and run "Open stack frame from the terminal selection" from the palette |
 | Find usages | The name under the cursor, as a whole word, or the selected text, in Find in files. | Alt+F7; Usages |
@@ -104,6 +105,8 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 - An added folder that holds several repositories gets git marks for the open ones (up to eight).
 - Go to declaration finds files by name and `git grep`, not by compiling: a type in a file of another name, or a
   class an ExtJS file makes without `Ext.define`, is not found. It works in the source view, not in rendered Markdown.
+- Quick edit covers files up to the viewer's size limit (400,000 characters) and not logs. Closing the tab drops
+  unsaved edits without asking: Herdr gives a closing tab no way to stop.
 - A log is read with `tail` and `wc` (Git for Windows has both; it is what the Files panel lists folders with), once
   a second while its tab is in front and every ten seconds while not. It keeps the last 50,000 lines.
 - Review: there is one Review tab per space, opened on the agent's folder. Send review goes only to an agent's prompt;

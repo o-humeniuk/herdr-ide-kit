@@ -11,6 +11,7 @@ import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff
 import { notesKey, updateNotes, newId } from "./notes.js";
 import { goToDeclaration, findUsages } from "./goto.js";
 import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
+import { cannotEdit, startEdit, stopEdit, escapeEdit, save } from "./edit.js";
 
 const LIMIT = 400000;
 // IntelliJ's dark Markdown preview and editor colors; a light theme uses Herdr's own.
@@ -113,6 +114,10 @@ export default class MdView extends View {
     this.findInput = InputState.new({ placeholder: "Find in file" });
     this.findInput.on("change", (_e, cx) => { this.query = this.findInput.value(); this.search(); this.go(0); cx.notify(); });
     this.findInput.on("submit", (_e, cx) => { this.go(1); cx.notify(); });
+    // Quick edit (edit.js): the text as read (`raw`, for the save's check) and as last saved, its line ends, and
+    // whether the view holds the whole file.
+    this.editing = false; this.dirty = false; this.conflict = false; this.asking = false;
+    this.raw = null; this.saved = null; this.crlf = false; this.cut = false;
     // A log reads its end with tail and follows it (log.js).
     this.isLog = isLogFile(props()?.file);
     if (this.isLog) { logInit(this); if (!checking()) cx.timer.every(1000, cx => pollLog(this, props()?.file, cx)); }
@@ -135,7 +140,9 @@ export default class MdView extends View {
           // Every viewer gets the reload; the line is for the one that shows the named file.
           const want = shared("md-view")?.goto;
           if (want && file && want.path === fileKey(file) && want.at > this.gotoAt) { this.gotoAt = want.at; this.wantLine = want.line; }
-          this.load(cx);
+          // Unsaved edits are never thrown away by a reload: only the line is shown.
+          if (this.dirty) { if (this.wantLine) { this.jump(this.wantLine); this.wantLine = null; } cx.notify(); }
+          else this.load(cx);
         }
         if (command === "reload" || command === "focus") this.takeKeyboard();
       }
@@ -148,7 +155,7 @@ export default class MdView extends View {
     if (tab && focused()?.tab !== tab) return; // another tab is in front
     const mine = tab ? panes().find(p => p.tab === tab && p.mod === "md-view") : null;
     if (mine && focused()?.pane !== mine.pane) run("pane.focus", { pane: mine.pane });
-    if (this.finding) this.findInput.focus(); else this.handle.focus();
+    if (this.editing && this.code && !this.finding) this.code.focus(); else if (this.finding) this.findInput.focus(); else this.handle.focus();
   }
 
   syntax() {
@@ -168,9 +175,10 @@ export default class MdView extends View {
     this.blocks = []; this.heads = [];
   }
 
-  load(cx) {
+  load(cx, { force = false } = {}) {
     const file = props()?.file;
     if (!file) { this.error = "No file given"; return; }
+    if (this.dirty && !force) { this.say("Unsaved edits: save them (Ctrl+S) or stop editing first", cx); return; }
     if (this.isLog) { if (!checking()) loadLog(this, file, cx); return; }
     cx.spawn(async cx => {
       try {
@@ -178,7 +186,11 @@ export default class MdView extends View {
         if (text === null) this.error = "This file is no longer available";
         else if (text.includes("\0")) { this.text = null; this.error = "Binary file · no text preview"; }
         // Line ends as "\n" only, so a place in the text is the same place in the editor.
-        else { const plainEnds = text.replace(/\r\n/g, "\n"); this.text = plainEnds.length > LIMIT ? plainEnds.slice(0, LIMIT) + "\n\n… (file truncated)" : plainEnds; this.error = null; }
+        else {
+          const plainEnds = text.replace(/\r\n/g, "\n");
+          this.cut = plainEnds.length > LIMIT; this.raw = text; this.crlf = text.includes("\r\n");
+          this.text = this.cut ? plainEnds.slice(0, LIMIT) + "\n\n… (file truncated)" : plainEnds; this.saved = this.text; this.error = null;
+        }
       } catch (e) { this.error = `Cannot read this file: ${e}`; }
       this.release();
       if (this.text !== null) {
@@ -367,6 +379,9 @@ export default class MdView extends View {
     if (k === "f" && ctrl && !shift && this.isLog) this.logFilter.focus();
     else if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
     else if (k === "escape" && this.noting) { this.noting = null; this.handle.focus(); }
+    else if (k === "s" && ctrl && !shift && this.editing) save(this, cx);
+    else if (k === "escape" && this.editing && !this.finding) escapeEdit(this, cx);
+    else if (k === "d" && ctrl && this.editing) return; // the editor's own
     else if (k === "n" && e.modifiers?.alt && !ctrl) this.startNote(cx);
     else if (k === "b" && ctrl && !shift) this.declaration(cx);
     else if (k === "f7" && e.modifiers?.alt) this.usages(cx);
@@ -389,11 +404,12 @@ export default class MdView extends View {
 
   editor() {
     if (this.code || this.text === null) return;
-    this.code = EditorState.new({ language: this.markdown ? "markdown" : fileLanguage(props()?.file ?? ""), readonly: true, value: this.text, line_numbers: true, soft_wrap: this.markdown, folding: !this.markdown,
+    this.code = EditorState.new({ language: this.markdown ? "markdown" : fileLanguage(props()?.file ?? ""), readonly: !this.editing, value: this.text, line_numbers: true, soft_wrap: this.markdown, folding: !this.markdown,
       font_family: MONO, font_size: 13, syntax: this.syntax() });
   }
 
   toggle() {
+    if (this.editing) return;
     this.showDiff = false;
     this.source = !this.source;
     if (this.source) this.editor();
@@ -541,13 +557,15 @@ export default class MdView extends View {
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => { const w = size.width / (settings()?.zoom || 1); if (Math.abs(w - this.width) > 1) { this.width = w; cx.notify(); } })
       .child(h_flex().h(40).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().flex_none().child(name))
+        .child(div().font_semibold().flex_none().child(this.dirty ? `${name} ●` : name))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(file))
         .when(Boolean(this.said), el => el.child(div().flex_none().max_w(340).truncate().text_size(12).text_color(t.accent).child(this.said)))
         .when(this.markdown && this.heads.length > 0, el => el.child(this.button("md-outline-toggle", "Outline", t, (_e, cx) => { this.toggleOutline(); cx.notify(); }, this.outline)))
         .when(this.markdown, el => el.child(this.button("md-toggle", this.source ? "Preview" : "Source", t, (_e, cx) => { this.toggle(); cx.notify(); })))
         .when(!this.isLog, el => el.child(this.button("md-diff-toggle", "Diff", t, (_e, cx) => { this.toggleDiff(cx); cx.notify(); }, this.showDiff))
           .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); })))
+        .when(!this.isLog && !this.cut && this.text !== null, el => el.child(this.button("md-edit", this.editing ? "Done" : "Edit", t,
+          (_e, cx) => { if (this.editing) escapeEdit(this, cx); else startEdit(this, cx); cx.notify(); }, this.editing)))
         .child(this.button("md-copy", "Copy path", t, (_e, cx) => this.copy(cx)))
         .when(!this.showDiff && !this.isLog, el => el.child(this.button("md-note", "Note", t, (_e, cx) => { this.startNote(cx); cx.notify(); }, Boolean(this.noting))))
         .when(this.source && !this.showDiff && !this.markdown && !this.isLog, el => el
@@ -556,6 +574,20 @@ export default class MdView extends View {
         .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx)))
         .child(this.button("md-reload", "Reload", t, (_e, cx) => this.load(cx)))
         .child(this.button("md-close", "✕", t, () => this.dismiss())))
+      // While editing: what Ctrl+S and Esc do, and the questions a refused save or Esc with edits ask.
+      .when(this.editing && !this.showDiff, el => el.child(h_flex().h(34).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+        .bg(this.conflict || this.asking ? t.blocked + "22" : t.accent + "14")
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(this.conflict || this.asking ? t.foreground : t.dim).child(
+          this.conflict ? "The file changed on disk since it was read: saving would overwrite that change."
+            : this.asking ? "Stop editing and drop the unsaved edits?"
+              : `Editing${this.dirty ? " · unsaved edits" : ""} · Ctrl+S saves · Esc stops`))
+        .when(!this.conflict && !this.asking, el => el.child(this.button("md-save", "Save", t, (_e, cx) => save(this, cx), this.dirty)))
+        .when(this.conflict, el => el
+          .child(this.button("md-save-anyway", "Save anyway", t, (_e, cx) => save(this, cx, true)))
+          .child(this.button("md-drop-reload", "Reload, drop my edits", t, (_e, cx) => stopEdit(this, cx))))
+        .when(this.asking, el => el
+          .child(this.button("md-drop", "Drop edits", t, (_e, cx) => stopEdit(this, cx)))
+          .child(this.button("md-keep", "Keep editing", t, (_e, cx) => { this.asking = false; this.code?.focus(); cx.notify(); }, true)))))
       // The diff's own switches, under the buttons while it shows.
       .when(this.showDiff, el => { const o = this.diffOptions(); return el.child(h_flex().h(32).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().text_size(12).text_color(t.dim).child("Against the last commit"))
