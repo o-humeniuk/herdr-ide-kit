@@ -14,6 +14,8 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 |---|---|---|
 | File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. A folder opens in the system's file manager. | Ctrl+click a path in a terminal; `path:12` opens at that line |
 | In the viewer | Find, Markdown outline, diff against the last commit, copy path, send the selected lines to Claude's prompt, a review note on the selected lines. | Ctrl+F, Ctrl+F12, Ctrl+D, Ctrl+Shift+C, Ctrl+Enter, Alt+N |
+| Go to declaration | In the viewer, on a name: a Java type opens its file (the package of the `import` decides between files of the same name), an ExtJS class name its `Ext.define`, an `xtype` the file with its `widget.` alias, each at the declaring line. A name the repository does not have opens Find file on all repositories around it; a JDK type just says so. | Ctrl+B or Ctrl+click; Declaration |
+| Find usages | The name under the cursor, as a whole word, or the selected text, in Find in files. | Alt+F7; Usages |
 | Review | A tab with every file the branch changed against its base (the merge base with `origin/HEAD` or a branch you type, the last N commits, or one commit), uncommitted and untracked files included, grouped by folder. Each file's diff side by side or unified, with syntax colours, the changed words marked, whitespace ignored on request and more context up to the whole file. A Viewed tick per file, cleared when the file changes again. | Ctrl+Shift+D; F7 / Shift+F7 next or previous change, V viewed, S side by side, W whitespace |
 | Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, without submitting it. | N, then Send review |
 | Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Double-click opens a file in a viewer tab; right-click for a menu: open, copy path, send to Claude |
@@ -98,6 +100,8 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
   on disk shows at once; a drive root and any further folders are read again every 10 seconds. Nothing is read while
   Herdr is not the window in front.
 - An added folder that holds several repositories gets git marks for the open ones (up to eight).
+- Go to declaration finds files by name and `git grep`, not by compiling: a type in a file of another name, or a
+  class an ExtJS file makes without `Ext.define`, is not found. It works in the source view, not in rendered Markdown.
 - Review: there is one Review tab per space, opened on the agent's folder. Send review goes only to an agent's prompt;
   a space without one gets the list on the clipboard. Its file list is read again every 15 seconds while the tab is in
   front, or with Refresh (F5).

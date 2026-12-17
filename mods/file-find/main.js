@@ -248,8 +248,23 @@ export default class FileFind extends View {
     const saved = shared("file-find.scope");
     this.scope = saved?.kind === "all" || (saved?.kind === "repo" && saved.repo) ? saved : { kind: "one" };
     this.input = InputState.new({ placeholder: LABEL.hint });
-    this.input.on("change", (_e, cx) => { this.query = this.input.value(); this.search(cx); });
+    this.input.on("change", (_e, cx) => {
+      const value = this.input.value();
+      if (value === this.query) return; // set from code: the search is already under way
+      this.query = value; this.word = false; this.search(cx);
+    });
     this.input.on("submit", () => { const row = this.rows()[this.at]; if (row) this.open(row); });
+    // A search handed over by the viewer (go to declaration, find usages): { mode, query, from, scope, word, at },
+    // taken once while fresh. `word`: whole words only, until something else is typed.
+    this.word = false;
+    const start = shared("file-find.start");
+    if (!checking() && start?.mode === MODE && Date.now() - start.at < 5000) {
+      setShared("file-find.start", null);
+      if (start.from) this.where = { ...this.where, cwd: slash(start.from) };
+      if (start.scope) this.scope = { kind: start.scope };
+      this.query = start.query ?? ""; this.word = Boolean(start.word);
+      this.input.set_value(this.query);
+    }
     this.input.focus();
     cx.timer.after(600, () => this.input.focus());
     if (checking() || MODE === "recent") this.state = "";
@@ -398,13 +413,14 @@ export default class FileFind extends View {
     this.at = 0; this.scroll.scroll_to_item(0);
     if (q.length < 3 || !repos) { this.hits = []; this.total = 0; this.more = false; this.searching = false; this.took = null; this.searched = ""; cx.notify(); return; }
     // Back at the text whose lines are shown: nothing to ask again.
-    if (q === this.searched) { this.searching = false; cx.notify(); return; }
+    if (q === this.searched && this.word === this.searchedWord) { this.searching = false; cx.notify(); return; }
     this.searching = true; cx.notify();
     cx.spawn(async cx => {
       await cx.sleep(250);
       const stale = () => turn !== this.typed;
       if (stale()) return;
-      const args = ["grep", "-n", "--column", "-I", "-z", "--no-color", "-F", `--max-count=${PER_FILE}`, ...(q === q.toLowerCase() ? ["-i"] : []), "--untracked"];
+      const args = ["grep", "-n", "--column", "-I", "-z", "--no-color", "-F", `--max-count=${PER_FILE}`, ...(q === q.toLowerCase() ? ["-i"] : []),
+        ...(this.word ? ["-w"] : []), "--untracked"];
       const hits = [], seen = new Set();
       const take = (repo, out, more) => {
         for (const record of (out ?? "").split("\n")) {
@@ -429,7 +445,7 @@ export default class FileFind extends View {
           show();
         }
       }
-      this.searching = false; this.searched = q; this.took = Date.now() - began;
+      this.searching = false; this.searched = q; this.searchedWord = this.word; this.took = Date.now() - began;
       show();
     });
   }
@@ -581,7 +597,7 @@ export default class FileFind extends View {
     const place = `${this.repos > 1 ? `${this.repos} repositories under ` : ""}${this.top ?? this.where.cwd ?? ""}`;
     const count = rows.length ? (this.total > rows.length ? `first ${rows.length} of ${this.total}${this.more ? "+" : ""}` : `${this.total} found`) : "Nothing matches";
     const note = this.state || (MODE === "text"
-      ? this.query.trim().length < 3 ? `Text in ${place}` : this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`)
+      ? this.query.trim().length < 3 ? `Text in ${place}` : (this.word ? "Whole word · " : "") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`))
       : typed
         ? this.searching ? "Searching…" : count + (this.took === null ? "" : ` · ${this.took} ms`)
         : MODE === "recent" ? `${this.recent.length} recent files` : `${this.files.length} files in ${place}`);

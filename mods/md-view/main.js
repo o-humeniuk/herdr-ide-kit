@@ -1,5 +1,6 @@
 // A viewer for one file, opened as a tab by link.js, the Files panel or a search: Markdown rendered, other text as code.
 // It can show a line, a Markdown outline and the diff against the last commit, and hands the file to an agent's prompt.
+// Ctrl+B / Ctrl+click go to the declaration of a name and Alt+F7 finds its usages (goto.js).
 // Prose goes through TextView; tables and fenced code are drawn here so that
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
@@ -8,6 +9,7 @@ import { readTextFile, exec, theme, settings, props, closeOverlay, focused, pane
 import { register, fileKey, reference, sendToAgent } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
+import { goToDeclaration, findUsages } from "./goto.js";
 
 const LIMIT = 400000;
 // IntelliJ's dark Markdown preview and editor colors; a light theme uses Herdr's own.
@@ -360,6 +362,8 @@ export default class MdView extends View {
     if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
     else if (k === "escape" && this.noting) { this.noting = null; this.handle.focus(); }
     else if (k === "n" && e.modifiers?.alt && !ctrl) this.startNote(cx);
+    else if (k === "b" && ctrl && !shift) this.declaration(cx);
+    else if (k === "f7" && e.modifiers?.alt) this.usages(cx);
     else if (k === "escape" && this.finding) this.closeFind();
     else if (k === "f3" || (k === "g" && ctrl && !shift)) this.go(shift ? -1 : 1);
     else if (k === "c" && ctrl && shift) this.copy(cx);
@@ -468,6 +472,25 @@ export default class MdView extends View {
     if (after.ignoreSpace !== before.ignoreSpace || after.context !== before.context) this.loadDiff(cx);
   }
 
+  // Ctrl+B or Ctrl+click: the declaration of the name under the cursor (goto.js).
+  declaration(cx) {
+    if (!this.source || !this.code || this.text === null) { this.say("Go to declaration works in the source view", cx); return; }
+    const r = this.code.selected_range(), offset = Math.min(r.start, r.end), file = props()?.file ?? "";
+    this.say("Looking for the declaration…", cx);
+    cx.spawn(async cx => {
+      try { this.say(await goToDeclaration(file, this.text, offset), cx); }
+      catch (e) { this.say(`Cannot look it up: ${e?.message ?? e}`, cx); }
+    });
+  }
+
+  // Alt+F7: the selected text, or the name under the cursor as a whole word, in Find in files.
+  usages(cx) {
+    if (!this.source || !this.code || this.text === null) { this.say("Find usages works in the source view", cx); return; }
+    const r = this.code.selected_range(), a = Math.min(r.start, r.end), b = Math.max(r.start, r.end);
+    const picked = b > a && b - a < 120 ? this.text.slice(a, b).trim() : "";
+    this.say(findUsages(props()?.file ?? "", this.text, a, picked.includes("\n") ? "" : picked), cx);
+  }
+
   // The note bar for the selected lines; Enter saves the note under the file's repository and branch.
   startNote(cx) {
     const lines = this.selectedLines();
@@ -502,7 +525,10 @@ export default class MdView extends View {
       : this.text === null
         ? div().p(16).text_color(t.dim).child(this.error || "Loading…")
         : this.source && this.code
-          ? Editor.new(this.code).font_family(MONO).text_size(13).flex_1().min_h(0)
+          // Ctrl+click: the editor puts the cursor on the name first, then the declaration is looked up.
+          ? v_flex().id("md-code").flex_1().min_h(0)
+              .on_mouse_down("left", (e, cx) => { if (e.modifiers?.control || e.modifiers?.platform) cx.spawn(async cx => { await cx.sleep(120); this.declaration(cx); cx.notify(); }); })
+              .child(Editor.new(this.code).font_family(MONO).text_size(13).flex_1().min_h(0))
           : v_flex().id("md-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll).px(28).py(18).font_family(PROSE).text_size(13).text_color(c.text)
               .children(this.blocks.map((b, i) => this.block(b, i, c)));
     return v_flex().id("md-view").size_full().min_h(0).overflow_hidden().bg(dark ? IDEA.background : t.background).text_color(t.foreground).text_size(14)
@@ -518,6 +544,9 @@ export default class MdView extends View {
         .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); }))
         .child(this.button("md-copy", "Copy path", t, (_e, cx) => this.copy(cx)))
         .when(!this.showDiff, el => el.child(this.button("md-note", "Note", t, (_e, cx) => { this.startNote(cx); cx.notify(); }, Boolean(this.noting))))
+        .when(this.source && !this.showDiff && !this.markdown, el => el
+          .child(this.button("md-decl", "Declaration", t, (_e, cx) => { this.declaration(cx); cx.notify(); }))
+          .child(this.button("md-usages", "Usages", t, (_e, cx) => { this.usages(cx); cx.notify(); })))
         .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx)))
         .child(this.button("md-reload", "Reload", t, (_e, cx) => this.load(cx)))
         .child(this.button("md-close", "✕", t, () => this.dismiss())))
