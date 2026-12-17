@@ -1,7 +1,7 @@
 # Herdr IDE kit
 
 Open, browse and search files in the [Herdr](https://github.com/herdrdev/herdr) desktop app the way you do in an IDE,
-next to your Claude Code sessions, and review what Claude changed on a branch. Seven mods, two small Claude Code
+next to your Claude Code sessions, and review what Claude changed on a branch. Eight mods, two small Claude Code
 scripts, one installer.
 
 Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
@@ -15,6 +15,8 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. A folder opens in the system's file manager. | Ctrl+click a path in a terminal; `path:12` opens at that line |
 | In the viewer | Find, Markdown outline, diff against the last commit, copy path, send the selected lines to Claude's prompt, a review note on the selected lines. | Ctrl+F, Ctrl+F12, Ctrl+D, Ctrl+Shift+C, Ctrl+Enter, Alt+N |
 | Go to declaration | In the viewer, on a name: a Java type opens its file (the package of the `import` decides between files of the same name), an ExtJS class name its `Ext.define`, an `xtype` the file with its `widget.` alias, each at the declaring line. A name the repository does not have opens Find file on all repositories around it; a JDK type just says so. | Ctrl+B or Ctrl+click; Declaration |
+| Logs | A `.log` file (also `*.out`, `*.log.1`) opens at its end, also when it is hundreds of MB, and follows what is added until you scroll up. ERROR and WARN lines are coloured; the filter keeps the lines that hold its text, Enter goes to the next error. | Open it as any file; Ctrl+F filters |
+| Stack frames | `at a.b.C.m(C.java:123)` opens `C.java` at line 123, found by its package path in this repository and the ones around it. A JDK or library frame says it is not in these repositories. | Click it in a log; Ctrl+B on it in the viewer; in a terminal select it and run "Open stack frame from the terminal selection" from the palette |
 | Find usages | The name under the cursor, as a whole word, or the selected text, in Find in files. | Alt+F7; Usages |
 | Review | A tab with every file the branch changed against its base (the merge base with `origin/HEAD` or a branch you type, the last N commits, or one commit), uncommitted and untracked files included, grouped by folder. Each file's diff side by side or unified, with syntax colours, the changed words marked, whitespace ignored on request and more context up to the whole file. A Viewed tick per file, cleared when the file changes again. | Ctrl+Shift+D; F7 / Shift+F7 next or previous change, V viewed, S side by side, W whitespace |
 | Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, without submitting it. | N, then Send review |
@@ -65,9 +67,9 @@ folders: `--herdr-home DIR`, `--claude-home DIR`. Remove everything with `python
 
 | Where | Change |
 |---|---|
-| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
+| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, `stack-frame`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
 | The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row uses `ide-tabs` and `md-view` handles file links. |
-| `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-r` and `ctrl-shift-d`, each only if it is free |
+| `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-r` and `ctrl-shift-d`, each only if it is free. The stack-frame command has no key: it is in the palette. |
 | `<herdr home>/herdr-ide-kit.json` | The version installed and the day, shown in the Claude usage dialog |
 | `<herdr home>/herdr-ide-kit-notes.json` | Written by the Review tab and the viewer: the review notes not yet sent. Left in place by `uninstall`. |
 | `<claude home>/settings.json` | Adds one `PostToolUse` hook for `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. Sets `statusLine` to the kit's script, which saves the limits, model and effort and prints nothing; a status line you already have is kept and still shows. |
@@ -102,6 +104,8 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 - An added folder that holds several repositories gets git marks for the open ones (up to eight).
 - Go to declaration finds files by name and `git grep`, not by compiling: a type in a file of another name, or a
   class an ExtJS file makes without `Ext.define`, is not found. It works in the source view, not in rendered Markdown.
+- A log is read with `tail` and `wc` (Git for Windows has both; it is what the Files panel lists folders with), once
+  a second while its tab is in front and every ten seconds while not. It keeps the last 50,000 lines.
 - Review: there is one Review tab per space, opened on the agent's folder. Send review goes only to an agent's prompt;
   a space without one gets the list on the clipboard. Its file list is read again every 15 seconds while the tab is in
   front, or with Refresh (F5).

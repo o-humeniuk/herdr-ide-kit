@@ -10,6 +10,7 @@ A mod cannot import from another mod, so shared code lives in one mod and is cop
   md-view/open.js      -> every other mod of the kit
   review/diff.js       -> md-view (the viewer's Diff button draws the same diff)
   review/notes.js      -> md-view (the viewer adds review notes)
+  md-view/frames.js, md-view/goto.js -> stack-frame (a stack frame from a terminal's selection)
   file-find/main.js    -> text-find, recent-files (the same dialog; each one's mode.js says which it is)
   file-find/types.js   -> text-find, recent-files
 text-find and recent-files are made here when missing. --check changes nothing and fails when a copy differs.
@@ -21,7 +22,9 @@ import shutil
 import sys
 
 COPIES = [
-    ("md-view/open.js", ["claude-files", "file-find", "text-find", "recent-files", "review"]),
+    ("md-view/open.js", ["claude-files", "file-find", "text-find", "recent-files", "review", "stack-frame"]),
+    ("md-view/frames.js", ["stack-frame"]),
+    ("md-view/goto.js", ["stack-frame"]),
     ("review/diff.js", ["md-view"]),
     ("review/notes.js", ["md-view"]),
     ("file-find/main.js", ["text-find", "recent-files"]),

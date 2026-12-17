@@ -19,9 +19,9 @@ import time
 
 VERSION = "@VERSION@"
 TESTED = "herdr-app 0.1.21, Windows 11"
-MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review"]
+MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame"]
 # The dialogs: never a panel of the layout.
-DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review")
+DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame")
 # The usage chip sits in the tab row, which is Herdr's own mod: the kit makes a copy of it with the chip added.
 TABS, TABS_COPY = "sheet-tabs", "ide-tabs"
 TABS_PATCHES = [

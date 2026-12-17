@@ -6,6 +6,7 @@
 // - Nothing found in the repository: Find file or Find in files opens on all repositories around it.
 import { exec, run, setShared } from "herdr";
 import { openFile } from "./open.js";
+import { parseFrame, resolveFrame, spaceDirs } from "./frames.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const TYPE_FILES = ["java", "kt", "groovy", "scala"];
@@ -61,6 +62,10 @@ const findDialog = (mode, query, from, scope, word = false) => {
 // Goes to what the cursor is on in `file`. Returns a short note on what happened.
 export async function goToDeclaration(file, text, offset) {
   const path = file.replace(/\\/g, "/"), dir = path.slice(0, path.lastIndexOf("/")), ext = path.split(".").pop().toLowerCase();
+  // A stack frame on this line ("at a.b.C.m(C.java:12)", or a bare "C.java:12"): its code.
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1, lineEnd = text.indexOf("\n", offset);
+  const frame = parseFrame(text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd));
+  if (frame) return openFrame(frame, dir);
   const { word, dotted, quoted, before } = wordAt(text, offset);
   if (!word && !quoted) return "Put the cursor on a name first";
   const found = (await git(["rev-parse", "--show-toplevel"], dir))?.trim();
@@ -124,6 +129,14 @@ export async function goToDeclaration(file, text, offset) {
 
   findDialog("text", word, dir, "one", true);
   return `Finding ${word}`;
+}
+
+// A stack frame's code: the file at the frame's line, Find file when several share a bare name, or why not.
+export async function openFrame(frame, dir) {
+  const at = await resolveFrame(frame, spaceDirs(dir ? [dir] : []));
+  if (at.path) { openFile(at.path, null, at.line); return `${at.path.split("/").pop()}:${at.line}`; }
+  if (at.several) { findDialog("file", frame.file, dir, "all"); return `${at.several.length} files are named ${frame.file}`; }
+  return at.missing;
 }
 
 // Find usages: the word everywhere in the repository, as a whole word.

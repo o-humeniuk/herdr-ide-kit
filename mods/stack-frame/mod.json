@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "title": "Stack frame",
+  "overlay": {
+    "kind": "dialog",
+    "width": 480,
+    "height": 70
+  },
+  "palette": [
+    {
+      "title": "Open stack frame from the terminal selection",
+      "command": "mod.open",
+      "args": {
+        "name": "stack-frame"
+      },
+      "words": "stack trace frame exception java log open code line"
+    }
+  ]
+}

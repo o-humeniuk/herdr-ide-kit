@@ -10,6 +10,7 @@ import { register, fileKey, reference, sendToAgent } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
 import { goToDeclaration, findUsages } from "./goto.js";
+import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 
 const LIMIT = 400000;
 // IntelliJ's dark Markdown preview and editor colors; a light theme uses Herdr's own.
@@ -112,6 +113,9 @@ export default class MdView extends View {
     this.findInput = InputState.new({ placeholder: "Find in file" });
     this.findInput.on("change", (_e, cx) => { this.query = this.findInput.value(); this.search(); this.go(0); cx.notify(); });
     this.findInput.on("submit", (_e, cx) => { this.go(1); cx.notify(); });
+    // A log reads its end with tail and follows it (log.js).
+    this.isLog = isLogFile(props()?.file);
+    if (this.isLog) { logInit(this); if (!checking()) cx.timer.every(1000, cx => pollLog(this, props()?.file, cx)); }
     this.load(cx);
     this.handle.focus();
     if (checking() || props()?.overlay) return;
@@ -167,6 +171,7 @@ export default class MdView extends View {
   load(cx) {
     const file = props()?.file;
     if (!file) { this.error = "No file given"; return; }
+    if (this.isLog) { if (!checking()) loadLog(this, file, cx); return; }
     cx.spawn(async cx => {
       try {
         const text = await readTextFile(file);
@@ -359,7 +364,8 @@ export default class MdView extends View {
 
   key(e, cx) {
     const k = (e.key ?? "").toLowerCase(), ctrl = e.modifiers?.control || e.modifiers?.platform, shift = e.modifiers?.shift;
-    if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
+    if (k === "f" && ctrl && !shift && this.isLog) this.logFilter.focus();
+    else if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
     else if (k === "escape" && this.noting) { this.noting = null; this.handle.focus(); }
     else if (k === "n" && e.modifiers?.alt && !ctrl) this.startNote(cx);
     else if (k === "b" && ctrl && !shift) this.declaration(cx);
@@ -394,7 +400,7 @@ export default class MdView extends View {
     this.search(); this.go(0);
   }
 
-  async close() { this.release(); this.findInput?.release(); this.noteInput?.release(); }
+  async close() { this.release(); this.findInput?.release(); this.noteInput?.release(); this.logFilter?.release(); }
 
   dismiss() {
     const id = props()?.overlay;
@@ -521,7 +527,7 @@ export default class MdView extends View {
     const dark = settings()?.dark !== false;
     const c = dark ? IDEA : { text: t.foreground, block: t.surface, border: t.border };
     const outlined = this.outline && this.heads.length > 0 && !this.showDiff;
-    const main = this.showDiff ? this.diffView(t, dark)
+    const main = this.isLog ? logPanel(this, file, t, dark, MONO) : this.showDiff ? this.diffView(t, dark)
       : this.text === null
         ? div().p(16).text_color(t.dim).child(this.error || "Loading…")
         : this.source && this.code
@@ -540,11 +546,11 @@ export default class MdView extends View {
         .when(Boolean(this.said), el => el.child(div().flex_none().max_w(340).truncate().text_size(12).text_color(t.accent).child(this.said)))
         .when(this.markdown && this.heads.length > 0, el => el.child(this.button("md-outline-toggle", "Outline", t, (_e, cx) => { this.toggleOutline(); cx.notify(); }, this.outline)))
         .when(this.markdown, el => el.child(this.button("md-toggle", this.source ? "Preview" : "Source", t, (_e, cx) => { this.toggle(); cx.notify(); })))
-        .child(this.button("md-diff-toggle", "Diff", t, (_e, cx) => { this.toggleDiff(cx); cx.notify(); }, this.showDiff))
-        .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); }))
+        .when(!this.isLog, el => el.child(this.button("md-diff-toggle", "Diff", t, (_e, cx) => { this.toggleDiff(cx); cx.notify(); }, this.showDiff))
+          .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); })))
         .child(this.button("md-copy", "Copy path", t, (_e, cx) => this.copy(cx)))
-        .when(!this.showDiff, el => el.child(this.button("md-note", "Note", t, (_e, cx) => { this.startNote(cx); cx.notify(); }, Boolean(this.noting))))
-        .when(this.source && !this.showDiff && !this.markdown, el => el
+        .when(!this.showDiff && !this.isLog, el => el.child(this.button("md-note", "Note", t, (_e, cx) => { this.startNote(cx); cx.notify(); }, Boolean(this.noting))))
+        .when(this.source && !this.showDiff && !this.markdown && !this.isLog, el => el
           .child(this.button("md-decl", "Declaration", t, (_e, cx) => { this.declaration(cx); cx.notify(); }))
           .child(this.button("md-usages", "Usages", t, (_e, cx) => { this.usages(cx); cx.notify(); })))
         .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx)))

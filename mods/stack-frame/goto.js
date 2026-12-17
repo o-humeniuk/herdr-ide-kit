@@ -1,0 +1,149 @@
+// Go to declaration and find usages in the viewer, without a language server: git finds the file.
+// - A Java (or Kotlin, Groovy, Scala) type opens <Name>.java: the one an import names, else the one in the same
+//   folder, else the only one. Several left: Find file opens with the name typed.
+// - An ExtJS class string ('App.view.Main', or App.view.Main in a .js file) opens the file with its Ext.define;
+//   an xtype ('mainpanel') the file with alias 'widget.mainpanel'.
+// - Nothing found in the repository: Find file or Find in files opens on all repositories around it.
+import { exec, run, setShared } from "herdr";
+import { openFile } from "./open.js";
+import { parseFrame, resolveFrame, spaceDirs } from "./frames.js";
+
+const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
+const TYPE_FILES = ["java", "kt", "groovy", "scala"];
+// Types a Java file uses without an import.
+const JAVA_LANG = new Set(("String Object Integer Long Boolean Double Float Short Byte Character Number Math System Thread Runnable " +
+  "Exception RuntimeException Throwable Error Iterable Comparable Enum Record Class Void StringBuilder Override Deprecated " +
+  "FunctionalInterface SuppressWarnings SafeVarargs AutoCloseable CharSequence IllegalArgumentException IllegalStateException " +
+  "NullPointerException UnsupportedOperationException InterruptedException").split(" "));
+const esc = s =>s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+async function git(args, cwd) {
+  const r = await exec("git", [...READ, ...args], { cwd, timeout: 20000 }).catch(() => null);
+  return r && r.code === 0 ? r.stdout : null;
+}
+
+// What is under the cursor at `offset` of `text`: the identifier, the dotted name around it, the quoted string it is
+// in (on that line), and the line's text before that string.
+export function wordAt(text, offset) {
+  const start = text.lastIndexOf("\n", offset - 1) + 1, endAt = text.indexOf("\n", offset), end = endAt < 0 ? text.length : endAt;
+  const line = text.slice(start, end), at = offset - start;
+  const span = re => { let a = at, b = at; while (a > 0 && re.test(line[a - 1])) a--; while (b < line.length && re.test(line[b])) b++; return line.slice(a, b); };
+  const word = span(/[\w$]/), dotted = span(/[\w$.]/).replace(/^\.+|\.+$/g, "");
+  let quoted = null, before = "";
+  for (const m of line.matchAll(/(['"])((?:\\.|(?!\1).)*)\1/g)) {
+    if (m.index < at && at <= m.index + m[0].length - 1) { quoted = m[2]; before = line.slice(0, m.index); break; }
+  }
+  return { word, dotted, quoted, before };
+}
+
+// The line of a declaration in a file, from a git grep pattern; 1 when not found.
+async function lineOf(top, rel, pattern) {
+  const out = await git(["grep", "-n", "-I", "-E", "-e", pattern, "--", rel], top);
+  const first = out?.split("\n").find(Boolean);
+  return first ? Number(first.split(":")[1]) || 1 : 1;
+}
+
+// Files that git grep finds for a pattern, with the line of the first hit.
+async function grepFiles(top, pattern) {
+  const out = await git(["grep", "-n", "-I", "--untracked", "-E", "-e", pattern], top);
+  const files = new Map();
+  for (const rec of (out ?? "").split("\n")) {
+    const m = /^(.*?):(\d+):/.exec(rec);
+    if (m && !files.has(m[1])) files.set(m[1], Number(m[2]));
+  }
+  return [...files].map(([rel, line]) => ({ rel, line }));
+}
+
+const findDialog = (mode, query, from, scope, word = false) => {
+  setShared("file-find.start", { mode, query, from, scope, word, at: Date.now() });
+  run("mod.open", { name: mode === "text" ? "text-find" : "file-find" });
+};
+
+// Goes to what the cursor is on in `file`. Returns a short note on what happened.
+export async function goToDeclaration(file, text, offset) {
+  const path = file.replace(/\\/g, "/"), dir = path.slice(0, path.lastIndexOf("/")), ext = path.split(".").pop().toLowerCase();
+  // A stack frame on this line ("at a.b.C.m(C.java:12)", or a bare "C.java:12"): its code.
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1, lineEnd = text.indexOf("\n", offset);
+  const frame = parseFrame(text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd));
+  if (frame) return openFrame(frame, dir);
+  const { word, dotted, quoted, before } = wordAt(text, offset);
+  if (!word && !quoted) return "Put the cursor on a name first";
+  const found = (await git(["rev-parse", "--show-toplevel"], dir))?.trim();
+  if (!found) { findDialog("text", word, dir, "one", true); return `Not in a git repository: finding ${word}`; }
+  const top = found.replace(/\\/g, "/"), here = path.toLowerCase().startsWith(top.toLowerCase() + "/") ? path.slice(top.length + 1) : path;
+  const open = (rel, line) => { openFile(`${top}/${rel}`, null, line); return `${rel}${line > 1 ? `:${line}` : ""}`; };
+
+  // ExtJS: an xtype, then a class name in quotes, or a dotted name in a script.
+  if (quoted && /xtype\s*:\s*$/.test(before) && /^[\w.-]+$/.test(quoted)) {
+    const hits = await grepFiles(top, `['"]widget\\.${esc(quoted)}['"]`);
+    if (hits.length === 1) return open(hits[0].rel, hits[0].line);
+    findDialog("text", `widget.${quoted}`, dir, hits.length ? "one" : "all");
+    return hits.length ? `${hits.length} files define xtype ${quoted}` : `No alias widget.${quoted} here: searching all repositories`;
+  }
+  // A quoted name is the class; a dotted one in a script may end in a method or field, so every prefix that ends in a
+  // capitalized part is tried, the longest defined one wins.
+  const names = quoted && /^[A-Za-z_$][\w$]*(\.[\w$]+)+$/.test(quoted) ? [quoted]
+    : /^(js|mjs|ts)$/.test(ext) && /\./.test(dotted) && /^[A-Z]/.test(dotted)
+      ? dotted.split(".").map((_p, i, all) => all.slice(0, i + 1)).filter(p => p.length > 1 && /^[A-Z]/.test(p[p.length - 1])).map(p => p.join(".")).reverse()
+      : [];
+  if (names.length) {
+    const hits = await grepFiles(top, `Ext\\.define\\(\\s*['"](${names.map(esc).join("|")})['"]`);
+    const named = new Map();
+    for (const h of hits) {
+      const m = /Ext\.define\(\s*['"]([^'"]+)['"]/.exec(await git(["grep", "-h", "-m", "1", "-E", "-e", "Ext\\.define\\(", "--", h.rel], top) ?? "");
+      if (m) (named.get(m[1]) ?? named.set(m[1], []).get(m[1])).push(h);
+    }
+    const best = names.find(n => named.has(n)), defined = best ? named.get(best) : [];
+    if (defined.length === 1) return open(defined[0].rel, defined[0].line);
+    const name = best ?? names[0];
+    if (defined.length > 1) { findDialog("text", `'${name}'`, dir, "one"); return `${defined.length} files define ${name}`; }
+    findDialog("text", `'${name}'`, dir, "all");
+    return `No Ext.define of ${name} here: searching all repositories`;
+  }
+
+  // A type: a file named after it.
+  if (/^[A-Z][\w$]*$/.test(word)) {
+    const exts = TYPE_FILES.includes(ext) ? TYPE_FILES : [...TYPE_FILES, "js", "ts"];
+    const out = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...exts.map(e => `:(glob)**/${word}.${e}`)], top);
+    const files = (out ?? "").split("\0").filter(Boolean);
+    const pattern = `\\b(class|interface|enum|record|@interface|object|trait)\\s+${esc(word)}\\b`;
+    // The import of this file names its package.
+    const imp = new RegExp(`^\\s*import\\s+(?:static\\s+)?([\\w.]+)\\.${esc(word)}\\s*;?\\s*$`, "m").exec(text);
+    // Not in the repository and only a JDK package can supply it: no search over every repository.
+    const jdkStar = /^\s*import\s+(java|javax)\.[\w.]+\.\*\s*;/m.exec(text), anyStar = /^\s*import\s+[\w.]+\.\*\s*;/gm;
+    const onlyJdkStar = jdkStar && [...text.matchAll(anyStar)].every(m => /import\s+(java|javax)\./.test(m[0]));
+    if (!files.length && TYPE_FILES.includes(ext) && (imp ? /^(java|javax|jdk|sun)\./.test(imp[1]) : JAVA_LANG.has(word) || onlyJdkStar))
+      return `${word} is in the JDK (${imp ? imp[1] : JAVA_LANG.has(word) ? "java.lang" : "a java.* import"}), not in these repositories`;
+    let pick = files.length === 1 ? files[0] : null;
+    if (!pick && files.length > 1) {
+      // The package the import names; else the same folder, as Java's own package.
+      const byImport = imp ? files.filter(f => f.endsWith(`${imp[1].replace(/\./g, "/")}/${word}.${f.split(".").pop()}`)) : [];
+      const folder = here.slice(0, here.lastIndexOf("/") + 1);
+      const sameDir = files.filter(f => f.startsWith(folder) && !f.slice(folder.length).includes("/"));
+      pick = byImport.length === 1 ? byImport[0] : sameDir.length === 1 ? sameDir[0] : null;
+    }
+    if (pick) return open(pick, await lineOf(top, pick, pattern));
+    findDialog("file", `${word}.`, dir, files.length ? "one" : "all");
+    return files.length ? `${files.length} files are named ${word}: choose one` : `No ${word} file here: searching all repositories`;
+  }
+
+  findDialog("text", word, dir, "one", true);
+  return `Finding ${word}`;
+}
+
+// A stack frame's code: the file at the frame's line, Find file when several share a bare name, or why not.
+export async function openFrame(frame, dir) {
+  const at = await resolveFrame(frame, spaceDirs(dir ? [dir] : []));
+  if (at.path) { openFile(at.path, null, at.line); return `${at.path.split("/").pop()}:${at.line}`; }
+  if (at.several) { findDialog("file", frame.file, dir, "all"); return `${at.several.length} files are named ${frame.file}`; }
+  return at.missing;
+}
+
+// Find usages: the word everywhere in the repository, as a whole word.
+export function findUsages(file, text, offset, selected) {
+  const path = file.replace(/\\/g, "/"), dir = path.slice(0, path.lastIndexOf("/"));
+  const word = selected || wordAt(text, offset).word;
+  if (!word || word.length < 3) return "Put the cursor on a name of 3 letters or more";
+  findDialog("text", word, dir, null, !selected);
+  return `Usages of ${word}`;
+}
