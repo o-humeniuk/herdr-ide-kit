@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.0
+
+Review a branch without an IDE:
+
+- Review tab (Ctrl+Shift+D): every file the branch changed against its base, uncommitted and untracked files
+  included, grouped by folder with a path filter. The base is the merge base with `origin/HEAD` or a branch you type,
+  the last N commits, or one commit, kept per repository. A Viewed tick per file, cleared when the file changes again.
+  F7 / Shift+F7 go from change to change, on into the next file.
+- A new diff, in the Review tab and behind the viewer's Diff button: side by side or unified, syntax colours, the
+  changed words marked, ignore whitespace, more context up to the whole file, and no cut after 6,000 lines.
+- Review notes: on lines of the diff (N) or of the viewer (Alt+N, or Note). They are kept per repository and branch,
+  also over a restart, until Send review puts them into Claude's prompt as one list, without submitting it.
+- The viewer shows FreeMarker `.ftlh`, JSP, `.xhtml` and BIRT `.rptlibrary` files as code.
+
 ## 1.3.0
 
 Files panel, folders added beside the terminal's own:
