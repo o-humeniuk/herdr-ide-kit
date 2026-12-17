@@ -3,8 +3,9 @@
 // in viewer tabs, and on a right-click offers to copy a path or send it to the agent.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand } from "herdr";
 import { openFile, reference, sendToAgent } from "./open.js";
+import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
@@ -265,6 +266,18 @@ export default class Files extends View {
   init(_props, cx) {
     // A copy opened as the right-click menu (see pressRight) is only that.
     if (props()?.menu) { this.asMenu = true; return; }
+    // Delete asks through Herdr's confirm dialog, which runs "claude-files.delete": the panel whose request it is acts.
+    if (!checking()) cx.spawn(async cx => {
+      for (;;) {
+        if (await nextCommand() !== "delete") continue;
+        const ask = shared("claude-files")?.trash;
+        if (!ask || ask.to !== this.panelId || Date.now() - ask.at > 120000) continue;
+        setShared("claude-files", { ...(shared("claude-files") ?? {}), trash: null });
+        const failed = await trash(ask.abs, ask.dir).catch(e => String(e?.message ?? e));
+        notify({ title: failed ? `Not deleted: ${failed}` : `${ask.abs.split("/").pop()} is in ${trashName()}`, level: failed ? "warning" : "info", timeout: 5000 });
+        cx.notify();
+      }
+    });
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.recent = new Map(); this.dismissed = new Set(); this.revealKey = null; this.revealIndex = -1; this.needScroll = false;
@@ -784,6 +797,12 @@ export default class Files extends View {
       ["copy", "Copy path"]];
     if (path) rows.push(["copy-relative", "Copy relative path"]);
     if (!(tree.main && this.on)) rows.push(["send", "Send to Claude"]);
+    // The file manager, the clipboard and the bin are this computer's: not for a space on another machine.
+    if (!(tree.main && this.on)) {
+      const dir = item.root || item.entry?.dir;
+      rows.push(["copy-item", dir ? "Copy folder" : "Copy file"], ["reveal", labels()], ["terminal", "Open terminal here"]);
+      if (path) rows.push(["delete", "Delete…"]);
+    }
     if (!path && tree.extra) rows.push(["remove", "Remove folder"]);
     this.picked = key;
     openOverlay({ mod: "claude-files", kind: "popup", width: 190, height: rows.length * 27 + 12,
@@ -802,7 +821,7 @@ export default class Files extends View {
     };
     return v_flex().id("files-menu").size_full().p(5).gap(1).text_color(t.foreground).text_size(12.5)
       .children(menu.rows.map(([op, label]) => h_flex().id(`menu-${op}`).h(26).flex_none().px(9).rounded(5).items_center().cursor_pointer()
-        .hover(s => s.bg(t.hover)).when(op === "remove", el => el.text_color(t.ansi1)).on_click((_e, cx) => go(op, cx)).child(label)));
+        .hover(s => s.bg(t.hover)).when(op === "remove" || op === "delete", el => el.text_color(t.ansi1)).on_click((_e, cx) => go(op, cx)).child(label)));
   }
 
   // What the menu asked for: only the panel that opened it acts, once, and not on an old request.
@@ -817,6 +836,21 @@ export default class Files extends View {
     else if (ask.op === "toggle") this.toggle(tree, path, cx);
     else if (ask.op === "fold") { this.fold(tree.root, !item.shut); this.extrasAt = 0; }
     else if (ask.op === "remove") this.removeFolder(tree, cx);
+    else if (["reveal", "copy-item", "terminal", "delete"].includes(ask.op)) {
+      const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root), dir = Boolean(item.root || item.entry?.dir);
+      if (ask.op === "reveal") reveal(abs, dir);
+      else if (ask.op === "terminal") run("tab.new", { folder: dir ? abs : abs.replace(/\/[^/]*$/, "") });
+      else if (ask.op === "copy-item") cx.spawn(async () => {
+        const failed = await copyItem(abs).catch(e => String(e?.message ?? e));
+        notify({ title: failed ? `Not copied: ${failed}` : `${abs.split("/").pop()} copied: paste it in a folder`, level: failed ? "warning" : "info", timeout: 4000 });
+      });
+      else {
+        setShared("claude-files", { ...(shared("claude-files") ?? {}), trash: { to: this.panelId, abs, dir, at: Date.now() } });
+        openOverlay({ mod: "confirm", kind: "dialog", width: 460, height: 170, props: {
+          title: `Delete ${abs.split("/").pop()}?`, detail: `${dir ? "The folder and everything in it go" : "It goes"} to ${trashName()}: ${abs}`,
+          command: { name: "claude-files.delete" } } });
+      }
+    }
     else if (ask.op === "send") {
       const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
       sendToAgent(cwd => `${reference(abs, cwd)} `, cx);
