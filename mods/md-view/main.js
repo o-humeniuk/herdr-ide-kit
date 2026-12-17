@@ -6,6 +6,8 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list } from "gpui-base";
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared } from "herdr";
 import { register, fileKey, reference, sendToAgent } from "./open.js";
+import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
+import { notesKey, updateNotes, newId } from "./notes.js";
 
 const LIMIT = 400000;
 // IntelliJ's dark Markdown preview and editor colors; a light theme uses Herdr's own.
@@ -16,7 +18,7 @@ const FOUND = "#2d543f", FOUND_AT = "#806000";
 const LANG = { shell: "bash", sh: "bash", zsh: "bash", console: "bash", javascript: "js", typescript: "js", ts: "js", tsx: "js", jsx: "js",
   yml: "yaml", toml: "yaml", jsonc: "json", py: "python", kt: "kotlin", ps1: "powershell", htm: "html" };
 const CODE_LINE = 21, CODE_MAX_LINES = 400;
-const OUTLINE = 250, DIFF_ROW = 22, DIFF_CHAR = 7.9, DIFF_MAX = 6000;
+const OUTLINE = 250;
 // Grammars the editor has no own of borrow the closest one it has.
 const FILE_LANG = { tf: "bash", tfvars: "bash", hcl: "bash", kt: "scala", kts: "scala", gradle: "groovy", drl: "java",
   bpmn: "xml", rptdesign: "xml", rptlibrary: "xml", tld: "xml", fmx: "xml", xsd: "xml", xsl: "xml", wsdl: "xml", fmw: "xml", svg: "xml", iml: "xml",
@@ -87,21 +89,6 @@ function parse(text) {
   return out;
 }
 
-// Numbers each line of a git diff, as Herdr's Changes panel does: old numbers for removed lines, new ones for the rest.
-const untab = text => text.replace(/[^\t]*\t/g, s => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
-function diffRows(lines) {
-  let old = 0, next = 0;
-  return lines.map(line => {
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
-    if (hunk) { old = +hunk[1]; next = +hunk[2]; return { kind: "@", text: line }; }
-    const kind = line[0];
-    if (kind === "-") return { kind, number: old++, text: untab(line.slice(1)) || " " };
-    if (kind === "+") return { kind, number: next++, text: untab(line.slice(1)) || " " };
-    if (kind === " ") { old++; return { kind, number: next++, text: untab(line.slice(1)) || " " }; }
-    return { kind: "", text: line };
-  });
-}
-
 export default class MdView extends View {
   init(_props, cx) {
     this.text = null; this.error = null; this.markdown = /\.(md|markdown)$/i.test(props()?.file ?? ""); this.source = !this.markdown || props()?.source === true; this.code = null;
@@ -111,9 +98,15 @@ export default class MdView extends View {
     // The line to show once the text is there (from a "path:12" click or a search result), and the last request seen.
     this.wantLine = props()?.line ?? null; this.gotoAt = 0;
     // The diff against the last commit, shown in place of the text: its rows, or a note when there is none.
-    this.showDiff = false; this.diff = null; this.diffNote = ""; this.diffWide = 0;
+    this.showDiff = false; this.diff = null; this.diffNote = "";
     this.outline = false; this.sel = null; this.said = "";
-    try { this.outline = localStorage.getItem("outline") === "1"; } catch { /* off */ }
+    // The diff's look, kept for every viewer: { split, ws (ignore whitespace), ctx (index into CONTEXTS) }.
+    this.diffOpts = {};
+    try { this.outline = localStorage.getItem("outline") === "1"; this.diffOpts = JSON.parse(localStorage.getItem("diff") || "{}"); } catch { /* defaults */ }
+    // A review note on the selected lines: the bar is open while `noting`.
+    this.noting = null;
+    this.noteInput = InputState.new({ placeholder: "Review note, Enter saves (the Review tab lists it)" });
+    this.noteInput.on("submit", (_e, cx) => { this.saveNote(cx); cx.notify(); });
     this.findInput = InputState.new({ placeholder: "Find in file" });
     this.findInput.on("change", (_e, cx) => { this.query = this.findInput.value(); this.search(); this.go(0); cx.notify(); });
     this.findInput.on("submit", (_e, cx) => { this.go(1); cx.notify(); });
@@ -309,19 +302,18 @@ export default class MdView extends View {
       else if (known.code !== 0) note = (await git(["rev-parse", "--is-inside-work-tree"]))?.code === 0
         ? "A new file: git has no earlier version to compare with" : "This file is not in a git repository";
       else {
-        const r = await git(["diff", "HEAD", "--no-ext-diff", "--no-textconv", "--no-color", "--", name]);
+        const o = this.diffOptions();
+        const r = await git([...diffArgs(o), "HEAD", "--", name]);
         const lines = r && r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, first = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
         if (!lines) note = "git could not compare this file";
-        else if (first < 0) note = r.stdout.trim() ? "A binary file: no text to compare" : "No changes since the last commit";
+        else if (first < 0) note = r.stdout.trim() ? "A binary file: no text to compare" : o.ignoreSpace ? "Only whitespace changed since the last commit" : "No changes since the last commit";
         else {
           const all = lines.slice(first);
           if (all[all.length - 1] === "") all.pop();
-          rows = diffRows(all.slice(0, DIFF_MAX));
-          if (all.length > DIFF_MAX) rows.push({ kind: "", text: `… (${all.length - DIFF_MAX} more lines)` });
+          rows = build(all, file);
         }
       }
       this.diff = rows; this.diffNote = note;
-      this.diffWide = rows ? rows.reduce((n, row) => Math.max(n, row.text.length), 0) : 0;
       cx.notify();
     });
   }
@@ -366,6 +358,8 @@ export default class MdView extends View {
   key(e, cx) {
     const k = (e.key ?? "").toLowerCase(), ctrl = e.modifiers?.control || e.modifiers?.platform, shift = e.modifiers?.shift;
     if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
+    else if (k === "escape" && this.noting) { this.noting = null; this.handle.focus(); }
+    else if (k === "n" && e.modifiers?.alt && !ctrl) this.startNote(cx);
     else if (k === "escape" && this.finding) this.closeFind();
     else if (k === "f3" || (k === "g" && ctrl && !shift)) this.go(shift ? -1 : 1);
     else if (k === "c" && ctrl && shift) this.copy(cx);
@@ -396,7 +390,7 @@ export default class MdView extends View {
     this.search(); this.go(0);
   }
 
-  async close() { this.release(); this.findInput?.release(); }
+  async close() { this.release(); this.findInput?.release(); this.noteInput?.release(); }
 
   dismiss() {
     const id = props()?.overlay;
@@ -447,23 +441,56 @@ export default class MdView extends View {
           .child(div().min_w(0).truncate().child(h.title)))));
   }
 
-  diffRow({ kind, number, text }, t, gutter) {
-    if (kind === "@") return div().w_full().px(12).h(DIFF_ROW).flex_none().truncate().bg(t.raised).text_color(t.dim).child(text);
-    return h_flex().w_full().h(DIFF_ROW).flex_none().gap(10).when(kind === "+", el => el.bg(t.ansi2 + "22")).when(kind === "-", el => el.bg(t.ansi1 + "22"))
-      .child(div().w(gutter).flex_none().text_right().text_color(t.dim).child(number === undefined ? "" : String(number)))
-      .child(div().w(10).flex_none().text_color(kind === "+" ? t.ansi2 : kind === "-" ? t.ansi1 : t.dim).child(kind === "+" || kind === "-" ? kind : ""))
-      .child(div().flex_1().min_w(0).truncate().child(text));
+  // The diff, drawn as the Review tab draws one (diff.js): only the rows on screen.
+  diffView(t, dark) {
+    if (!this.diff) return div().p(16).text_color(t.dim).child(this.diffNote);
+    const o = this.diffOptions(), rows = o.split ? this.diff.split : this.diff.unified, colors = palette(t, dark), digits = this.diff.digits;
+    const minW = o.split ? 300 : Math.max(300, this.diff.wide * CHAR + (Math.ceil(digits * CHAR) + 10) * 2 + 40);
+    return div().flex_1().min_h(0).relative().font_family(MONO).text_size(FONT)
+      .child(div().id("md-diff-x").size_full().overflow_x_scrollbar()
+        .child(div().w_full().min_w(minW).h_full()
+          .child(v_virtual_list("md-diff", rows.length, ROW, i => `${o.split ? "s" : "u"}${i}`,
+            range => rows.slice(range.start, range.end).map(r => row(r, { t, colors, digits, split: o.split }))).size_full())))
+      .child(Scrollbar.vertical("md-diff").viewport_from_layout().absolute().inset_0());
   }
 
-  // The diff, drawn as Herdr's Changes panel draws one: only the rows on screen.
-  diffView(t) {
-    if (!this.diff) return div().p(16).text_color(t.dim).child(this.diffNote);
-    const rows = this.diff, gutter = 46;
-    return div().flex_1().min_h(0).relative().font_family(MONO).text_size(12.5)
-      .child(div().id("md-diff-x").size_full().overflow_x_scrollbar()
-        .child(div().w_full().min_w(Math.max(300, this.diffWide * DIFF_CHAR + gutter + 50)).h_full()
-          .child(v_virtual_list("md-diff", rows.length, DIFF_ROW, i => String(i), range => rows.slice(range.start, range.end).map(row => this.diffRow(row, t, gutter))).size_full())))
-      .child(Scrollbar.vertical("md-diff").viewport_from_layout().absolute().inset_0());
+  diffOptions() {
+    const d = this.diffOpts;
+    return { split: d.split === true, ignoreSpace: d.ws === true, context: CONTEXTS[d.ctx ?? 0] ?? 3 };
+  }
+
+  // Changes one of the diff's options; the ones git applies load the diff again.
+  setDiff(change, cx) {
+    const before = this.diffOptions();
+    change(this.diffOpts);
+    try { localStorage.setItem("diff", JSON.stringify(this.diffOpts)); } catch { /* not kept */ }
+    const after = this.diffOptions();
+    if (after.ignoreSpace !== before.ignoreSpace || after.context !== before.context) this.loadDiff(cx);
+  }
+
+  // The note bar for the selected lines; Enter saves the note under the file's repository and branch.
+  startNote(cx) {
+    const lines = this.selectedLines();
+    if (!lines) { this.say("Select lines first, then Note", cx); return; }
+    this.noting = lines; this.noteInput.set_value(""); this.noteInput.focus();
+  }
+
+  saveNote(cx) {
+    const lines = this.noting, text = this.noteInput.value().trim(), file = (props()?.file ?? "").replace(/\\/g, "/");
+    this.noting = null; this.handle.focus();
+    if (!lines || !text) return;
+    const dir = file.slice(0, file.lastIndexOf("/"));
+    cx.spawn(async cx => {
+      const git = args => exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], { cwd: dir, timeout: 20000 }).catch(() => null);
+      const top = await git(["rev-parse", "--show-toplevel"]);
+      if (!top || top.code !== 0) { this.say("Not in a git repository: a review note needs one", cx); return; }
+      const root = top.stdout.trim().replace(/\\/g, "/"), branch = (await git(["branch", "--show-current"]))?.stdout?.trim() ?? "";
+      const path = file.toLowerCase().startsWith(root.toLowerCase() + "/") ? file.slice(root.length + 1) : file;
+      try {
+        const list = await updateNotes(notesKey(root, branch), list => [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now() }]);
+        this.say(`Note added: ${list.length} for ${branch || "this checkout"} (Ctrl+Shift+D shows them)`, cx);
+      } catch (e) { this.say(String(e?.message ?? e), cx); }
+    });
   }
 
   render() {
@@ -471,7 +498,7 @@ export default class MdView extends View {
     const dark = settings()?.dark !== false;
     const c = dark ? IDEA : { text: t.foreground, block: t.surface, border: t.border };
     const outlined = this.outline && this.heads.length > 0 && !this.showDiff;
-    const main = this.showDiff ? this.diffView(t)
+    const main = this.showDiff ? this.diffView(t, dark)
       : this.text === null
         ? div().p(16).text_color(t.dim).child(this.error || "Loading…")
         : this.source && this.code
@@ -490,9 +517,22 @@ export default class MdView extends View {
         .child(this.button("md-diff-toggle", "Diff", t, (_e, cx) => { this.toggleDiff(cx); cx.notify(); }, this.showDiff))
         .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); }))
         .child(this.button("md-copy", "Copy path", t, (_e, cx) => this.copy(cx)))
+        .when(!this.showDiff, el => el.child(this.button("md-note", "Note", t, (_e, cx) => { this.startNote(cx); cx.notify(); }, Boolean(this.noting))))
         .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx)))
         .child(this.button("md-reload", "Reload", t, (_e, cx) => this.load(cx)))
         .child(this.button("md-close", "✕", t, () => this.dismiss())))
+      // The diff's own switches, under the buttons while it shows.
+      .when(this.showDiff, el => { const o = this.diffOptions(); return el.child(h_flex().h(32).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_1().text_size(12).text_color(t.dim).child("Against the last commit"))
+        .child(this.button("md-diff-split", o.split ? "Side by side" : "Unified", t, (_e, cx) => { this.setDiff(d => { d.split = !d.split; }, cx); cx.notify(); }))
+        .child(this.button("md-diff-ws", "Ignore whitespace", t, (_e, cx) => { this.setDiff(d => { d.ws = !d.ws; }, cx); cx.notify(); }, o.ignoreSpace))
+        .child(this.button("md-diff-ctx", o.context > 1000 ? "Whole file" : `Context ${o.context}`, t,
+          (_e, cx) => { this.setDiff(d => { d.ctx = ((d.ctx ?? 0) + 1) % CONTEXTS.length; }, cx); cx.notify(); }, o.context > 3))); })
+      .when(Boolean(this.noting), el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_none().text_size(12).text_color(t.dim).child(`Note on line${this.noting.to > this.noting.from ? `s ${this.noting.from}-${this.noting.to}` : ` ${this.noting.from}`}`))
+        .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
+        .child(this.button("md-note-save", "Save", t, (_e, cx) => { this.saveNote(cx); cx.notify(); }, true))
+        .child(this.button("md-note-cancel", "✕", t, (_e, cx) => { this.noting = null; this.handle.focus(); cx.notify(); }))))
       .when(this.finding, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(Input.new(this.findInput).w(280).h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
         .child(div().w(70).text_size(12).text_color(this.query && !this.matches.length ? t.blocked : t.dim).child(this.matches.length ? `${this.at + 1} of ${this.matches.length}` : this.query ? "No results" : ""))

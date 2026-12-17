@@ -8,6 +8,8 @@ are developed (src/pull.py passes that one).
 
 A mod cannot import from another mod, so shared code lives in one mod and is copied to the others:
   md-view/open.js      -> every other mod of the kit
+  review/diff.js       -> md-view (the viewer's Diff button draws the same diff)
+  review/notes.js      -> md-view (the viewer adds review notes)
   file-find/main.js    -> text-find, recent-files (the same dialog; each one's mode.js says which it is)
   file-find/types.js   -> text-find, recent-files
 text-find and recent-files are made here when missing. --check changes nothing and fails when a copy differs.
@@ -19,7 +21,9 @@ import shutil
 import sys
 
 COPIES = [
-    ("md-view/open.js", ["claude-files", "file-find", "text-find", "recent-files"]),
+    ("md-view/open.js", ["claude-files", "file-find", "text-find", "recent-files", "review"]),
+    ("review/diff.js", ["md-view"]),
+    ("review/notes.js", ["md-view"]),
     ("file-find/main.js", ["text-find", "recent-files"]),
     ("file-find/types.js", ["text-find", "recent-files"]),
 ]

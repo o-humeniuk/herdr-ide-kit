@@ -35,7 +35,8 @@ by `pull.py`) makes the copies, and `build.py` refuses to build when one differs
 
 | Source | Copied to |
 |---|---|
-| `md-view/open.js` | `claude-files`, `file-find`, `text-find`, `recent-files` |
+| `md-view/open.js` | `claude-files`, `file-find`, `text-find`, `recent-files`, `review` |
+| `review/diff.js`, `review/notes.js` | `md-view` (the viewer's diff and its review notes) |
 | `file-find/main.js`, `file-find/types.js` | `text-find`, `recent-files` (the same dialog; `mode.js` says which) |
 | `claude-usage/chip.js` | `ide-tabs`, by the installer, on the user's machine |
 

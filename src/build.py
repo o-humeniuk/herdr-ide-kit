@@ -16,7 +16,7 @@ import sys
 
 import prompt
 
-MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage"]
+MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review"]
 SCRIPTS = ["herdr-recent-file.py", "herdr-usage-statusline.py"]
 # Herdr writes these into a mod's folder itself.
 GENERATED = {"gpui-kit.d.ts", "jsconfig.json"}

@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "title": "Review",
+  "overlay": {
+    "kind": "dialog",
+    "width": 320,
+    "height": 60
+  },
+  "palette": [
+    {
+      "title": "Review the branch: changed files, diff and notes",
+      "command": "mod.open",
+      "args": {
+        "name": "review"
+      },
+      "words": "review diff branch changes compare notes pull request merge base"
+    }
+  ]
+}

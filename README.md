@@ -1,7 +1,8 @@
 # Herdr IDE kit
 
 Open, browse and search files in the [Herdr](https://github.com/herdrdev/herdr) desktop app the way you do in an IDE,
-next to your Claude Code sessions. Six mods, two small Claude Code scripts, one installer.
+next to your Claude Code sessions, and review what Claude changed on a branch. Seven mods, two small Claude Code
+scripts, one installer.
 
 Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 
@@ -12,7 +13,9 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Part | What it does | How |
 |---|---|---|
 | File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. A folder opens in the system's file manager. | Ctrl+click a path in a terminal; `path:12` opens at that line |
-| In the viewer | Find, Markdown outline, diff against the last commit, copy path, send the selected lines to Claude's prompt. | Ctrl+F, Ctrl+F12, Ctrl+D, Ctrl+Shift+C, Ctrl+Enter |
+| In the viewer | Find, Markdown outline, diff against the last commit, copy path, send the selected lines to Claude's prompt, a review note on the selected lines. | Ctrl+F, Ctrl+F12, Ctrl+D, Ctrl+Shift+C, Ctrl+Enter, Alt+N |
+| Review | A tab with every file the branch changed against its base (the merge base with `origin/HEAD` or a branch you type, the last N commits, or one commit), uncommitted and untracked files included, grouped by folder. Each file's diff side by side or unified, with syntax colours, the changed words marked, whitespace ignored on request and more context up to the whole file. A Viewed tick per file, cleared when the file changes again. | Ctrl+Shift+D; F7 / Shift+F7 next or previous change, V viewed, S side by side, W whitespace |
+| Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, without submitting it. | N, then Send review |
 | Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Double-click opens a file in a viewer tab; right-click for a menu: open, copy path, send to Claude |
 | Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. | "+ Add folder" in the panel's header |
 | Find file | By part of the name, its capitals (`FTO`), or `folder/name`. | Shift twice, or Ctrl+Shift+G |
@@ -26,6 +29,7 @@ scope). Send to Claude puts `path:12-30` into the prompt of the agent's terminal
 | | |
 |---|---|
 | ![Ctrl+click a path in the terminal](docs/img/terminal.png) | ![Diff against the last commit](docs/img/diff.png) |
+| ![Review: a branch's changed files, a side-by-side diff and a note](docs/img/review.png) | |
 | ![Find in files](docs/img/find-text.png) | ![Find file](docs/img/find-file.png) |
 
 ![Claude usage: limits, sessions and tokens](docs/img/usage.png)
@@ -59,10 +63,11 @@ folders: `--herdr-home DIR`, `--claude-home DIR`. Remove everything with `python
 
 | Where | Change |
 |---|---|
-| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
+| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
 | The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row uses `ide-tabs` and `md-view` handles file links. |
-| `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s` and `ctrl-shift-r`, each only if it is free |
+| `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-r` and `ctrl-shift-d`, each only if it is free |
 | `<herdr home>/herdr-ide-kit.json` | The version installed and the day, shown in the Claude usage dialog |
+| `<herdr home>/herdr-ide-kit-notes.json` | Written by the Review tab and the viewer: the review notes not yet sent. Left in place by `uninstall`. |
 | `<claude home>/settings.json` | Adds one `PostToolUse` hook for `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. Sets `statusLine` to the kit's script, which saves the limits, model and effort and prints nothing; a status line you already have is kept and still shows. |
 | `<claude home>/hooks/` | `herdr-recent-file.py` (the hook) and `herdr-usage-statusline.py` (the status line) |
 | `<claude home>/CLAUDE.md` | Appends one rule between `herdr-ide-kit` markers: print Markdown paths as full paths with forward slashes in backticks, which is what Ctrl+click needs |
@@ -93,6 +98,9 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
   on disk shows at once; a drive root and any further folders are read again every 10 seconds. Nothing is read while
   Herdr is not the window in front.
 - An added folder that holds several repositories gets git marks for the open ones (up to eight).
+- Review: there is one Review tab per space, opened on the agent's folder. Send review goes only to an agent's prompt;
+  a space without one gets the list on the clipboard. Its file list is read again every 15 seconds while the tab is in
+  front, or with Refresh (F5).
 
 ## Repository
 

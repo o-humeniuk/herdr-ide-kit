@@ -19,9 +19,9 @@ import time
 
 VERSION = "@VERSION@"
 TESTED = "herdr-app 0.1.21, Windows 11"
-MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage"]
+MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review"]
 # The dialogs: never a panel of the layout.
-DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage")
+DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review")
 # The usage chip sits in the tab row, which is Herdr's own mod: the kit makes a copy of it with the chip added.
 TABS, TABS_COPY = "sheet-tabs", "ide-tabs"
 TABS_PATCHES = [
@@ -40,8 +40,9 @@ TABS_PATCHES = [
 # Claude Code's status line command: it saves the plan limits, the model and the effort for the chip.
 STATUSLINE = "herdr-usage-statusline.py"
 KEYS = {"shift shift": "mod.open:file-find", "ctrl-shift-g": "mod.open:file-find",
-        "ctrl-shift-s": "mod.open:text-find", "ctrl-shift-r": "mod.open:recent-files"}
-KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the text search", "mod.open:recent-files": "the recent files"}
+        "ctrl-shift-s": "mod.open:text-find", "ctrl-shift-r": "mod.open:recent-files", "ctrl-shift-d": "mod.open:review"}
+KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the text search", "mod.open:recent-files": "the recent files",
+             "mod.open:review": "the Review tab"}
 # In the Herdr home: the version installed, shown by the usage dialog. Beside the mods, so their files stay as built.
 VERSION_FILE = "herdr-ide-kit.json"
 HOOK = "herdr-recent-file.py"
@@ -535,8 +536,8 @@ class Kit:
             return 2
         print("Installed. Start a new Claude Code session so the hook, the status line and the CLAUDE.md rule load.")
         print("Try it: Ctrl+click a path like src/App.java:12 in a terminal, press Shift twice (find file), Ctrl+Shift+S (find in")
-        print("files), Ctrl+Shift+R (recent files); right-click a file in Files; click the usage chip left of the Files button")
-        print("(it fills in after the first reply of a Claude Code session).")
+        print("files), Ctrl+Shift+R (recent files), Ctrl+Shift+D (review the branch); right-click a file in Files; click the")
+        print("usage chip left of the Files button (it fills in after the first reply of a Claude Code session).")
         return 0
 
     def uninstall(self):
