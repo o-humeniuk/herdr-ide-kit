@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.0
+
+- Quick edit in the viewer: Edit makes the code view writable, Ctrl+S saves and keeps the file's line ends. When the
+  file changed on disk since it was read (Claude edited it), nothing is overwritten: save anyway, or reload. A ● marks
+  unsaved edits, and Esc asks before dropping them.
+- Files panel menu: Copy the file or folder itself (to paste in Explorer or Finder), Show in Explorer (Finder), Open
+  terminal here, and Delete to the Recycle Bin (Trash) after asking.
+
 ## 1.6.0
 
 - Logs: a `.log` file opens at its end, also when it is hundreds of MB, and follows what is added until you scroll
