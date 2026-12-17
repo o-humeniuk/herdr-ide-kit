@@ -4,7 +4,7 @@
 // Prose goes through TextView; tables and fenced code are drawn here so that
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, Popover } from "gpui-base";
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared } from "herdr";
 import { register, fileKey, reference, sendToAgent } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
@@ -12,6 +12,7 @@ import { notesKey, updateNotes, newId } from "./notes.js";
 import { goToDeclaration, findUsages } from "./goto.js";
 import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 import { cannotEdit, startEdit, stopEdit, escapeEdit, save } from "./edit.js";
+import { cells, isSeparator, copyRich } from "./rich.js";
 
 const LIMIT = 400000;
 // IntelliJ's dark Markdown preview and editor colors; a light theme uses Herdr's own.
@@ -36,22 +37,6 @@ function fileLanguage(file) {
   return FILE_NAMES.find(([re]) => re.test(name))?.[1] ?? FILE_LANG[ext] ?? LANG[ext] ?? (ext || "txt");
 }
 
-function cells(line) {
-  let s = line.trim();
-  if (s.startsWith("|")) s = s.slice(1);
-  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
-  const out = []; let cur = "", tick = false;
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (ch === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
-    if (ch === "`") tick = !tick;
-    if (ch === "|" && !tick) { out.push(cur.trim()); cur = ""; continue; }
-    cur += ch;
-  }
-  out.push(cur.trim());
-  return out;
-}
-const isSeparator = line => line.includes("|") && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(line);
 // What a cell shows, for a width estimate.
 const plain = cell => cell.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
 
@@ -103,7 +88,7 @@ export default class MdView extends View {
     this.wantLine = props()?.line ?? null; this.gotoAt = 0;
     // The diff against the last commit, shown in place of the text: its rows, or a note when there is none.
     this.showDiff = false; this.diff = null; this.diffNote = "";
-    this.outline = false; this.sel = null; this.said = "";
+    this.outline = false; this.sel = null; this.said = ""; this.more = false;
     // The diff's look, kept for every viewer: { split, ws (ignore whitespace), ctx (index into CONTEXTS) }.
     this.diffOpts = {};
     try { this.outline = localStorage.getItem("outline") === "1"; this.diffOpts = JSON.parse(localStorage.getItem("diff") || "{}"); } catch { /* defaults */ }
@@ -292,6 +277,40 @@ export default class MdView extends View {
     this.say(lines ? `Copied path with line${lines.to > lines.from ? "s" : ""} ${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Copied path", cx);
   }
 
+  // What "Copy as rich text" copies, as Markdown: the selection or, with none, the whole file. `part` says which.
+  richSource() {
+    if (this.text === null || this.showDiff || this.isLog) return null;
+    const fence = (code, lang) => { const f = "`".repeat(Math.max(3, ...(code.match(/`+/g) ?? []).map(t => t.length + 1))); return `${f}${lang}\n${code}\n${f}`; };
+    const sorted = r => r ? [Math.min(r.start, r.end), Math.max(r.start, r.end)] : [0, 0];
+    if (!this.markdown) { const [a, b] = sorted(this.code?.selected_range()); return { md: fence(b > a ? this.text.slice(a, b) : this.text, fileLanguage(props()?.file ?? "")), part: b > a }; }
+    // A selection that starts after a line's markup ("## ", "- ", "**") or ends before it takes the markup too.
+    const widen = (text, a, b) => {
+      const ls = text.lastIndexOf("\n", a - 1) + 1, le = text.indexOf("\n", b), end = le < 0 ? text.length : le;
+      if (/^\s*(?:(?:#{1,6}|>|[-*+]|\d+[.)])\s+)*(?:\[[ xX]\]\s+)?[*_~`]*$/.test(text.slice(ls, a))) a = ls;
+      if (/^[*_~`]*\s*$/.test(text.slice(b, end))) b = end;
+      return text.slice(a, b);
+    };
+    if (this.source) { const [a, b] = sorted(this.code?.selected_range()); return b > a ? { md: widen(this.text, a, b), part: true } : { md: this.text, part: false }; }
+    const picked = this.sel ? this.blocks[this.sel.block] : null;
+    if (picked?.kind === "table") return { md: this.text.split("\n").slice(picked.from, picked.from + picked.rows.length + 2).join("\n"), part: true };
+    if (picked?.kind === "md" && this.sel.range) { const [a, b] = sorted(this.sel.range); if (b > a) return { md: widen(picked.md, a, b), part: true }; }
+    for (const b of this.blocks) if (b.kind === "code") {
+      const [x, y] = sorted(b.state?.selected_range());
+      if (y > x) return { md: fence(b.code.slice(0, CODE_MAX_LINES).join("\n").slice(x, y), b.lang), part: true };
+    }
+    return { md: this.text, part: false };
+  }
+
+  copyRich(cx) {
+    const src = this.richSource();
+    if (!src) { this.say("Nothing to copy here", cx); return; }
+    this.say("Copying…", cx);
+    cx.spawn(async cx => {
+      const error = await copyRich(src.md).catch(e => String(e?.message ?? e));
+      this.say(error ? `Cannot copy: ${error}` : src.part ? "Copied the selection as rich text" : "Copied the whole file as rich text", cx);
+    });
+  }
+
   // Puts the file, with the selected lines, into the prompt of the agent's terminal in this space.
   send(cx) {
     const lines = this.selectedLines();
@@ -387,7 +406,11 @@ export default class MdView extends View {
     else if (k === "f7" && e.modifiers?.alt) this.usages(cx);
     else if (k === "escape" && this.finding) this.closeFind();
     else if (k === "f3" || (k === "g" && ctrl && !shift)) this.go(shift ? -1 : 1);
+    else if (k === "c" && ctrl && e.modifiers?.alt && !shift) this.copyRich(cx);
     else if (k === "c" && ctrl && shift) this.copy(cx);
+    else if (k === "v" && ctrl && shift && this.markdown && !this.editing) this.toggle();
+    else if (k === "f4" && !ctrl && !this.editing && !this.isLog && !this.cut && this.text !== null) startEdit(this, cx);
+    else if (k === "f5" && !ctrl && !this.editing) this.load(cx);
     else if (k === "enter" && ctrl) this.send(cx);
     else if (k === "d" && ctrl && !shift) this.toggleDiff(cx);
     else if (k === "f12" && ctrl && this.markdown) this.toggleOutline();
@@ -427,9 +450,29 @@ export default class MdView extends View {
     if (tab && inTab.length && inTab.every(p => p.mod === "md-view" && !p.terminal)) run("tab.close", { id: tab });
   }
 
-  button(id, label, t, onClick, on) {
+  // `tip`: what the button does and its key, shown on hover.
+  button(id, label, t, onClick, on, tip) {
     return h_flex().id(id).px(8).h(24).flex_none().rounded(6).cursor_pointer().text_size(12).text_color(on ? t.foreground : t.muted)
-      .items_center().when(Boolean(on), el => el.bg(t.selected)).hover(s => s.bg(t.hover)).on_click(onClick).child(label);
+      .items_center().when(Boolean(on), el => el.bg(t.selected)).hover(s => s.bg(t.hover)).when(Boolean(tip), el => el.tooltip(tip))
+      .when(Boolean(onClick), el => el.on_click(onClick)).child(label);
+  }
+
+  // The actions used less often, in a menu under "More": each row with its key.
+  moreMenu(t) {
+    const code = this.source && !this.showDiff && !this.markdown && !this.isLog;
+    const items = [
+      !this.isLog && !this.showDiff && ["md-rich", "Copy as rich text", "Ctrl+Alt+C", cx => this.copyRich(cx)],
+      ["md-copy", "Copy path", "Ctrl+Shift+C", cx => this.copy(cx)],
+      !this.showDiff && !this.isLog && ["md-note", "Note on the selected lines", "Alt+N", cx => this.startNote(cx)],
+      code && ["md-decl", "Go to declaration", "Ctrl+B", cx => this.declaration(cx)],
+      code && ["md-usages", "Find usages", "Alt+F7", cx => this.usages(cx)],
+      !this.editing && ["md-reload", "Reload", "F5", cx => this.load(cx)],
+    ].filter(Boolean);
+    return v_flex().w(260).p(4).rounded(8).border_1().border_color(t.border).bg(t.surface ?? t.background).shadow_md()
+      .children(items.map(([id, label, key, act]) => h_flex().id(id).h(28).px(8).gap(12).items_center().rounded(6).cursor_pointer()
+        .text_size(12.5).text_color(t.foreground).hover(s => s.bg(t.hover))
+        .on_click((_e, cx) => { this.more = false; act(cx); cx.notify(); })
+        .child(div().flex_1().child(label)).child(div().text_size(11.5).text_color(t.dim).child(key))));
   }
 
   table(b, index, c) {
@@ -440,7 +483,9 @@ export default class MdView extends View {
     const row = (cellsOf, r, head) => h_flex().items_stretch().when(r >= 0 || head, el => el.border_b(1).border_color(c.border))
       .children(cellsOf.map((cell, i) => h_flex().w(widths[i]).flex_none().px(12).py(6).items_center()
         .when(head, el => el.justify_center()).when(i < cellsOf.length - 1, el => el.border_r(1).border_color(c.border))
-        .child(cell ? this.marked(TextView.markdown(`md-t${index}-${r}-${i}`, head ? `**${cell}**` : cell).text_color(c.text).selectable(true),
+        .child(cell ? this.marked(TextView.markdown(`md-t${index}-${r}-${i}`, head ? `**${cell}**` : cell).text_color(c.text).selectable(true)
+          // A selection in a cell stands for the table: "Copy as rich text" copies all of it.
+          .on_selection_change(s => { if (s) this.sel = { block: index }; else if (this.sel?.block === index) this.sel = null; }),
           m => m.block === index && m.row === r && m.col === i) : div())));
     return h_flex().my(8).child(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
       .child(row(b.head, -1, true)).children(b.rows.map((r, n) => row(r, n, false))));
@@ -560,20 +605,23 @@ export default class MdView extends View {
         .child(div().font_semibold().flex_none().child(this.dirty ? `${name} ●` : name))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(file))
         .when(Boolean(this.said), el => el.child(div().flex_none().max_w(340).truncate().text_size(12).text_color(t.accent).child(this.said)))
-        .when(this.markdown && this.heads.length > 0, el => el.child(this.button("md-outline-toggle", "Outline", t, (_e, cx) => { this.toggleOutline(); cx.notify(); }, this.outline)))
-        .when(this.markdown, el => el.child(this.button("md-toggle", this.source ? "Preview" : "Source", t, (_e, cx) => { this.toggle(); cx.notify(); })))
-        .when(!this.isLog, el => el.child(this.button("md-diff-toggle", "Diff", t, (_e, cx) => { this.toggleDiff(cx); cx.notify(); }, this.showDiff))
-          .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); })))
+        .when(this.markdown && this.heads.length > 0, el => el.child(this.button("md-outline-toggle", "Outline", t, (_e, cx) => { this.toggleOutline(); cx.notify(); }, this.outline,
+          "The headings, beside the text · Ctrl+F12")))
+        .when(this.markdown, el => el.child(this.button("md-toggle", this.source ? "Preview" : "Source", t, (_e, cx) => { this.toggle(); cx.notify(); }, false,
+          `${this.source ? "Show the rendered Markdown" : "Show the Markdown source"} · Ctrl+Shift+V`)))
+        .when(!this.isLog, el => el.child(this.button("md-diff-toggle", "Diff", t, (_e, cx) => { this.toggleDiff(cx); cx.notify(); }, this.showDiff,
+            "Changes since the last commit · Ctrl+D"))
+          .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); }, this.finding,
+            "Find in this file · Ctrl+F, next F3, previous Shift+F3")))
         .when(!this.isLog && !this.cut && this.text !== null, el => el.child(this.button("md-edit", this.editing ? "Done" : "Edit", t,
-          (_e, cx) => { if (this.editing) escapeEdit(this, cx); else startEdit(this, cx); cx.notify(); }, this.editing)))
-        .child(this.button("md-copy", "Copy path", t, (_e, cx) => this.copy(cx)))
-        .when(!this.showDiff && !this.isLog, el => el.child(this.button("md-note", "Note", t, (_e, cx) => { this.startNote(cx); cx.notify(); }, Boolean(this.noting))))
-        .when(this.source && !this.showDiff && !this.markdown && !this.isLog, el => el
-          .child(this.button("md-decl", "Declaration", t, (_e, cx) => { this.declaration(cx); cx.notify(); }))
-          .child(this.button("md-usages", "Usages", t, (_e, cx) => { this.usages(cx); cx.notify(); })))
-        .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx)))
-        .child(this.button("md-reload", "Reload", t, (_e, cx) => this.load(cx)))
-        .child(this.button("md-close", "✕", t, () => this.dismiss())))
+          (_e, cx) => { if (this.editing) escapeEdit(this, cx); else startEdit(this, cx); cx.notify(); }, this.editing,
+          this.editing ? "Stop editing · Esc" : "Edit the file here · F4, save with Ctrl+S")))
+        .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx), false, "The file, with the selected lines, into the agent's prompt · Ctrl+Enter"))
+        .child(Popover.new("md-more").anchor("top_right").open(this.more)
+          .on_open_change((open, cx) => { this.more = open; cx.notify(); })
+          .trigger(this.button("md-more-button", "More ▾", t, null, this.more, "Copy as rich text, copy path, note, reload"))
+          .content(this.moreMenu(t)))
+        .child(this.button("md-close", "✕", t, () => this.dismiss(), false, "Close")))
       // While editing: what Ctrl+S and Esc do, and the questions a refused save or Esc with edits ask.
       .when(this.editing && !this.showDiff, el => el.child(h_flex().h(34).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .bg(this.conflict || this.asking ? t.blocked + "22" : t.accent + "14")
