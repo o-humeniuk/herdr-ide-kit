@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+- Go to declaration in the viewer (Ctrl+B, Ctrl+click, or Declaration): a Java type opens its file at the class line,
+  with the `import` choosing between files of the same name; an ExtJS class name opens its `Ext.define`, an `xtype` the
+  file with its `widget.` alias. A name this repository does not have opens Find file on all repositories around it.
+- Find usages (Alt+F7, or Usages): the name under the cursor as a whole word in Find in files.
+
 ## 1.4.0
 
 Review a branch without an IDE:
