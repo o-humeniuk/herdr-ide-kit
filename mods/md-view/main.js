@@ -19,9 +19,9 @@ const CODE_LINE = 21, CODE_MAX_LINES = 400;
 const OUTLINE = 250, DIFF_ROW = 22, DIFF_CHAR = 7.9, DIFF_MAX = 6000;
 // Grammars the editor has no own of borrow the closest one it has.
 const FILE_LANG = { tf: "bash", tfvars: "bash", hcl: "bash", kt: "scala", kts: "scala", gradle: "groovy", drl: "java",
-  bpmn: "xml", rptdesign: "xml", xsd: "xml", xsl: "xml", wsdl: "xml", fmw: "xml", svg: "xml", iml: "xml",
+  bpmn: "xml", rptdesign: "xml", rptlibrary: "xml", tld: "xml", fmx: "xml", xsd: "xml", xsl: "xml", wsdl: "xml", fmw: "xml", svg: "xml", iml: "xml",
   conf: "properties", ini: "properties", cfg: "properties", env: "properties", editorconfig: "properties",
-  ftl: "html", vue: "html", mjs: "js", cjs: "js", json5: "json", cmd: "bat", mk: "makefile", patch: "diff", gitignore: "bash", dockerignore: "bash" };
+  ftl: "html", ftlh: "html", jsp: "html", jspf: "html", tag: "html", xhtml: "html", vue: "html", mjs: "js", cjs: "js", json5: "json", cmd: "bat", mk: "makefile", patch: "diff", gitignore: "bash", dockerignore: "bash" };
 // Fence names with no grammar of their own, shown with the nearest one.
 const FENCE = { dockerfile: "bash", docker: "bash", terraform: "bash", kotlin: "scala", properties: "properties", dotenv: "properties", text: "txt", plaintext: "txt" };
 const FILE_NAMES = [[/^dockerfile/i, "bash"], [/^docker-compose.*\.ya?ml$/i, "yaml"], [/^makefile$/i, "makefile"], [/^jenkinsfile/i, "groovy"], [/^\.env(\.|$)/i, "properties"]];

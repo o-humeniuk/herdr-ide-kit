@@ -6,7 +6,7 @@ import { openFile } from "./open.js";
 
 const SYSTEM = /\.(png|jpe?g|gif|bmp|ico|webp|tiff?|psd|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|zip|7z|rar|gz|tgz|bz2|xz|tar|jar|war|ear|exe|msi|dll|so|dylib|class|mp3|wav|flac|ogg|mp4|mkv|avi|mov|webm|woff2?|ttf|otf|eot|sqlite|db)$/i;
 // Read as text without asking: the viewer's own types.
-const TEXT = /\.(md|markdown|txt|log|java|kt|kts|groovy|gradle|scala|py|go|rb|php|lua|rs|c|h|cpp|cs|js|mjs|cjs|jsx|ts|tsx|json|jsonc|json5|xml|xsd|xsl|wsdl|bpmn|rptdesign|html|htm|jsp|ftl|vue|css|scss|less|yaml|yml|toml|properties|ini|conf|cfg|sql|drl|sh|bash|ps1|bat|cmd|tf|tfvars|hcl|csv|svg|patch|diff)$/i;
+const TEXT = /\.(md|markdown|txt|log|java|kt|kts|groovy|gradle|scala|py|go|rb|php|lua|rs|c|h|cpp|cs|js|mjs|cjs|jsx|ts|tsx|json|jsonc|json5|xml|xsd|xsl|wsdl|bpmn|rptdesign|rptlibrary|tld|fmx|html|htm|xhtml|jsp|jspf|ftl|ftlh|http|vue|css|scss|less|yaml|yml|toml|properties|ini|conf|cfg|sql|drl|sh|bash|ps1|bat|cmd|tf|tfvars|hcl|csv|svg|patch|diff)$/i;
 
 // The file manager, showing the folder. On Windows Herdr's own opener does it ("pass"): it runs in the window that was
 // clicked, so Explorer comes to the front. Explorer started by `exec` (also through `start`) stayed behind Herdr.
