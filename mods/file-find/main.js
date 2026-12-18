@@ -647,7 +647,9 @@ export default class FileFind extends View {
 
   open(row) {
     this.close();
-    openFile(row.e.abs, this.where.space, row.line, this.where.on ?? undefined);
+    // "Foo.java:120" in Find file: the name finds the file, the number is the line to open it at.
+    const asked = MODE === "file" ? /:(\d+)$/.exec(this.query.trim()) : null;
+    openFile(row.e.abs, this.where.space, row.line ?? (asked ? Number(asked[1]) : undefined), this.where.on ?? undefined);
   }
 
   moveRepo(by) {
