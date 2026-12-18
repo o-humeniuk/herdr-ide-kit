@@ -45,6 +45,10 @@ function fileLanguage(file) {
 // What a cell shows, for a width estimate.
 const plain = cell => cell.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
 
+// A Markdown code block's editor. `b.shown`: its text, cut at CODE_MAX_LINES.
+const blockState = (b, syntax) => EditorState.new({ language: LANG[b.lang] ?? FILE_LANG[b.lang] ?? FENCE[b.lang] ?? (b.lang || "txt"),
+  value: b.shown, readonly: true, line_numbers: true, folding: false, font_family: MONO, font_size: 13, syntax });
+
 // A heading's anchor as GitHub makes it ("## Build and release" -> "build-and-release"; a repeated one gets "-1").
 const slug = title => title.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
 // The line of the heading an anchor names, outside code fences; undefined when there is none.
@@ -141,6 +145,15 @@ export default class MdView extends View {
     if (this.isLog) { logInit(this); if (!checking()) cx.timer.every(1000, cx => pollLog(this, props()?.file, cx)); }
     this.load(cx);
     this.handle.focus();
+    // A theme change, seen within a second: the editors are made again in its colours.
+    if (!checking()) {
+      let colours = JSON.stringify(this.syntax());
+      cx.timer.every(1000, cx => {
+        const now = JSON.stringify(this.syntax());
+        if (now === colours || this.editing) return;
+        colours = now; this.restyle(); cx.notify();
+      });
+    }
     if (checking() || props()?.overlay) return;
     const file = props()?.file;
     // Record which tab this file is in, so a second click shows it instead of opening another.
@@ -184,8 +197,28 @@ export default class MdView extends View {
       ? { heading: IDEA.heading, strong: IDEA.text, list: IDEA.heading, code: IDEA.code, quote: IDEA.quote, link: IDEA.link,
           keyword: IDEA.heading, string: IDEA.code, comment: IDEA.quote, function: IDEA.link, type: IDEA.text, number: IDEA.number,
           constant: IDEA.constant, boolean: IDEA.heading, variable: IDEA.text, operator: IDEA.text, punctuation: IDEA.text }
+      // Every kind is set: one left out takes the editor's built-in dark colour, pale on a light background.
       : { heading: t.ansi4, strong: t.foreground, list: t.ansi5, code: t.ansi2, quote: t.dim, link: t.ansi6,
-          keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 };
+          keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6,
+          boolean: t.ansi5, variable: t.foreground, operator: t.foreground, punctuation: t.foreground, "string.escape": t.ansi6 };
+  }
+
+  // An editor keeps the colours it was made with: after a theme change the editors are made again, with the cursor
+  // where it was. While editing this waits for the end of the edit, which reads the file again anyway.
+  restyle() {
+    const syntax = this.syntax();
+    if (this.code) {
+      const range = this.code.selected_range();
+      this.code.release(); this.code = null;
+      this.editor();
+      this.code?.set_selected_range(range);
+    }
+    for (const b of this.blocks) if (b.state) {
+      const range = b.state.selected_range();
+      b.state.release();
+      b.state = blockState(b, syntax);
+      b.state.set_selected_range(range);
+    }
   }
 
   release() {
@@ -220,8 +253,8 @@ export default class MdView extends View {
           const shown = b.code.slice(0, CODE_MAX_LINES);
           if (b.code.length > CODE_MAX_LINES) shown.push("… (block truncated)");
           b.lines = Math.max(1, shown.length);
-          b.state = EditorState.new({ language: LANG[b.lang] ?? FILE_LANG[b.lang] ?? FENCE[b.lang] ?? (b.lang || "txt"), value: shown.join("\n"), readonly: true,
-            line_numbers: true, folding: false, font_family: MONO, font_size: 13, syntax });
+          b.shown = shown.join("\n");
+          b.state = blockState(b, syntax);
         }
         // The outline: every heading that starts a section.
         this.blocks.forEach((b, block) => {
