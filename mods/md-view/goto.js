@@ -71,7 +71,8 @@ export async function goToDeclaration(file, text, offset) {
   const found = (await git(["rev-parse", "--show-toplevel"], dir))?.trim();
   if (!found) { findDialog("text", word, dir, "one", true); return `Not in a git repository: finding ${word}`; }
   const top = found.replace(/\\/g, "/"), here = path.toLowerCase().startsWith(top.toLowerCase() + "/") ? path.slice(top.length + 1) : path;
-  const open = (rel, line) => { openFile(`${top}/${rel}`, null, line); return `${rel}${line > 1 ? `:${line}` : ""}`; };
+  const name = (quoted || word || "").split(".").pop();
+  const open = (rel, line) => { openFile(`${top}/${rel}`, null, line, undefined, name ? { find: name } : undefined); return `${rel}${line > 1 ? `:${line}` : ""}`; };
 
   // ExtJS: an xtype, then a class name in quotes, or a dotted name in a script.
   if (quoted && /xtype\s*:\s*$/.test(before) && /^[\w.-]+$/.test(quoted)) {

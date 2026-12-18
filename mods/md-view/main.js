@@ -90,7 +90,7 @@ export default class MdView extends View {
     this.handle = cx.focus_handle();
     this.finding = false; this.query = ""; this.matches = []; this.at = -1; this.bodyScroll = ScrollHandle.new();
     // The line to show once the text is there (from a "path:12" click or a search result), and the last request seen.
-    this.wantLine = props()?.line ?? null; this.gotoAt = 0;
+    this.wantLine = props()?.line ?? null; this.wantMark = props()?.mark ?? null; this.gotoAt = 0;
     // The diff against the last commit, shown in place of the text: its rows, or a note when there is none.
     this.showDiff = false; this.diff = null; this.diffNote = "";
     this.outline = false; this.sel = null; this.said = ""; this.more = false;
@@ -129,9 +129,9 @@ export default class MdView extends View {
         if (command === "reload") {
           // Every viewer gets the reload; the line is for the one that shows the named file.
           const want = shared("md-view")?.goto;
-          if (want && file && want.path === tabKey(file, machine()) && want.at > this.gotoAt) { this.gotoAt = want.at; this.wantLine = want.line; }
+          if (want && file && want.path === tabKey(file, machine()) && want.at > this.gotoAt) { this.gotoAt = want.at; this.wantLine = want.line; this.wantMark = want.mark ?? null; }
           // Unsaved edits are never thrown away by a reload: only the line is shown.
-          if (this.dirty) { if (this.wantLine) { this.jump(this.wantLine); this.wantLine = null; } cx.notify(); }
+          if (this.dirty) { if (this.wantLine) { this.jump(this.wantLine, this.wantMark); this.wantLine = null; } cx.notify(); }
           else this.load(cx);
         }
         if (command === "reload" || command === "focus") this.takeKeyboard();
@@ -202,13 +202,13 @@ export default class MdView extends View {
       if (this.source) this.editor();
       this.search();
       if (this.showDiff) this.loadDiff(cx);
-      const line = this.wantLine;
-      this.wantLine = null;
+      const line = this.wantLine, mark = this.wantMark;
+      this.wantLine = null; this.wantMark = null;
       if (line) {
         this.showDiff = false;
-        this.jump(line);
+        this.jump(line, mark);
         // Once more when the text is on screen: an editor that was never drawn has nowhere to scroll.
-        cx.spawn(async cx => { await cx.sleep(300); this.jump(line); cx.notify(); });
+        cx.spawn(async cx => { await cx.sleep(300); this.jump(line, mark); cx.notify(); });
       }
       cx.notify();
     });
@@ -230,12 +230,24 @@ export default class MdView extends View {
   }
 
   // Shows a line: selected in the source, or the section of the preview that holds it.
-  jump(line) {
+  // Where a jump lands on a line: the marked text when it is there ({ find, ci }), else a caret at the line's first word.
+  // A whole line selected would feed Alt+F7 and Ctrl+B that line instead of a name.
+  landing(text, start, end, mark) {
+    const line = text.slice(start, end);
+    if (mark?.find) {
+      const at = mark.ci ? line.toLowerCase().indexOf(mark.find.toLowerCase()) : line.indexOf(mark.find);
+      if (at >= 0) return { start: start + at, end: start + at + mark.find.length };
+    }
+    const first = start + Math.max(0, line.search(/\S/));
+    return { start: first, end: first };
+  }
+
+  jump(line, mark) {
     if (!line || this.text === null) return;
     if (this.source) {
       this.editor();
       const range = this.lineRange(line);
-      if (range) this.code?.set_selected_range(range);
+      if (range) this.code?.set_selected_range(this.landing(this.text, range.start, range.end, mark));
       return;
     }
     let index = -1;
@@ -246,7 +258,7 @@ export default class MdView extends View {
     if (b.kind === "code" && inner >= 0 && inner < Math.min(b.code.length, CODE_MAX_LINES)) {
       let start = 0;
       for (let k = 0; k < inner; k++) start += b.code[k].length + 1;
-      b.state?.set_selected_range({ start, end: start + b.code[inner].length });
+      b.state?.set_selected_range(this.landing(b.code.join("\n"), start, start + b.code[inner].length, mark));
     }
   }
 

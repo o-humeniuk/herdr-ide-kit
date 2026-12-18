@@ -15,8 +15,10 @@ const allTabs = () => spaces().flatMap(sp => sp.tabs.map(t => ({ id: t.id, space
 export const viewerOnly = tab => { const inTab = panes().filter(p => p.tab === tab); return inTab.length > 0 && inTab.every(p => p.mod === "md-view" && !p.terminal); };
 
 // `line`: 1-based, the line to show; left out, the file opens where it was. `on`: the machine the file is on, left out
-// for this computer. History lists this computer's files only: the dialogs that read it open files here.
-export function openFile(path, space, line, on) {
+// for this computer. `mark`: { find, ci }, the text on that line to select (a search's match, a declared name); without
+// it the caret goes to the line's first word. History lists this computer's files only: the dialogs that read it open
+// files here.
+export function openFile(path, space, line, on, mark) {
   const state = shared("md-view") ?? {}, key = tabKey(path, on), all = allTabs();
   const tabs = Object.fromEntries(Object.entries(state.tabs ?? {}).filter(([, id]) => all.some(t => t.id === id)));
   const files = Object.fromEntries(Object.entries(state.files ?? {}).filter(([id]) => all.some(t => t.id === id)));
@@ -25,14 +27,14 @@ export function openFile(path, space, line, on) {
   const history = on ? state.history : [path.replace(/\\/g, "/"), ...(state.history ?? []).filter(p => fileKey(p) !== key)].slice(0, 40);
   const open = all.find(t => t.id === tabs[key]);
   if (open && viewerOnly(open.id)) {
-    setShared("md-view", { tabs, files, machines, from, history, goto: line ? { path: key, line, at: Date.now() } : undefined });
+    setShared("md-view", { tabs, files, machines, from, history, goto: line ? { path: key, line, mark, at: Date.now() } : undefined });
     if (!open.shown) run("space.select", { id: open.space });
     run("tab.select", { id: open.id });
     run("md-view.reload");
     return;
   }
   setShared("md-view", { tabs, files, machines, from, history, pending: { path: key, before: all.map(t => t.id) } });
-  run("tab.new", { mod: "md-view", props: { file: path, ...(line ? { line } : {}), ...(on ? { on } : {}) }, space: space ?? undefined, name: path.split(/[\\/]/).pop() });
+  run("tab.new", { mod: "md-view", props: { file: path, ...(line ? { line } : {}), ...(line && mark ? { mark } : {}), ...(on ? { on } : {}) }, space: space ?? undefined, name: path.split(/[\\/]/).pop() });
 }
 
 // Called by a new view until its tab shows up in the model. True once recorded (or not ours to record).
