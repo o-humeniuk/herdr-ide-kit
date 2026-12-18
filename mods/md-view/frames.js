@@ -25,18 +25,18 @@ export function parseFrame(text) {
   return b ? { fqn: null, file: b[1], line: +(b[2] ?? b[3]) } : null;
 }
 
-// Git's own tail, wc and ls on Windows (each starts in about 30 ms, PowerShell in half a second or more); the
+// Git's own tail, head, wc and ls on Windows (each starts in about 30 ms, PowerShell in half a second or more); the
 // system's elsewhere. Only a finished lookup is kept: copies of a mod share this module.
 let tools;
 export async function gitTools() {
   if (tools !== undefined) return tools;
-  if (!(window()?.platform === "windows" && !settings()?.wsl)) return tools = { tail: "tail", wc: "wc", ls: "ls" };
+  if (!(window()?.platform === "windows" && !settings()?.wsl)) return tools = { tail: "tail", head: "head", wc: "wc", ls: "ls" };
   try {
     const r = await exec("git", ["--exec-path"], { timeout: 5000 });
     const at = r.code === 0 ? r.stdout.trim().replace(/\\/g, "/").match(/^(.*)\/[^/]+\/libexec\/git-core\/?$/) : null;
     const bin = at ? `${at[1]}/usr/bin` : null;
     if (bin && (await exec(`${bin}/tail.exe`, ["--version"], { timeout: 5000 })).code === 0)
-      return tools = { tail: `${bin}/tail.exe`, wc: `${bin}/wc.exe`, ls: `${bin}/ls.exe` };
+      return tools = { tail: `${bin}/tail.exe`, head: `${bin}/head.exe`, wc: `${bin}/wc.exe`, ls: `${bin}/ls.exe` };
   } catch { return null; } // not kept: tried again next time
   return tools = null;
 }

@@ -11,6 +11,7 @@ import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff
 import { notesKey, updateNotes, newId } from "./notes.js";
 import { goToDeclaration, findUsages, wordAt } from "./goto.js";
 import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
+import { gitTools } from "./frames.js";
 import { cannotEdit, startEdit, stopEdit, escapeEdit, save } from "./edit.js";
 import { cells, isSeparator, copyRich } from "./rich.js";
 
@@ -44,6 +45,19 @@ function fileLanguage(file) {
 
 // What a cell shows, for a width estimate.
 const plain = cell => cell.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
+
+const size = n => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+
+// Herdr reads text up to 1 MiB. Of a larger file the start is read with head and the size with wc (on another machine
+// there, on Windows with Git's own tools): { start, bytes }.
+async function readStart(file, on) {
+  const t = on ? { head: "head", wc: "wc" } : await gitTools();
+  if (!t) throw new Error("the file is larger than the 1 MiB Herdr reads, and no head program was found");
+  const [count, head] = await Promise.all([
+    exec(t.wc, ["-c", "--", file], { on, timeout: 10000 }), exec(t.head, ["-c", String(LIMIT), "--", file], { on, timeout: 10000 })]);
+  if (head.code !== 0) throw new Error(head.stderr.trim() || "head could not read it");
+  return { start: head.stdout, bytes: Number(count.stdout.trim().split(/\s+/)[0]) || 0 };
+}
 
 // A Markdown code block's editor. `b.shown`: its text, cut at CODE_MAX_LINES.
 const blockState = (b, syntax) => EditorState.new({ language: LANG[b.lang] ?? FILE_LANG[b.lang] ?? FENCE[b.lang] ?? (b.lang || "txt"),
@@ -235,9 +249,22 @@ export default class MdView extends View {
     if (this.isLog) { if (!checking()) loadLog(this, file, cx); return; }
     cx.spawn(async cx => {
       try {
-        const text = await readTextFile(file, { on: machine() });
+        let text, big = null;
+        try { text = await readTextFile(file, { on: machine() }); }
+        catch (e) {
+          if (!/exceeds/i.test(String(e?.message ?? e))) throw e;
+          big = await readStart(file, machine());
+          text = big.start;
+        }
         if (text === null) this.error = "This file is no longer available";
-        else if (text.includes("\0")) { this.text = null; this.error = "Binary file · no text preview"; }
+        else if (text.includes("\0")) { this.text = null; this.error = `A program or other binary file${big ? ` (${size(big.bytes)})` : ""} · no text preview`; }
+        else if (big) {
+          // Only the start: read-only, as any file cut at LIMIT.
+          const plainEnds = text.replace(/\r\n/g, "\n");
+          this.cut = true; this.raw = null; this.crlf = text.includes("\r\n");
+          const whole = plainEnds.lastIndexOf("\n", LIMIT - 1) + 1 || LIMIT; // whole lines only
+          this.text = `${plainEnds.slice(0, whole)}\n… (the first ${size(LIMIT)} of ${size(big.bytes)} shown)`; this.saved = this.text; this.error = null;
+        }
         // Line ends as "\n" only, so a place in the text is the same place in the editor.
         else {
           const plainEnds = text.replace(/\r\n/g, "\n");
