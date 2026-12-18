@@ -1,7 +1,7 @@
 // Ctrl+click on a path in a terminal: a file opens as a tab beside that terminal's tabs, at the line of "path:12", as
 // from the Files panel; a folder opens in the system's file manager. What the viewer cannot show goes to the system's
 // program for it.
-import { exec, readTextFile, settings, window } from "herdr";
+import { exec, readTextFile, run, settings, window } from "herdr";
 import { openFile } from "./open.js";
 
 const SYSTEM = /\.(png|jpe?g|gif|bmp|ico|webp|tiff?|psd|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|zip|7z|rar|gz|tgz|bz2|xz|tar|jar|war|ear|exe|msi|dll|so|dylib|class|mp3|wav|flac|ogg|mp4|mkv|avi|mov|webm|woff2?|ttf|otf|eot|sqlite|db)$/i;
@@ -49,8 +49,27 @@ async function cutPath(path, on) {
   return null;
 }
 
+// The first of these paths that is a folder on that machine, in one process: Herdr's read gives null for a remote
+// folder, as for a missing path. Each path is the clicked text, then cut back at a space as in cutPath.
+async function remoteFolder(path, on) {
+  const paths = [path];
+  for (let at = path.lastIndexOf(" "); at > 0 && paths.length < 13; at = path.lastIndexOf(" ", at - 1))
+    paths.push(path.slice(0, at).replace(/[\s.,;!?'"`)\]}>]+$/, ""));
+  const script = 'for p; do [ -n "$p" ] && [ -d "$p" ] && { printf %s "$p"; exit 0; }; done; exit 1';
+  const r = await exec("sh", ["-c", script, "folders", ...paths], { on, timeout: 10000 }).catch(() => null);
+  return r && r.code === 0 && r.stdout ? r.stdout : null;
+}
+
+// A terminal on that machine, in the folder, beside the terminal that was clicked (its pane is focused first, since
+// terminal.open splits the focused one).
+function terminalAt(folder, source) {
+  if (source.pane) run("pane.focus", { pane: source.pane });
+  run("terminal.open", { folder, place: "right" });
+}
+
 // A path clicked in a terminal on another machine: Herdr gives no path for it, so it is made here from the text and
-// the terminal's folder, and read on that machine. A file opens in the viewer; anything else is left to Herdr.
+// the terminal's folder, and read on that machine. A file opens in the viewer, a folder in a terminal there; anything
+// else is left to Herdr.
 async function remoteLink(link, source) {
   const on = source.machine;
   let text = String(link.raw ?? "").trim(), line = link.line;
@@ -73,7 +92,13 @@ async function remoteLink(link, source) {
     const found = await cutPath(path, on);
     if (found) { path = found.path; kind = found.kind; line = found.line ?? line; }
   }
-  if (kind !== "file" || SYSTEM.test(path)) return "pass";
+  if (kind !== "file") {
+    const folder = await remoteFolder(text, on);
+    if (!folder) return "pass";
+    terminalAt(folder, source);
+    return "handled";
+  }
+  if (SYSTEM.test(path)) return "pass";
   openFile(path, source.space, line, on);
   return "handled";
 }

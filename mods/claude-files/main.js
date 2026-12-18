@@ -798,12 +798,13 @@ export default class Files extends View {
       ["copy", "Copy path"]];
     if (path) rows.push(["copy-relative", "Copy relative path"]);
     if (!(tree.main && this.on)) rows.push(["send", "Send to Claude"]);
-    // The file manager, the clipboard and the bin are this computer's: not for a space on another machine.
+    // The file manager, the clipboard and the bin are this computer's: not for a space on another machine. A terminal
+    // opens on that machine (a new tab in its space).
     if (!(tree.main && this.on)) {
       const dir = item.root || item.entry?.dir;
       rows.push(["copy-item", dir ? "Copy folder" : "Copy file"], ["reveal", labels()], ["terminal", "Open terminal here"]);
       if (path) rows.push(["delete", "Delete…"]);
-    }
+    } else rows.push(["terminal", "Open terminal here"]);
     if (!path && tree.extra) rows.push(["remove", "Remove folder"]);
     this.picked = key;
     openOverlay({ mod: "claude-files", kind: "popup", width: 190, height: rows.length * 27 + 12,
@@ -840,7 +841,8 @@ export default class Files extends View {
     else if (["reveal", "copy-item", "terminal", "delete"].includes(ask.op)) {
       const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root), dir = Boolean(item.root || item.entry?.dir);
       if (ask.op === "reveal") reveal(abs, dir);
-      else if (ask.op === "terminal") run("tab.new", { folder: dir ? abs : abs.replace(/\/[^/]*$/, "") });
+      // In the shown space, so on its machine.
+      else if (ask.op === "terminal") run("tab.new", { folder: dir ? abs : abs.replace(/\/[^/]*$/, ""), space: location().space ?? undefined });
       else if (ask.op === "copy-item") cx.spawn(async () => {
         const failed = await copyItem(abs).catch(e => String(e?.message ?? e));
         notify({ title: failed ? `Not copied: ${failed}` : `${abs.split("/").pop()} copied: paste it in a folder`, level: failed ? "warning" : "info", timeout: 4000 });
