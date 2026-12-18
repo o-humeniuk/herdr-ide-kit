@@ -262,11 +262,20 @@ export default class Review extends View {
       const rows = this.diffRows();
       if (this.sel && (this.sel.a >= rows.length || this.sel.b >= rows.length)) this.sel = null;
       const hunks = this.hunks();
-      if (view && (first || last) && hunks.length) this.diffScroll.scroll_to_item(first ? hunks[0] : hunks[hunks.length - 1], "top");
+      const to = view && (first || last) && hunks.length ? (first ? hunks[0] : hunks[hunks.length - 1]) : null;
+      if (to !== null) this.diffScroll.scroll_to_item(to, "top");
       else if (view && !keep) this.diffScroll.scroll_to_item(0, "top");
       cx.notify();
+      if (to !== null) await this.landed(to, cx);
     });
     cx.notify();
+  }
+
+  // Remembers the change scrolled to, and where the scroll ended up once it has run.
+  async landed(row, cx) {
+    const mark = this.stepped = { view: this.view, split: this.opts().split, row, top: null };
+    await cx.sleep(80);
+    if (this.stepped === mark) mark.top = Math.round(this.diffScroll.offset().y / ROW);
   }
 
   diffRows() { return this.view ? (this.opts().split ? this.view.split : this.view.unified) : []; }
@@ -277,11 +286,13 @@ export default class Review extends View {
     if (file) { this.load(file, cx); this.handle.focus(); }
   }
 
-  // F7 / Shift+F7: the next or previous change, on into the next or previous file.
+  // F7 / Shift+F7: the next or previous change, on into the next or previous file. Steps on from the change gone to
+  // last while the diff has not been scrolled since: near the end the scroll cannot move, so the offset alone repeats.
   step(dir, cx) {
-    const hunks = this.hunks(), top = Math.round(this.diffScroll.offset().y / ROW);
-    const next = dir > 0 ? hunks.find(h => h > top) : [...hunks].reverse().find(h => h < top);
-    if (next !== undefined) { this.diffScroll.scroll_to_item(next, "top"); cx.notify(); return; }
+    const hunks = this.hunks(), top = Math.round(this.diffScroll.offset().y / ROW), s = this.stepped;
+    const from = s && s.view === this.view && s.split === this.opts().split && (s.top === null || s.top === top) ? s.row : top;
+    const next = dir > 0 ? hunks.find(h => h > from) : [...hunks].reverse().find(h => h < from);
+    if (next !== undefined) { this.diffScroll.scroll_to_item(next, "top"); cx.spawn(async cx => this.landed(next, cx)); cx.notify(); return; }
     const shown = this.rows.filter(r => r.file).map(r => r.file), i = shown.indexOf(this.current), other = shown[i + dir];
     if (other) {
       this.load(other, cx, dir > 0 ? { first: true } : { last: true });

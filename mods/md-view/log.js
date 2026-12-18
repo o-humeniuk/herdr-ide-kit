@@ -23,7 +23,7 @@ export function logInit(view) {
   view.logScroll = VirtualListScrollHandle.new();
   view.logFilter = InputState.new({ placeholder: "Filter lines (Enter: next ERROR)" });
   view.logFilter.on("change", (_e, cx) => { filter(view); cx.notify(); });
-  view.logFilter.on("submit", (_e, cx) => { nextError(view); cx.notify(); });
+  view.logFilter.on("submit", (_e, cx) => { nextError(view, cx); cx.notify(); });
 }
 
 export function filter(view) {
@@ -33,10 +33,16 @@ export function filter(view) {
 
 const rows = L => L.shown ?? L.lines.map((_l, i) => i);
 
-function nextError(view) {
-  const L = view.log, list = rows(L), top = Math.round(view.logScroll.offset().y / ROW);
-  const at = list.findIndex((i, k) => k > top && L.lines[i].kind === "error");
-  if (at >= 0) { L.follow = false; view.logScroll.scroll_to_item(at, "top"); }
+// Enter: the next ERROR line. Steps on from the one gone to last while the log has not scrolled since: near the end the
+// scroll cannot move, so the offset alone would find the same line again.
+function nextError(view, cx) {
+  const L = view.log, list = rows(L), top = Math.round(view.logScroll.offset().y / ROW), s = L.stepped;
+  const from = s && s.shown === L.shown && s.count === L.lines.length && (s.top === null || s.top === top) ? s.at : top;
+  const at = list.findIndex((i, k) => k > from && L.lines[i].kind === "error");
+  if (at < 0) return;
+  L.follow = false; view.logScroll.scroll_to_item(at, "top");
+  const mark = L.stepped = { shown: L.shown, count: L.lines.length, at, top: null };
+  cx.spawn(async cx => { await cx.sleep(80); if (L.stepped === mark) mark.top = Math.round(view.logScroll.offset().y / ROW); });
 }
 
 function add(view, text, fresh) {
