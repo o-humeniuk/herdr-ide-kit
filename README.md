@@ -23,9 +23,9 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Review | A tab with every file the branch changed against its base (the merge base with `origin/HEAD` or a branch you type, the last N commits, or one commit), uncommitted and untracked files included, grouped by folder. Each file's diff side by side or unified, with syntax colours, the changed words marked, whitespace ignored on request and more context up to the whole file. A Viewed tick per file, cleared when the file changes again. | Ctrl+Shift+D; F7 / Shift+F7 next or previous change, V viewed, S side by side, W whitespace |
 | Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, without submitting it. | N, then Send review |
 | Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Double-click opens a file in a viewer tab; right-click for a menu: open, copy path or relative path, send to Claude, copy the file or folder itself, show in Explorer (Finder), open a terminal there, delete to the Recycle Bin (Trash) after asking |
-| Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. | "+ Add folder" in the panel's header |
-| Find file | By part of the name, its capitals (`FTO`), or `folder/name`. | Shift twice, or Ctrl+Shift+G |
-| Find in files | Text search with `git grep`. Enter opens the file at the line. | Ctrl+Shift+S |
+| Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. A root in a git repository shows its branch; a plain folder says "no git". | "+ Add folder" in the panel's header |
+| Find file | By part of the name, its capitals (`FTO`), or `folder/name`. In all folders (the space's and the ones added to the Files panel), this folder, or one chosen; ↑ Up widens to the folder above, which takes in the folders beside it. | Shift twice, or Ctrl+Shift+G; Tab changes the folders, Alt+↑ widens; "Find file in this folder" on a folder in the Files panel |
+| Find in files | Text search: `git grep` in repositories, `rg` (else `grep`) in the rest. Enter opens the file at the line. | Ctrl+Shift+S; "Find in files in this folder" in the Files panel |
 | Recent files | The files opened and written last. Enter goes back to the previous one. | Ctrl+Shift+R |
 | Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the session. The details list reset times, sessions and tokens, and the kit's installed version with a link to its releases. | Click the chip left of Files |
 
@@ -95,8 +95,11 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
   still while no session works. They are kept in `<claude home>/run/herdr-usage/`.
 - Tokens are added up from Claude Code's session transcripts on this computer. Their format is not a promised
   interface, so a Claude Code update may break the count. The limits do not depend on it.
-- "All repositories" looks one or two folders above the current repository and prefers the folder that has a
-  `CLAUDE.md` or `AGENTS.md`. Spaces on another machine are not searched.
+- "All folders" starts from the folder that holds the repositories around the current one (one or two folders up,
+  preferring one with a `CLAUDE.md` or `AGENTS.md`), else the terminal's folder, and adds the Files panel's folders.
+  A repository is listed with git, so `.gitignore` holds. The rest is walked without hidden folders and build or
+  dependency folders (`node_modules`, `target`, `build`, `dist`, `out`, `venv`), up to 20,000 files a folder. On
+  Windows the walk uses Git for Windows' own `find` and `grep`; in a space on another machine it runs there.
 - Text search needs 3 letters, takes at most 20 lines from one file and shows the first 120 lines.
 - The viewer shows text files up to Herdr's 1 MiB read limit. Its own keys work while it has the keyboard, not while
   a terminal has it.

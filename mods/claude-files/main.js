@@ -133,6 +133,13 @@ const slashes = path => { const p = path.replace(/\\/g, "/").replace(/\/+$/, "")
 const stored = name => { try { return JSON.parse(localStorage.getItem(name) ?? "null"); } catch { return null; } };
 const message = e => String(e?.message ?? e);
 const STATUS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"];
+// The repository a shown folder is in, for its root row: { top, branch }. The branch is read from .git/HEAD, which
+// costs no process; a detached HEAD shows its commit, a worktree (where .git is a file) no branch.
+async function repoOf(top, on) {
+  const head = await readTextFile(`${top}/.git/HEAD`, on ? { on } : undefined).catch(() => null);
+  const m = head?.trim().match(/^ref: refs\/heads\/(.+)$/);
+  return { top, branch: m ? m[1] : /^[0-9a-f]{40}/.test(head?.trim() ?? "") ? head.trim().slice(0, 7) : "" };
+}
 const markOf = xy => xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
 // The folders added to the panel belong to the space and are kept under its id. Up to 1.2.2 they were kept under the
 // space's start folder, which several spaces can have: such a list is what the space's own list starts from.
@@ -141,6 +148,8 @@ const project = () => spaces().find(s => s.active)?.id ?? "";
 // waited can come back empty (seen some 60 ms after a switch to a viewer tab), and location() is asked from tasks.
 let kept = null;
 const allRoots = () => kept ??= stored("roots") ?? {};
+// The same lists for the search dialogs (file-find), which cannot read this panel's storage.
+const publishRoots = () => setShared("claude-files.roots", allRoots());
 const rootsOf = () => {
   const all = allRoots(), space = spaces().find(s => s.active);
   return (all[space?.id ?? ""] ?? all[norm(space?.folder || "")] ?? []).map(slashes);
@@ -315,7 +324,7 @@ export default class Files extends View {
   }
 
   // The terminal's own folder as a tree, like an added one.
-  main() { return { root: this.root, entries: this.entries, folders: this.folders, marks: this.marks, main: true }; }
+  main() { return { root: this.root, entries: this.entries, folders: this.folders, marks: this.marks, repo: this.repo, main: true }; }
 
   // The added folders of this space, from the saved list. A tree already loaded is kept.
   syncExtras() {
@@ -326,12 +335,14 @@ export default class Files extends View {
     const next = list.map(root => (this.extrasFor === key && this.extras.find(x => x.root === root)) || added(root, opened?.get(root)));
     for (const tree of this.extras) if (!next.includes(tree)) this.unwatch(tree);
     this.extras = next; this.extrasFor = key; this.extrasAt = 0;
+    publishRoots();
   }
   saveExtras() {
     // An empty list is kept too: without it the list of the start folder would come back.
     const all = allRoots();
     all[this.extrasFor] = this.extras.map(x => x.root);
     localStorage.setItem("roots", JSON.stringify(all));
+    publishRoots();
   }
 
   addFolder(cx) {
@@ -444,6 +455,7 @@ export default class Files extends View {
           };
           const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: tree.root }).catch(() => null);
           tree.inRepo = top?.code === 0;
+          tree.repo = tree.inRepo ? await repoOf(top.stdout.trim(), null) : null;
           if (tree.inRepo) await read(top.stdout.trim());
           // No repository around the folder: the open folders that are one are asked, each for itself.
           else await Promise.all(this.reposIn(tree).map(path => read(under(tree.root, path))));
@@ -567,7 +579,7 @@ export default class Files extends View {
       }
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.repo = undefined; this.show(null); this.error = null; this.limited = false;
       this.loading = false;
       if (this.extrasFor !== project()) this.syncExtras();
       if (saved?.file) this.show(saved.file, cx);
@@ -607,6 +619,7 @@ export default class Files extends View {
         if (!this.current(context)) return;
         const marks = {};
         let covered = dirtyAtListing;
+        this.repo = top?.code === 0 ? await repoOf(top.stdout.trim(), on) : null;
         if (top?.code === 0) {
           const root = top.stdout.trim();
           const scan = await repoStatus(root, on, request, cx, () => this.context === context);
@@ -752,17 +765,22 @@ export default class Files extends View {
     if (item.note) return h_flex().h(28).pl(40).pr(12).items_center().text_size(12).text_color(t.dim).child(div().min_w(0).truncate().child(item.note));
     const { tree, path } = item, picked = this.picked === item.key;
     if (item.root) {
-      // A root: the folder's name, its full path in small type under it.
-      const root = tree.root, base = norm(root), name = slashes(root).split("/").pop() || root;
+      // A root: the folder's name, its full path in small type under it, and whether it is a git repository (its
+      // branch) or a plain folder. Nothing while that is not known yet.
+      const root = tree.root, base = norm(root), name = slashes(root).split("/").pop() || root, repo = tree.repo;
       const inside = item.shut ? [...this.recent].filter(([k]) => k.startsWith(base + "/")).map(([, v]) => v) : [];
       const dot = inside.some(v => !v.edit) ? t.accent : inside.length ? t.ansi4 : null;
       return div().h(40).px(6).child(h_flex().id(`root-${root}`).size_full().pl(8).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected))
         .child(svg(`mods/claude-files/chevron-${item.shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.dim))
-        .child(svg("mods/claude-files/folder.svg").size(15).flex_none().text_color(t.accent))
+        .child(svg("mods/claude-files/folder.svg").size(15).flex_none().text_color(repo ? t.accent : t.muted))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().font_semibold().child(name))
           .child(div().truncate().text_size(10.5).text_color(t.dim).child(`${tree.main && this.on ? `${this.on}: ` : ""}${slashes(root)}`)))
-        .when(Boolean(dot), el => el.child(div().flex_none().text_size(9).text_color(dot).child("●"))));
+        .when(Boolean(dot), el => el.child(div().flex_none().text_size(9).text_color(dot).child("●")))
+        .when(Boolean(repo), el => el.child(h_flex().flex_none().max_w(120).gap(3).items_center().text_size(10.5).text_color(t.ansi2)
+          .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none().text_color(t.ansi2))
+          .child(div().truncate().child(repo.branch || "git"))))
+        .when(repo === null, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("no git"))));
     }
     // Claude Code's work: a new file stands out, a changed one gets a quieter mark, a closed folder shows what it holds.
     const { entry, open } = item, abs = norm(under(tree.root, path)), mark = tree.marks[abs];
@@ -798,6 +816,8 @@ export default class Files extends View {
       ["copy", "Copy path"]];
     if (path) rows.push(["copy-relative", "Copy relative path"]);
     if (!(tree.main && this.on)) rows.push(["send", "Send to Claude"]);
+    // The search dialogs, on this folder and what is under it.
+    if (item.root || item.entry?.dir) rows.push(["find-file", "Find file in this folder"], ["find-text", "Find in files in this folder"]);
     // The file manager, the clipboard and the bin are this computer's: not for a space on another machine. A terminal
     // opens on that machine (a new tab in its space).
     if (!(tree.main && this.on)) {
@@ -838,6 +858,11 @@ export default class Files extends View {
     else if (ask.op === "toggle") this.toggle(tree, path, cx);
     else if (ask.op === "fold") { this.fold(tree.root, !item.shut); this.extrasAt = 0; }
     else if (ask.op === "remove") this.removeFolder(tree, cx);
+    else if (ask.op === "find-file" || ask.op === "find-text") {
+      const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root), text = ask.op === "find-text";
+      setShared("file-find.start", { mode: text ? "text" : "file", query: "", folder: abs, at: Date.now() });
+      run("mod.open", { name: text ? "text-find" : "file-find" });
+    }
     else if (["reveal", "copy-item", "terminal", "delete"].includes(ask.op)) {
       const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root), dir = Boolean(item.root || item.entry?.dir);
       if (ask.op === "reveal") reveal(abs, dir);

@@ -2,14 +2,16 @@
 // - file-find, "file": find a file by name, as an IDE's "go to file": part of a name, Enter opens it in the viewer.
 // - text-find, "text": find text in files with git grep; Enter opens the file at the line.
 // - recent-files, "recent": the files opened and written last; Enter goes back to the one before.
-// Searches git repositories: the one of the space's terminal, all the repositories around it, or one chosen from them.
-// In a space on another machine (a space's `machine`) git runs there, and files open in the viewer from there.
+// Searches folders: all of them (the space's folder as the Files panel shows it, and the folders added there), the
+// space's folder alone, or one chosen. In a folder, a git repository is listed and searched with git; what is outside
+// the repositories is walked (LIST and GREP below: rg, else find and grep). In a space on another machine (a space's
+// `machine`) all of it runs there, and files open in the viewer from there.
 // Covered are tracked files, new files, and files kept out by .git/info/exclude.
 // A dialog in the middle of the window, opened by `mod.open:<mod>` (keys.json) or the command palette.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, theme, props, home, closeOverlay, checking, shared, setShared, window } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, theme, props, home, closeOverlay, checking, shared, setShared, window, settings } from "herdr";
 import { openFile } from "./open.js";
 import { fileType } from "./types.js";
 import { MODE } from "./mode.js";
@@ -20,8 +22,8 @@ const FIRST = 30, NEXT = 45;
 // Text search: lines shown, lines taken from one file, lines gathered in all, repositories searched at a time.
 const TEXT_SHOWN = 120, PER_FILE = 20, TEXT_MAX = 600, AT_ONCE = 6;
 const LABEL = {
-  file: { hint: "File name: part of it, its capitals (FTO), or folder/name", keys: "↑↓ choose · Enter open · Tab repo scope · Esc close" },
-  text: { hint: "Text to find in files (3 letters or more; capitals make it case-sensitive)", keys: "↑↓ choose · Enter open at the line · Tab repo scope · Esc close" },
+  file: { hint: "File name: part of it, its capitals (FTO), or folder/name", keys: "↑↓ choose · Enter open · Tab folders · Alt+↑ wider · Esc close" },
+  text: { hint: "Text to find in files (3 letters or more; capitals make it case-sensitive)", keys: "↑↓ choose · Enter open at the line · Tab folders · Alt+↑ wider · Esc close" },
   recent: { hint: "Recent files: type to narrow them", keys: "↑↓ choose · Enter open · Esc close" },
 }[MODE];
 const slash = path => path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -54,6 +56,86 @@ async function homeOf(on) {
   const found = r && r.code === 0 && r.stdout ? slash(r.stdout) : null;
   if (found) HOMES.set(on, found);
   return found;
+}
+
+// The shell the walk runs in: the machine's own sh, or on Windows the one Git for Windows brings (its find, grep, sed
+// and head come with it). Null when there is none. Only finished lookups are kept.
+let gitSh;
+async function shell(on) {
+  if (on || window()?.platform !== "windows" || settings()?.wsl) return "sh";
+  if (gitSh !== undefined) return gitSh;
+  const r = await exec("git", ["--exec-path"], { timeout: 5000 }).catch(() => null);
+  if (!r) return null; // not kept: tried again next time
+  const at = r.code === 0 ? slash(r.stdout.trim()).match(/^(.*)\/[^/]+\/libexec\/git-core$/) : null;
+  return gitSh = at ? `${at[1]}/usr/bin/sh.exe` : null;
+}
+
+// What a walk leaves out besides hidden folders: build output and dependencies. And how many files it lists at most.
+const SKIP = ["node_modules", "target", "build", "dist", "out", "venv", "__pycache__"];
+const WALK_MAX = 20000;
+// $1 the folder, $2 at most so many lines, then the repositories in it (relative paths), which git covers.
+const LIST = `PATH=/usr/bin:/bin:$PATH; cd "$1" 2>/dev/null || exit 3; max=$2; shift 2; n=$#; i=0
+if command -v rg >/dev/null 2>&1; then
+  while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" -g "!/$s/"; i=$((i+1)); done
+  rg --files --no-messages -g '!{${SKIP.join(",")}}/' "$@" | head -n "$max"
+else
+  while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" -o -path "./$s"; i=$((i+1)); done
+  find . -mindepth 1 \\( -name '.?*' ${SKIP.map(n => `-o -name ${n}`).join(" ")} "$@" \\) -prune -o -type f -print 2>/dev/null | sed 's|^\\./||' | head -n "$max"
+fi`;
+// $1 the folder, $2 the text, $3 "-i" or "", $4 "-w" or "", $5 lines per file, $6 lines in all, then the repositories.
+// The first line says which tool answered: rg prints path NUL line:column:text, grep path NUL line:text.
+const GREP = `PATH=/usr/bin:/bin:$PATH; cd "$1" 2>/dev/null || exit 3; q=$2; ci=$3; w=$4; per=$5; max=$6; shift 6; n=$#; i=0
+if command -v rg >/dev/null 2>&1; then
+  while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" -g "!/$s/"; i=$((i+1)); done
+  echo rg; rg --no-heading --with-filename -n --column -F -0 --no-messages --max-count="$per" $ci $w -g '!{${SKIP.join(",")}}/' "$@" -e "$q" . | head -n "$max"
+else
+  while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" --exclude-dir="\${s##*/}"; i=$((i+1)); done
+  echo grep; grep -rnIF -Z --max-count="$per" $ci $w --exclude-dir='.?*' ${SKIP.map(n => `--exclude-dir=${n}`).join(" ")} "$@" -e "$q" . 2>/dev/null | head -n "$max"
+fi`;
+
+// A walked folder's files as git prints its own lists (NUL between them). "" when it cannot be walked.
+async function walkList(source) {
+  const sh = await shell(source.on);
+  if (!sh) return "";
+  const r = await exec(sh, ["-c", LIST, "list", source.top, String(WALK_MAX), ...source.skip], { on: source.on, timeout: 30000 }).catch(() => null);
+  return r ? r.stdout.split("\n").map(l => l.replace(/\r$/, "")).filter(Boolean).join("\0") : "";
+}
+
+// Lines with the text in a walked folder, in git grep's form (path NUL line NUL column NUL text, one a line).
+async function walkGrep(source, q, flags) {
+  const sh = await shell(source.on);
+  if (!sh) return "";
+  const args = [source.top, q, flags.ci ? "-i" : "", flags.word ? "-w" : "", String(PER_FILE), String(TEXT_MAX)];
+  const r = await exec(sh, ["-c", GREP, "grep", ...args, ...source.skip], { on: source.on, timeout: 30000 }).catch(() => null);
+  if (!r) return "";
+  const [tool, ...lines] = r.stdout.split("\n"), out = [];
+  for (const raw of lines) {
+    const line = raw.replace(/\r$/, ""), cut = line.indexOf("\0");
+    if (cut < 0) continue;
+    const path = line.slice(0, cut).replace(/^\.\//, ""), m = tool.trim() === "rg" ? /^(\d+):(\d+):(.*)$/s.exec(line.slice(cut + 1)) : /^(\d+):(.*)$/s.exec(line.slice(cut + 1));
+    const NUL = "\u0000";
+    if (m) out.push(tool.trim() === "rg" ? [path, m[1], m[2], m[3]].join(NUL) : [path, m[1], "1", m[2]].join(NUL));
+  }
+  return out.join("\n");
+}
+
+// What a folder is searched as: its repository when it is in one; else the repositories in it (one level down or
+// two) and a walk of the rest. `prefix` goes before the paths shown ("" or a name and "/").
+async function folderSources(folder, on, here, prefix) {
+  const found = (await git(["rev-parse", "--show-toplevel"], folder, on))?.trim();
+  if (found) return [{ top: slash(found), prefix, here, on }];
+  const repos = await reposUnder(folder, on);
+  return [...repos.map(r => ({ top: r, prefix: prefix + r.slice(folder.length + 1) + "/", here: false, on })), walkSource(folder, on, repos, prefix, here)];
+}
+const walkSource = (folder, on, repos, prefix, here) =>
+  ({ top: folder, prefix, here, on, walk: true, skip: repos.map(r => (r.top ?? r).slice(folder.length + 1)).filter(Boolean) });
+
+// The folders added in the Files panel for this space (published by claude-files). They are this computer's.
+function addedFolders(where) {
+  if (where.on) return [];
+  const all = shared("claude-files.roots") ?? {}, space = spaces().find(s => s.id === where.space);
+  const key = (space?.folder ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  return (all[space?.id ?? ""] ?? all[key] ?? []).map(slash);
 }
 
 // Git repositories directly in a folder or one level below.
@@ -120,6 +202,7 @@ const entry = (top, rel, prefix, base) => {
 // One repository's file names as git prints them. `more`: the files .git/info/exclude keeps out (notes, plans,
 // drafts) instead of the tracked and new ones: slower, so it comes second.
 async function repoList(repo, more) {
+  if (repo.walk) return more ? "" : walkList(repo);
   if (!more) return await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], repo.top, repo.on) ?? "";
   const exclude = (await git(["rev-parse", "--git-path", "info/exclude"], repo.top, repo.on))?.trim();
   return exclude ? await git(["ls-files", "-z", "--others", "--ignored", `--exclude-from=${exclude}`], repo.top, repo.on) ?? "" : "";
@@ -261,10 +344,10 @@ export default class FileFind extends View {
     this.repoInput.on("change", (_e, cx) => { this.repoQuery = this.repoInput.value(); this.repoAt = 0; this.repoScroll.scroll_to_item(0); cx.notify(); });
     this.repoInput.on("submit", (_e, cx) => this.choose(this.repoRows()[this.repoAt], cx));
     this.where = startFolder();
-    // { kind: "one" | "all" | "repo", repo }: this repository, all around it, or a chosen one. Remembered between openings.
-    // A chosen repository holds only on its own machine.
-    const saved = shared("file-find.scope");
-    this.scope = saved?.kind === "all" || (saved?.kind === "repo" && saved.repo && (saved.on ?? null) === this.where.on) ? saved : { kind: "one" };
+    // { kind: "all" | "one" | "folder" | "repo", path, on }: all folders, this folder, or a chosen folder or repository
+    // (`path`, on machine `on`). Remembered between openings; a chosen one holds only on its own machine.
+    const saved = shared("file-find.place");
+    this.scope = saved?.kind === "one" || (["folder", "repo"].includes(saved?.kind) && saved.path && (saved.on ?? null) === this.where.on) ? saved : { kind: "all" };
     this.input = InputState.new({ placeholder: LABEL.hint });
     this.input.on("change", (_e, cx) => {
       const value = this.input.value();
@@ -280,6 +363,8 @@ export default class FileFind extends View {
       setShared("file-find.start", null);
       if (start.from) this.where = { ...this.where, cwd: slash(start.from) };
       if (start.scope) this.scope = { kind: start.scope };
+      // A folder from the Files panel's menu: searched alone.
+      if (start.folder) this.scope = { kind: "folder", path: slash(start.folder), on: this.where.on };
       this.query = start.query ?? ""; this.word = Boolean(start.word);
       this.input.set_value(this.query);
     }
@@ -305,32 +390,42 @@ export default class FileFind extends View {
     const { cwd, on } = this.where, turn = ++this.turn, stale = () => turn !== this.turn;
     const say = text => { this.state = text; cx.notify(); };
     if (!cwd) return say("No folder to search: open a terminal in a project first");
-    const scope = this.scope, key = `${scope.kind}|${placeKey(scope.kind === "repo" ? scope.repo : cwd, on)}`, cached = CACHE.get(key);
+    // All folders: a folder added to the Files panel or taken away makes another listing.
+    const scope = this.scope, addedKey = scope.kind === "all" ? addedFolders(this.where).join("|").toLowerCase() : "";
+    const key = `${scope.kind}|${placeKey(scope.path ?? cwd, on)}|${addedKey}`, cached = CACHE.get(key);
     const use = files => { this.files = files; this.pools = []; this.state = files.length ? "" : "No files here"; this.search(cx); };
     if (cached) {
-      this.top = cached.top; this.repos = cached.repos;
+      this.top = cached.top; this.repos = cached.repos; this.folders = cached.folders; this.capped = cached.capped;
       if (this.files !== cached.files) use(cached.files);
       // A listing this fresh is not asked for again: many repositories mean many git runs.
       if (Date.now() - cached.at < (scope.kind === "all" ? 30000 : 3000)) return;
     } else if (MODE === "file") { this.files = []; this.pools = []; this.found = []; this.total = 0; say("Looking for files…"); }
-    else { this.textRepos = null; this.hits = []; this.total = 0; say("Looking for repositories…"); }
-    let repos, root = null;
-    if (scope.kind === "repo") repos = [{ top: scope.repo, prefix: "", here: false, on }];
-    else {
-      // This repository alone needs no look around it, which takes seconds. A folder that is not a repository
-      // is searched as the repositories in it.
-      const found = scope.kind === "one" ? (await git(["rev-parse", "--show-toplevel"], cwd, on))?.trim() : null;
+    else { this.textRepos = null; this.hits = []; this.total = 0; say("Looking for folders…"); }
+    let repos, top, folders = 1;
+    if (scope.kind === "repo") { repos = [{ top: scope.path, prefix: "", here: false, on }]; top = scope.path; }
+    else if (scope.kind === "folder" || scope.kind === "one") {
+      top = scope.kind === "folder" ? scope.path : cwd;
+      repos = await folderSources(top, on, true, "");
+    } else {
+      // All folders: the one holding the repositories around this one (else this repository, else the terminal's
+      // folder), then the folders added in the Files panel that are not inside it.
+      const place = await around(cwd, on);
       if (stale()) return;
-      if (found) repos = [{ top: slash(found), prefix: "", here: true, on }];
-      else {
-        const place = await around(cwd, on);
-        if (stale()) return;
-        repos = place.repos.length ? place.repos.map(r => ({ ...r, on })) : place.top ? [{ top: place.top, prefix: "", here: true, on }] : [];
-        if (repos.length > 1) root = place.root;
+      top = place.root ?? place.top ?? cwd;
+      repos = place.root ? [...place.repos.map(r => ({ ...r, on })), walkSource(place.root, on, place.repos, "", false)] : await folderSources(top, on, true, "");
+      const inside = (a, b) => (a + "/").toLowerCase().startsWith(b.toLowerCase() + "/");
+      for (const extra of addedFolders(this.where)) {
+        if (inside(extra, top) || repos.some(r => !r.walk && inside(extra, r.top))) continue;
+        repos.push(...await folderSources(extra, on, false, lastPart(extra) + "/"));
+        folders++;
       }
     }
-    if (!repos.length) return say("No git repository in this folder");
-    this.top = root ?? repos[0].top; this.repos = repos.length;
+    if (stale()) return;
+    // The same repository can come from two folders: it is searched once.
+    const seen = new Set();
+    repos = repos.filter(r => { const k = (r.walk ? "w:" : "") + r.top.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
+    if (!repos.length) return say("Nothing to search in this folder");
+    this.top = top; this.repos = repos.filter(r => !r.walk).length; this.folders = folders; this.capped = false;
     if (MODE === "text") { this.textRepos = repos; this.state = ""; this.searched = ""; this.search(cx); return; }
     let done = 0;
     const each = more => Promise.all(repos.map(async r => {
@@ -351,6 +446,7 @@ export default class FileFind extends View {
     const names = repos.map(r => r.top).join("\n");
     const main = await each(false);
     if (stale()) return;
+    this.capped = repos.some((r, i) => r.walk && list(main[i]).length >= WALK_MAX);
     // Nothing new on disk: the files shown stay as they are, and so does what was found in them.
     const same = cached && cached.names === names && cached.main.every((text, i) => text === main[i]);
     const first = same ? cached.first : await build(main, false);
@@ -361,7 +457,7 @@ export default class FileFind extends View {
     if (same && cached.extra.every((text, i) => text === extra[i])) { cached.at = Date.now(); return; }
     const files = first.concat(await build(extra, true));
     if (stale()) return;
-    CACHE.set(key, { at: Date.now(), top: this.top, repos: repos.length, names, main, extra, first, files });
+    CACHE.set(key, { at: Date.now(), top: this.top, repos: this.repos, folders: this.folders, capped: this.capped, names, main, extra, first, files });
     use(files);
   }
 
@@ -459,6 +555,7 @@ export default class FileFind extends View {
           const outs = await Promise.all(part.map(async repo => {
             const specs = more ? await keptOutOf(repo) : null;
             if (more && !specs.length) return "";
+            if (repo.walk) return more ? "" : walkGrep(repo, q, { ci: q === q.toLowerCase(), word: this.word });
             return git(more ? [...args, "--no-exclude-standard", "-e", q, "--", ...specs] : [...args, "-e", q], repo.top, repo.on);
           }));
           if (stale()) return;
@@ -473,7 +570,7 @@ export default class FileFind extends View {
 
   repoRows() {
     const q = this.repoQuery.trim().toLowerCase();
-    return q ? this.choices.filter(r => r.prefix.toLowerCase().includes(q)) : this.choices;
+    return q ? this.choices.filter(r => r.label.toLowerCase().includes(q)) : this.choices;
   }
 
   rows() {
@@ -486,22 +583,27 @@ export default class FileFind extends View {
 
   setScope(scope, cx) {
     this.picking = false;
-    this.scope = scope; setShared("file-find.scope", scope);
+    this.scope = scope; setShared("file-find.place", scope);
     this.input.focus();
     cx.spawn(async cx => { await this.index(cx); });
     cx.notify();
   }
 
-  // Slides the repositories around this one in from the right; typing then filters them until one is chosen.
+  // Slides the folders in from the right (the space's, the added ones, the repositories around this one); typing then
+  // filters them until one is chosen.
   pick(cx) {
     if (this.picking) return this.unpick(cx);
     this.picking = true; this.repoQuery = ""; this.repoAt = 0;
     this.repoInput.set_value(""); this.repoInput.focus();
     cx.spawn(async cx => {
       const place = this.where.cwd ? await around(this.where.cwd, this.where.on) : null;
-      this.choices = place?.repos ?? [];
-      // The chosen repository under the pointer, else this one.
-      const now = (this.scope.kind === "repo" ? this.scope.repo : place?.top)?.toLowerCase();
+      const main = place?.root ?? place?.top ?? this.where.cwd;
+      const folders = [main, ...addedFolders(this.where)].filter(Boolean).map(top => ({ top, folder: true, label: top }));
+      const repos = (place?.repos ?? []).map(r => ({ top: r.top, folder: false, label: r.prefix.replace(/\/$/, "") }));
+      const seen = new Set();
+      this.choices = [...folders, ...repos].filter(r => !seen.has(r.top.toLowerCase()) && seen.add(r.top.toLowerCase()));
+      // The chosen folder under the pointer, else this repository, else the space's folder.
+      const now = (this.scope.path ?? place?.top ?? main)?.toLowerCase();
       this.repoAt = Math.max(0, this.repoRows().findIndex(r => r.top.toLowerCase() === now));
       this.repoScroll.scroll_to_item(this.repoAt);
       cx.notify();
@@ -515,16 +617,24 @@ export default class FileFind extends View {
     cx.notify();
   }
 
-  choose(repo, cx) {
-    if (repo) this.setScope({ kind: "repo", repo: repo.top, on: this.where.on }, cx);
+  choose(choice, cx) {
+    if (choice) this.setScope({ kind: choice.folder ? "folder" : "repo", path: choice.top, on: this.where.on }, cx);
   }
 
-  // Tab: this repository, all of them, then the panel to choose one from.
+  // Tab: all folders, this folder, then the panel to choose one from.
   nextScope(cx) {
     if (this.picking) return this.unpick(cx);
-    if (this.scope.kind === "one") this.setScope({ kind: "all" }, cx);
-    else if (this.scope.kind === "all") this.pick(cx);
-    else this.setScope({ kind: "one" }, cx);
+    if (this.scope.kind === "all") this.setScope({ kind: "one" }, cx);
+    else if (this.scope.kind === "one") this.pick(cx);
+    else this.setScope({ kind: "all" }, cx);
+  }
+
+  // Alt+Up: the searched folder's parent, which is that folder and the ones beside it.
+  up(cx) {
+    const from = this.scope.path ?? (this.scope.kind === "one" ? this.top ?? this.where.cwd : null);
+    const parent = from?.replace(/\/[^/]*$/, "");
+    if (!parent || parent === from || /^[a-z]:$/i.test(parent) && from.length <= 3) return;
+    this.setScope({ kind: "folder", path: parent, on: this.where.on }, cx);
   }
 
   close() { closeOverlay(props().overlay); }
@@ -591,16 +701,19 @@ export default class FileFind extends View {
       .when(!!r.note, el => el.child(div().flex_none().text_size(10.5).text_color(r.note === "new" ? t.accent : r.note === "edited" ? t.ansi4 : t.dim).child(r.note)));
   }
 
-  // The panel that slides in from the right: a filter box and the repositories, the searched one marked.
+  // The panel that slides in from the right: a filter box and the folders, the searched one marked. A folder shows
+  // where it is; a repository the folder it is in, and "repo".
   repoPanel(t) {
-    const rows = this.repoRows(), now = this.scope.kind === "repo" ? this.scope.repo.toLowerCase() : null;
+    const rows = this.repoRows(), now = this.scope.path?.toLowerCase() ?? null;
     const line = (r, i) => {
-      const name = lastPart(r.top), folder = r.prefix.slice(0, -name.length - 1).replace(/\/$/, ""), on = now ? r.top.toLowerCase() === now : r.here;
+      const name = lastPart(r.top), on = now ? r.top.toLowerCase() === now : false;
+      const folder = r.folder ? r.top.slice(0, -name.length - 1) : r.label.slice(0, -name.length).replace(/\/$/, "");
       return h_flex().id(`ff-repo-${i}`).h(ROW).flex_none().px(8).gap(7).items_center().rounded(7).cursor_pointer()
         .when(i === this.repoAt, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).on_click((_e, cx) => this.choose(r, cx))
         .child(svg("mods/claude-files/folder.svg").size(14).flex_none().text_color(on ? t.accent : t.muted))
         .child(div().flex_none().max_w(170).truncate().text_color(on ? t.accent : t.foreground).child(name))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(folder));
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(folder))
+        .when(!r.folder, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("repo")));
     };
     // The width moves natively between 0 and PANEL; what is inside keeps its width and is cut off meanwhile.
     return div().id("ff-repos").h_full().flex_none().overflow_hidden().w(this.picking ? PANEL : 0).transition("width", { duration: 170, easing: "ease-out" })
@@ -609,28 +722,31 @@ export default class FileFind extends View {
           .child(Input.new(this.repoInput).flex_1().h_full().text_size(12).text_color(t.foreground)))
         .child(rows.length
           ? v_flex().id("ff-repo-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.repoScroll).children(rows.map(line))
-          : div().flex_1().px(8).text_size(11.5).text_color(t.dim).child(this.choices.length ? "No repository with that name" : "Looking for repositories…"))
-        .child(div().flex_none().px(8).text_size(11).text_color(t.dim).child(`${rows.length} repositories · Enter chooses · Esc back`)));
+          : div().flex_1().px(8).text_size(11.5).text_color(t.dim).child(this.choices.length ? "No folder with that name" : "Looking for folders…"))
+        .child(div().flex_none().px(8).text_size(11).text_color(t.dim).child(`${rows.length} folders · Enter chooses · Esc back`)));
   }
 
   render() {
     const t = theme(), rows = this.rows(), typed = !!this.query.trim(), kind = this.picking ? "pick" : this.scope.kind;
-    const place = `${this.repos > 1 ? `${this.repos} repositories under ` : ""}${this.top ?? this.where.cwd ?? ""}`;
+    const more = (this.folders ?? 1) - 1;
+    const place = `${this.top ?? this.where.cwd ?? ""}${more ? ` and ${more} added folder${more > 1 ? "s" : ""}` : ""}${this.repos > 1 ? ` · ${this.repos} repositories` : ""}`;
     const count = rows.length ? (this.total > rows.length ? `first ${rows.length} of ${this.total}${this.more ? "+" : ""}` : `${this.total} found`) : "Nothing matches";
     const note = this.state || (MODE === "text"
       ? this.query.trim().length < 3 ? `Text in ${place}` : (this.word ? "Whole word · " : "") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`))
       : typed
         ? this.searching ? "Searching…" : count + (this.took === null ? "" : ` · ${this.took} ms`)
-        : MODE === "recent" ? `${this.recent.length} recent files` : `${this.files.length} files in ${place}`);
+        : MODE === "recent" ? `${this.recent.length} recent files`
+          : `${this.files.length} files in ${place}${this.capped ? ` · a folder stopped at ${WALK_MAX} files: choose a smaller one` : ""}`);
     const chip = (id, label, on, act) => h_flex().id(id).px(9).h(24).flex_none().max_w(190).rounded(6).items_center().cursor_pointer().text_size(11.5)
       .when(on, el => el.bg(t.selected).text_color(t.foreground)).when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover)))
       .on_click((_e, cx) => act(cx)).child(div().truncate().child(label));
-    const chosen = this.scope.kind === "repo" ? `${lastPart(this.scope.repo)} ▾` : "Choose repo ▾";
+    const chosen = this.scope.path ? `${lastPart(this.scope.path)} ▾` : "Choose folder ▾";
     return v_flex().id(`${MODE}-find`).track_focus(this.handle).size_full().min_h(0).p(14).gap(8).bg(t.popover).text_size(13)
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "escape") { if (!this.picking) return this.close(); this.unpick(cx); }
         else if (k === "down") this.move(1);
+        else if (k === "up" && e.modifiers?.alt && MODE !== "recent") this.up(cx);
         else if (k === "up") this.move(-1);
         else if (k === "pagedown") this.move(PAGE);
         else if (k === "pageup") this.move(-PAGE);
@@ -644,9 +760,10 @@ export default class FileFind extends View {
           .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.dim))
           .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)))
         .when(MODE !== "recent", el => el.child(h_flex().flex_none().p(2).gap(2).rounded(8).border_1().border_color(t.border)
-          .child(chip("ff-one", "This repo", kind === "one", cx => this.setScope({ kind: "one" }, cx)))
-          .child(chip("ff-all", "All repos", kind === "all", cx => this.setScope({ kind: "all" }, cx)))
-          .child(chip("ff-pick", chosen, kind === "repo" || kind === "pick", cx => this.pick(cx))))))
+          .child(chip("ff-all", "All folders", kind === "all", cx => this.setScope({ kind: "all" }, cx)))
+          .child(chip("ff-one", "This folder", kind === "one", cx => this.setScope({ kind: "one" }, cx)))
+          .child(chip("ff-pick", chosen, kind === "repo" || kind === "folder" || kind === "pick", cx => this.pick(cx)))
+          .when(kind !== "all" && kind !== "pick", el => el.child(chip("ff-up", "↑ Up", false, cx => this.up(cx)))))))
       .child(h_flex().flex_1().min_h(0).items_stretch()
         .child(v_flex().flex_1().min_w(0).min_h(0).gap(8)
           .when(MODE === "file" && !typed && rows.length > 0, el => el.child(div().flex_none().px(4).text_size(11).text_color(t.dim).child("Recently opened and written files")))
