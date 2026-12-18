@@ -6,13 +6,18 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, Popover } from "gpui-base";
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared } from "herdr";
-import { register, fileKey, reference, sendToAgent } from "./open.js";
+import { register, tabKey, reference, sendToAgent } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
 import { goToDeclaration, findUsages } from "./goto.js";
 import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 import { cannotEdit, startEdit, stopEdit, escapeEdit, save } from "./edit.js";
 import { cells, isSeparator, copyRich } from "./rich.js";
+
+// The machine the file is on (a space's `machine`), or null for this computer.
+const machine = () => props()?.on ?? null;
+// What works on this computer's files only, for now (issue #47).
+const hereOnly = what => `${what} works on this computer's files; this one is on ${machine()}`;
 
 const LIMIT = 400000;
 // IntelliJ's dark Markdown preview and editor colors; a light theme uses Herdr's own.
@@ -112,7 +117,7 @@ export default class MdView extends View {
     const file = props()?.file;
     // Record which tab this file is in, so a second click shows it instead of opening another.
     if (file) cx.spawn(async cx => {
-      for (let i = 0; i < 30 && !register(file); i++) await cx.sleep(100);
+      for (let i = 0; i < 30 && !register(file, machine()); i++) await cx.sleep(100);
       this.takeKeyboard();
     });
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
@@ -124,7 +129,7 @@ export default class MdView extends View {
         if (command === "reload") {
           // Every viewer gets the reload; the line is for the one that shows the named file.
           const want = shared("md-view")?.goto;
-          if (want && file && want.path === fileKey(file) && want.at > this.gotoAt) { this.gotoAt = want.at; this.wantLine = want.line; }
+          if (want && file && want.path === tabKey(file, machine()) && want.at > this.gotoAt) { this.gotoAt = want.at; this.wantLine = want.line; }
           // Unsaved edits are never thrown away by a reload: only the line is shown.
           if (this.dirty) { if (this.wantLine) { this.jump(this.wantLine); this.wantLine = null; } cx.notify(); }
           else this.load(cx);
@@ -136,7 +141,7 @@ export default class MdView extends View {
 
   // Makes this viewer's pane the focused one and puts the keyboard on the view (not on the find bar when open).
   takeKeyboard() {
-    const file = props()?.file, tab = file ? shared("md-view")?.tabs?.[fileKey(file)] : null;
+    const file = props()?.file, tab = file ? shared("md-view")?.tabs?.[tabKey(file, machine())] : null;
     if (tab && focused()?.tab !== tab) return; // another tab is in front
     const mine = tab ? panes().find(p => p.tab === tab && p.mod === "md-view") : null;
     if (mine && focused()?.pane !== mine.pane) run("pane.focus", { pane: mine.pane });
@@ -167,7 +172,7 @@ export default class MdView extends View {
     if (this.isLog) { if (!checking()) loadLog(this, file, cx); return; }
     cx.spawn(async cx => {
       try {
-        const text = await readTextFile(file);
+        const text = await readTextFile(file, { on: machine() });
         if (text === null) this.error = "This file is no longer available";
         else if (text.includes("\0")) { this.text = null; this.error = "Binary file · no text preview"; }
         // Line ends as "\n" only, so a place in the text is the same place in the editor.
@@ -332,7 +337,7 @@ export default class MdView extends View {
   loadDiff(cx) {
     const file = (props()?.file ?? "").replace(/\\/g, "/"), cut = file.lastIndexOf("/"), dir = file.slice(0, cut), name = file.slice(cut + 1);
     this.diff = null; this.diffNote = "Comparing with the last commit…";
-    const git = args => exec("git", ["--no-optional-locks", "-c", "core.quotepath=false", ...args], { cwd: dir, timeout: 20000 }).catch(() => null);
+    const git = args => exec("git", ["--no-optional-locks", "-c", "core.quotepath=false", ...args], { cwd: dir, on: machine(), timeout: 20000 }).catch(() => null);
     cx.spawn(async cx => {
       let note = "", rows = null;
       const known = await git(["ls-files", "--error-unmatch", "--", name]);
@@ -542,6 +547,7 @@ export default class MdView extends View {
   // Ctrl+B or Ctrl+click: the declaration of the name under the cursor (goto.js).
   declaration(cx) {
     if (!this.source || !this.code || this.text === null) { this.say("Go to declaration works in the source view", cx); return; }
+    if (machine()) { this.say(hereOnly("Go to declaration"), cx); return; }
     const r = this.code.selected_range(), offset = Math.min(r.start, r.end), file = props()?.file ?? "";
     this.say("Looking for the declaration…", cx);
     cx.spawn(async cx => {
@@ -553,6 +559,7 @@ export default class MdView extends View {
   // Alt+F7: the selected text, or the name under the cursor as a whole word, in Find in files.
   usages(cx) {
     if (!this.source || !this.code || this.text === null) { this.say("Find usages works in the source view", cx); return; }
+    if (machine()) { this.say(hereOnly("Find usages"), cx); return; }
     const r = this.code.selected_range(), a = Math.min(r.start, r.end), b = Math.max(r.start, r.end);
     const picked = b > a && b - a < 120 ? this.text.slice(a, b).trim() : "";
     this.say(findUsages(props()?.file ?? "", this.text, a, picked.includes("\n") ? "" : picked), cx);
@@ -562,6 +569,7 @@ export default class MdView extends View {
   startNote(cx) {
     const lines = this.selectedLines();
     if (!lines) { this.say("Select lines first, then Note", cx); return; }
+    if (machine()) { this.say(hereOnly("A review note"), cx); return; }
     this.noting = lines; this.noteInput.set_value(""); this.noteInput.focus();
   }
 
@@ -603,7 +611,7 @@ export default class MdView extends View {
       .on_size_change((size, cx) => { const w = size.width / (settings()?.zoom || 1); if (Math.abs(w - this.width) > 1) { this.width = w; cx.notify(); } })
       .child(h_flex().h(40).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().flex_none().child(this.dirty ? `${name} ●` : name))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(file))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(machine() ? `${machine()}: ${file}` : file))
         .when(Boolean(this.said), el => el.child(div().flex_none().max_w(340).truncate().text_size(12).text_color(t.accent).child(this.said)))
         .when(this.markdown && this.heads.length > 0, el => el.child(this.button("md-outline-toggle", "Outline", t, (_e, cx) => { this.toggleOutline(); cx.notify(); }, this.outline,
           "The headings, beside the text · Ctrl+F12")))
@@ -613,7 +621,7 @@ export default class MdView extends View {
             "Changes since the last commit · Ctrl+D"))
           .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); }, this.finding,
             "Find in this file · Ctrl+F, next F3, previous Shift+F3")))
-        .when(!this.isLog && !this.cut && this.text !== null, el => el.child(this.button("md-edit", this.editing ? "Done" : "Edit", t,
+        .when(!this.isLog && !this.cut && this.text !== null && !machine(), el => el.child(this.button("md-edit", this.editing ? "Done" : "Edit", t,
           (_e, cx) => { if (this.editing) escapeEdit(this, cx); else startEdit(this, cx); cx.notify(); }, this.editing,
           this.editing ? "Stop editing · Esc" : "Edit the file here · F4, save with Ctrl+S")))
         .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx), false, "The file, with the selected lines, into the agent's prompt · Ctrl+Enter"))

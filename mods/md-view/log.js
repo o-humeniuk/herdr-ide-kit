@@ -3,9 +3,13 @@
 // and a click on a stack frame ("at a.b.C.m(C.java:123)") opens that line of the code (frames.js).
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { exec, focused, window, shared, setShared, run } from "herdr";
+import { exec, focused, window, shared, setShared, run, props } from "herdr";
 import { gitTools, isFrameLine, parseFrame, resolveFrame, spaceDirs } from "./frames.js";
-import { openFile, fileKey } from "./open.js";
+import { openFile, tabKey } from "./open.js";
+
+// The machine the log is on, or null for this computer. There the system's own tail and wc read it.
+const machine = () => props()?.on ?? null;
+const tools = async () => machine() ? { tail: "tail", wc: "wc" } : gitTools();
 
 export const isLogFile = path => /\.(log|out)$|\.log\.[\w.-]+$/i.test((path ?? "").split(/[\\/]/).pop());
 const FIRST = 5000, KEEP = 50000, ROW = 20, CHAR = 7.55, WIDEST = 3000;
@@ -52,11 +56,11 @@ export function loadLog(view, file, cx) {
   L.busy = true;
   cx.spawn(async cx => {
     try {
-      const t = await gitTools();
+      const t = await tools();
       if (!t) { L.note = "No tail here (Git for Windows has one): the log cannot be followed"; return; }
       const size = await sizeOf(t, file);
       if (size === null) { L.note = "This log is no longer available"; L.lines = []; filter(view); return; }
-      const r = await exec(t.tail, ["-n", String(FIRST), "--", file], { timeout: 30000 });
+      const r = await exec(t.tail, ["-n", String(FIRST), "--", file], { on: machine(), timeout: 30000 });
       if (r.code !== 0) throw new Error(r.stderr || "tail failed");
       L.size = size; L.widest = 0; L.rest = ""; add(view, r.stdout, true);
       L.note = "";
@@ -66,7 +70,7 @@ export function loadLog(view, file, cx) {
 }
 
 async function sizeOf(t, file) {
-  const r = await exec(t.wc, ["-c", "--", file], { timeout: 10000 }).catch(() => null);
+  const r = await exec(t.wc, ["-c", "--", file], { on: machine(), timeout: 10000 }).catch(() => null);
   const n = r && r.code === 0 ? parseInt(r.stdout.trim(), 10) : NaN;
   return Number.isFinite(n) ? n : null;
 }
@@ -76,15 +80,15 @@ async function sizeOf(t, file) {
 export function pollLog(view, file, cx) {
   const L = view.log;
   if (L.busy || !L.lines.length && L.note) return;
-  const front = window()?.active !== false && focused()?.tab === shared("md-view")?.tabs?.[fileKey(file)];
+  const front = window()?.active !== false && focused()?.tab === shared("md-view")?.tabs?.[tabKey(file, machine())];
   if (!front && ++L.tick % 10) return;
   L.busy = true;
   cx.spawn(async cx => {
     try {
-      const t = await gitTools(), size = t ? await sizeOf(t, file) : null;
+      const t = await tools(), size = t ? await sizeOf(t, file) : null;
       if (size === null || size === L.size) return;
       if (size < L.size) { L.busy = false; loadLog(view, file, cx); return; }
-      const r = await exec(t.tail, ["-c", `+${L.size + 1}`, "--", file], { timeout: 30000 });
+      const r = await exec(t.tail, ["-c", `+${L.size + 1}`, "--", file], { on: machine(), timeout: 30000 });
       if (r.code === 0) { L.size = size; add(view, r.stdout, false); cx.notify(); }
     } catch { /* tried again next tick */ }
     finally { L.busy = false; }
@@ -96,6 +100,7 @@ export function logClick(view, file, key, cx) {
   const line = view.log.lines[Number(key)];
   const frame = line ? parseFrame(line.text) : null;
   if (!frame) return;
+  if (machine()) { view.say(`Stack frames are looked up in this computer's repositories; this log is on ${machine()}`, cx); return; }
   view.say("Looking for the code of this frame…", cx);
   const dir = file.replace(/\\/g, "/").replace(/\/[^/]*$/, "");
   cx.spawn(async cx => {

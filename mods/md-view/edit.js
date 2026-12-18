@@ -6,6 +6,8 @@ import { readTextFile, writeTextFile, props } from "herdr";
 // Why this file cannot be edited here, or null when it can.
 export function cannotEdit(view) {
   if (view.isLog) return "A log is not edited here";
+  // Herdr writes files on this computer only (writeTextFile).
+  if (props()?.on) return `This file is on ${props().on}: it is read here, not edited`;
   if (view.text === null || view.raw == null) return "Nothing to edit";
   if (view.cut) return "This file is too large to edit here (it is shown cut)";
   return null;

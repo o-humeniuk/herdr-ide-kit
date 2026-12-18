@@ -72,11 +72,13 @@ function location() {
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
   const file = pane?.terminal ? null : viewed(f);
   if (file) {
+    // The machine the viewed file is on (md-view's .machines), null for this computer.
+    const fileOn = shared("md-view")?.machines?.[f.tab] ?? null;
     // Stay in the terminal's folder when the file is under it or under a folder added beside it, else show the
     // file's own folder.
     const path = file.replace(/\\/g, "/"), at = norm(path), last = terminalFolder(space);
-    const keep = last && !last.on && [last.cwd, ...rootsOf()].some(root => at.startsWith(norm(root) + "/"));
-    return { cwd: keep ? last.cwd : path.slice(0, path.lastIndexOf("/")), on: null, space: space?.id, file: path };
+    const keep = last && (last.on ?? null) === fileOn && [last.cwd, ...(fileOn ? [] : rootsOf())].some(root => at.startsWith(norm(root) + "/"));
+    return { cwd: keep ? last.cwd : path.slice(0, path.lastIndexOf("/")), on: fileOn, space: space?.id, file: path };
   }
   const cwd = pane?.cwd || f?.cwd || space?.folder;
   if (cwd && (pane?.terminal || f?.terminal)) lastTerminals.set(space?.id, { cwd, on });
@@ -678,12 +680,11 @@ export default class Files extends View {
     cx.notify();
   }
 
-  // A file on this computer opens in an md-view tab, where there is room; a remote one previews here.
+  // A file opens in an md-view tab, also one on another machine (the viewer reads it there).
   open(tree, path, cx) {
-    if (tree.main && this.on) return this.show(path, cx);
     const abs = under(tree.root, path).replace(/\\/g, "/"), key = norm(abs);
     if (this.recent.has(key)) { this.dismissed.add(`${key}@${this.recent.get(key).at}`); this.recent.delete(key); }
-    openFile(abs, location().space ?? undefined);
+    openFile(abs, location().space ?? undefined, undefined, tree.main ? this.on ?? undefined : undefined);
     cx.notify();
   }
 

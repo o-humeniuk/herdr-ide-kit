@@ -29,27 +29,57 @@ function openFolder(path) {
 
 // Herdr reads no folder: that is how one is told from a file, without starting a process. Other errors are
 // "unreadable": on Windows also text with a colon after the name, which reads as an NTFS stream ("a.py:12 see").
-async function kindOf(path) {
-  try { return (await readTextFile(path)) === null ? "missing" : "file"; }
+async function kindOf(path, on) {
+  try { return (await readTextFile(path, { on })) === null ? "missing" : "file"; }
   catch (e) { return /not a regular file/i.test(String(e?.message ?? e)) ? "folder" : "unreadable"; }
 }
 
 // Herdr's link can run on past a path into the words after it ("docs/notes.md is updated"), and the whole of it is
 // then missing. Cut it back at a space to the longest part that exists, without trailing punctuation, and take its
 // ":12" or ":12:5" as the line. Null when no part exists.
-async function cutPath(path) {
+async function cutPath(path, on) {
   for (let at = path.lastIndexOf(" "), tries = 0; at > 0 && tries < 12; at = path.lastIndexOf(" ", at - 1), tries++) {
     const text = path.slice(0, at).replace(/[\s.,;!?'"`)\]}>]+$/, "");
     const m = /^(.+?):(\d+)(?::\d+)?:?$/.exec(text);
     const part = m && !/^[a-z]$/i.test(m[1]) ? m[1] : text;
     if (!part || /[\s:]$/.test(part)) continue;
-    const kind = await kindOf(part);
+    const kind = await kindOf(part, on);
     if (kind === "file" || kind === "folder") return { path: part, line: m ? Number(m[2]) : undefined, kind };
   }
   return null;
 }
 
+// A path clicked in a terminal on another machine: Herdr gives no path for it, so it is made here from the text and
+// the terminal's folder, and read on that machine. A file opens in the viewer; anything else is left to Herdr.
+async function remoteLink(link, source) {
+  const on = source.machine;
+  let text = String(link.raw ?? "").trim(), line = link.line;
+  const uri = /^file:\/\/[^/]*(\/.*)$/i.exec(text);
+  if (uri) { try { text = decodeURIComponent(uri[1]); } catch { return "pass"; } }
+  else {
+    const m = /^(.+?)(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(text);
+    if (m) { text = m[1]; line = line ?? Number(m[2] ?? m[3]); }
+  }
+  if (text.startsWith("~/") || text === "~") {
+    const home = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 10000 }).catch(() => null);
+    if (!home || home.code !== 0 || !home.stdout) return "pass";
+    text = home.stdout + text.slice(1);
+  } else if (!text.startsWith("/")) {
+    if (!source.cwd) return "pass";
+    text = `${source.cwd.replace(/\/+$/, "")}/${text.replace(/^\.\//, "")}`;
+  }
+  let path = text, kind = await kindOf(path, on);
+  if (kind !== "file" && /\s/.test(path)) {
+    const found = await cutPath(path, on);
+    if (found) { path = found.path; kind = found.kind; line = found.line ?? line; }
+  }
+  if (kind !== "file" || SYSTEM.test(path)) return "pass";
+  openFile(path, source.space, line, on);
+  return "handled";
+}
+
 export async function handleLink({ link, source }) {
+  if (!link.path && source?.machine) return remoteLink(link, source);
   let path = link.path, line = link.line, cut = false;
   if (!path || SYSTEM.test(path)) return "pass";
   let kind = TEXT.test(path) && !/\s/.test(path) ? "file" : await kindOf(path);
