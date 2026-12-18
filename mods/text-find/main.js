@@ -201,8 +201,17 @@ const entry = (top, rel, prefix, base) => {
 async function repoList(repo, more) {
   if (repo.walk) return more ? "" : walkList(repo);
   if (!more) return await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], repo.top, repo.on) ?? "";
-  const exclude = (await git(["rev-parse", "--git-path", "info/exclude"], repo.top, repo.on))?.trim();
-  return exclude ? await git(["ls-files", "-z", "--others", "--ignored", `--exclude-from=${exclude}`], repo.top, repo.on) ?? "" : "";
+  // Listing the kept-out files walks the whole tree: not when the exclude file holds only the comments git puts there.
+  let exclude = `${repo.top}/.git/info/exclude`, text = await readTextFile(exclude, { on: repo.on }).catch(() => null);
+  if (text === null) {
+    // A worktree's .git is a file: ask git where its exclude file is.
+    const at = (await git(["rev-parse", "--git-path", "info/exclude"], repo.top, repo.on))?.trim();
+    if (!at) return "";
+    exclude = /^([a-z]:)?\//i.test(at) ? at : `${repo.top}/${at}`;
+    text = await readTextFile(exclude, { on: repo.on }).catch(() => null);
+  }
+  if (!text || !text.split("\n").some(l => l.trim() && !l.trim().startsWith("#"))) return "";
+  return await git(["ls-files", "-z", "--others", "--ignored", `--exclude-from=${exclude}`], repo.top, repo.on) ?? "";
 }
 // The folders .git/info/exclude keeps out, as git pathspecs for a text search: "docs/plans", or the top folder when it
 // holds many. Build output and dependencies are left alone even when listed there.
@@ -243,7 +252,6 @@ function grepLine(record, repo, more) {
   return { e: { abs: `${repo.top}/${rel}`, name: rel.slice(cut + 1), dir: cut < 0 ? repo.prefix.slice(0, -1) : repo.prefix + rel.slice(0, cut) }, line, text, note: more ? "kept out" : "" };
 }
 
-const repoFiles = (repo, text, more) => { const base = (repo.here ? 15 : 0) - (more ? 20 : 0); return list(text).map(rel => entry(repo.top, rel, repo.prefix, base)); };
 
 const letter = c => (c > 47 && c < 58) || (c > 64 && c < 91) || (c > 96 && c < 123);
 // Whether a word begins at `i`: after a separator, at a capital after a small letter, at a digit after a letter.
@@ -437,17 +445,28 @@ export default class FileFind extends View {
       if (!cached && !more && repos.length > 1 && !stale()) say(`Looking for files… ${++done} of ${repos.length} repositories`);
       return text;
     }));
-    // The lists become files a repository at a time, with a breath between, so a big workspace never holds the window.
+    // The lists become files 4,000 at a time, with a breath between: one step that makes 60,000 of them at once is
+    // stopped by Herdr, and the dialog stayed on "Looking for files…".
     const build = async (texts, more) => {
       const out = [];
-      for (let i = 0, n = 0; i < repos.length; i++) {
-        const files = repoFiles(repos[i], texts[i], more);
-        for (const f of files) out.push(f);
-        if ((n += files.length) > 4000) { n = 0; await cx.sleep(1); }
+      for (let i = 0; i < repos.length; i++) {
+        const repo = repos[i], rels = list(texts[i]), base = (repo.here ? 15 : 0) - (more ? 20 : 0);
+        for (let k = 0; k < rels.length; k += 4000) {
+          for (let j = k, end = Math.min(rels.length, k + 4000); j < end; j++) out.push(entry(repo.top, rels[j], repo.prefix, base));
+          await cx.sleep(1);
+          if (stale()) return out;
+        }
       }
       return out;
     };
     const names = repos.map(r => r.top).join("\n");
+    // A first opening shows the tracked files at once: listing them is some ten times faster than with the new ones.
+    if (!cached && repos.some(r => !r.walk)) {
+      const quick = await Promise.all(repos.map(r => r.walk ? "" : git(["ls-files", "-z", "--cached"], r.top, r.on).then(t => t ?? "")));
+      if (stale()) return;
+      if (quick.some(Boolean)) use(await build(quick, false));
+      if (stale()) return;
+    }
     const main = await each(false);
     if (stale()) return;
     this.capped = repos.some((r, i) => r.walk && list(main[i]).length >= WALK_MAX);
@@ -461,6 +480,9 @@ export default class FileFind extends View {
     if (same && cached.extra.every((text, i) => text === extra[i])) { cached.at = Date.now(); return; }
     const files = first.concat(await build(extra, true));
     if (stale()) return;
+    // The last few listings only: one of a large repository holds some 10 MB.
+    CACHE.delete(key);
+    while (CACHE.size >= 4) CACHE.delete(CACHE.keys().next().value);
     CACHE.set(key, { at: Date.now(), top: this.top, repos: this.repos, folders: this.folders, capped: this.capped, names, main, extra, first, files });
     use(files);
   }
