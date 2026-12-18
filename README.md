@@ -15,7 +15,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | File viewer | A file opens as a tab. Markdown is rendered with tables and highlighted code; other text opens as highlighted code with line numbers. A folder opens in the system's file manager. | Ctrl+click a path in a terminal; `path:12` opens at that line |
 | In the viewer | Find, Markdown outline, source or preview, diff against the last commit, send the selected lines to Claude's prompt. Under More: copy as rich text, copy path, a review note on the selected lines, reload. Each button's tooltip names its key. | Ctrl+F, Ctrl+F12, Ctrl+Shift+V, Ctrl+D, Ctrl+Enter; Ctrl+Alt+C, Ctrl+Shift+C, Alt+N, F5 |
 | Copy as rich text | The selection, or the whole file when nothing is selected, as formatted text: headings, lists, tables, code and links paste into Jira, Confluence or a mail as they look in the preview. A selection in a table copies the table. | Ctrl+Alt+C, or More |
-| Go to declaration | In the viewer, on a name: a Java type opens its file (the package of the `import` decides between files of the same name), an ExtJS class name its `Ext.define`, an `xtype` the file with its `widget.` alias, each at the declaring line. A name the repository does not have opens Find file on all repositories around it; a JDK type just says so. | Ctrl+B or Ctrl+click; Declaration |
+| Go to declaration | In the viewer, on a name: a Java type opens its file (the package of the `import` decides between files of the same name), an ExtJS class name its `Ext.define`, an `xtype` the file with its `widget.` alias, each at the declaring line. A name the repository does not have opens Find file on all the space's folders; a JDK type just says so. | Ctrl+B or Ctrl+click; Declaration |
 | Quick edit | Edit makes the viewer's code view writable for a small fix; Ctrl+S saves and keeps the file's line ends. When the file changed on disk since it was read (Claude edited it), nothing is overwritten: save anyway, or reload. A ● marks unsaved edits; Esc asks before dropping them. | Edit or F4, Ctrl+S, Esc |
 | Logs | A `.log` file (also `*.out`, `*.log.1`) opens at its end, also when it is hundreds of MB, and follows what is added until you scroll up. ERROR and WARN lines are coloured; the filter keeps the lines that hold its text, Enter goes to the next error. | Open it as any file; Ctrl+F filters |
 | Stack frames | `at a.b.C.m(C.java:123)` opens `C.java` at line 123, found by its package path in this repository and the ones around it. A JDK or library frame says it is not in these repositories. | Click it in a log; Ctrl+B on it in the viewer; in a terminal select it and run "Open stack frame from the terminal selection" from the palette |
@@ -24,14 +24,14 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, without submitting it. | N, then Send review |
 | Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Double-click opens a file in a viewer tab; right-click for a menu: open, copy path or relative path, send to Claude, copy the file or folder itself, show in Explorer (Finder), open a terminal there, delete to the Recycle Bin (Trash) after asking |
 | Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. A root in a git repository shows its branch; a plain folder says "no git". | "+ Add folder" in the panel's header |
-| Find file | By part of the name, its capitals (`FTO`), or `folder/name`. In all folders (the space's and the ones added to the Files panel), this folder, or one chosen; ↑ Up widens to the folder above, which takes in the folders beside it. | Shift twice, or Ctrl+Shift+G; Tab changes the folders, Alt+↑ widens; "Find file here" on a folder in the Files panel |
+| Find file | By part of the name, its capitals (`FTO`), or `folder/name`. In all folders (the space's and the ones added to the Files panel) or one chosen; ↑ Up widens to the folder above, which takes in the folders beside it. | Shift twice, or Ctrl+Shift+G; Tab changes the folders, Alt+↑ widens; "Find file here" on a folder in the Files panel |
 | Find in files | Text search: `git grep` in repositories, `rg` (else `grep`) in the rest. It starts from the row clicked last in the Files panel: a file's folder, a folder's parent (the folder and the ones beside it), a root; with nothing clicked, in all folders. Enter opens the file at the line. | Ctrl+Shift+F (also in a terminal) or Ctrl+Shift+S; "Find in files here" in the Files panel |
 | Find in the terminal | Herdr's find bar for the terminal's screen and scrollback, moved from Ctrl+Shift+F. | Ctrl+F in a terminal |
 | Recent files | The files opened and written last. Enter goes back to the previous one. | Ctrl+Shift+R |
 | Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the session. The details list reset times, sessions and tokens, and the kit's installed version with a link to its releases. | Click the chip left of Files |
 
-The three dialogs search this repository, all repositories around it, or one chosen from a side panel (Tab changes the
-scope). Send to Claude puts `path:12-30` into the prompt of the agent's terminal without submitting it.
+Find file and Find in files search all the space's folders or one chosen from a side panel (Tab changes the folders,
+Alt+↑ widens). Send to Claude puts `path:12-30` into the prompt of the agent's terminal without submitting it.
 
 | | |
 |---|---|
@@ -99,8 +99,8 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
   still while no session works. They are kept in `<claude home>/run/herdr-usage/`.
 - Tokens are added up from Claude Code's session transcripts on this computer. Their format is not a promised
   interface, so a Claude Code update may break the count. The limits do not depend on it.
-- "All folders" starts from the folder that holds the repositories around the current one (one or two folders up,
-  preferring one with a `CLAUDE.md` or `AGENTS.md`), else the terminal's folder, and adds the Files panel's folders.
+- "All folders" are the terminal's folder (its whole repository when it is in one) and the folders added to the Files
+  panel.
   A repository is listed with git, so `.gitignore` holds. The rest is walked without hidden folders and build or
   dependency folders (`node_modules`, `target`, `build`, `dist`, `out`, `venv`), up to 20,000 files a folder. On
   Windows the walk uses Git for Windows' own `find` and `grep`; in a space on another machine it runs there.
