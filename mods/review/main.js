@@ -445,7 +445,7 @@ export default class Review extends View {
     return h_flex().h(FILE_ROW).flex_none().pl(18).pr(10).gap(6).items_center().rounded(5).text_size(12.5)
       .when(sel, el => el.bg(t.selected))
       .child(div().w(12).flex_none().text_color(t.ansi2).child(f.viewed ? "✓" : ""))
-      .child(div().w(12).flex_none().text_size(11).text_color(color).child(f.status === "?" ? "U" : f.status))
+      .child(div().w(12).flex_none().text_size(11).text_color(color).child(f.status === "?" ? "A" : f.status))
       .child(div().flex_1().min_w(0).truncate().text_color(f.viewed ? t.dim : t.foreground).child(r.name))
       .when(f.add > 0, el => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
       .when(f.del > 0, el => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));

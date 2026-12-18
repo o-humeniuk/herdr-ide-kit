@@ -142,7 +142,8 @@ async function repoOf(top, on) {
 }
 // A root row with its branch line under the path.
 const ROOT_H = 54;
-const markOf = xy => xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
+// The letters of Herdr's own Changes panel: U a conflict, D deleted, A new (untracked too), else M.
+const markOf = xy => xy.includes("U") || xy === "AA" || xy === "DD" ? "U" : xy.includes("D") ? "D" : xy === "??" || xy.includes("A") ? "A" : "M";
 // The folders added to the panel belong to the space and are kept under its id. Up to 1.2.2 they were kept under the
 // space's start folder, which several spaces can have: such a list is what the space's own list starts from.
 const project = () => spaces().find(s => s.active)?.id ?? "";
