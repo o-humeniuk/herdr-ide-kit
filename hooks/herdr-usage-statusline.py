@@ -8,7 +8,6 @@ run with the same input, so its line still shows.
 """
 import json
 import os
-import subprocess
 import sys
 import time
 
@@ -16,11 +15,63 @@ SESSIONS = 12          # the sessions kept, newest first
 SESSION_AGE = 2 * 86400
 
 
+def locked(target, change):
+    """Runs change() holding <target>.lock, so hooks of agents working at once do not overwrite each other's entries."""
+    lock, fd = target + ".lock", None
+    for _ in range(200):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except (FileExistsError, PermissionError):
+            try:
+                if time.time() - os.path.getmtime(lock) > 5:
+                    os.remove(lock)  # left behind by a run that was stopped
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.005)
+        except OSError:
+            break
+    # Without the lock after a second, write anyway: an entry that may be lost beats none.
+    try:
+        change()
+    finally:
+        if fd is not None:
+            os.close(fd)
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
+
+
+def write_json(target, data):
+    """Writes through a temporary file and replaces target, retrying while a reader holds it (Windows refuses then)."""
+    tmp = "%s.%d.tmp" % (target, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        for attempt in range(25):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError:
+                if attempt == 24:
+                    raise
+                time.sleep(0.02)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def save(event):
     home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     folder = os.path.join(home, "run", "herdr-usage")
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, "status.json")
+    locked(target, lambda: merge(target, event))
+
+
+def merge(target, event):
     try:
         with open(target, encoding="utf-8") as f:
             old = json.load(f)
@@ -54,18 +105,12 @@ def save(event):
             "cwd": part("workspace").get("current_dir") or event.get("cwd"),
             "project": part("workspace").get("project_dir"),
             "context": part("context_window").get("used_percentage"),
+            "terminal": os.environ.get("HC_TERMINAL_ID"),
         }
     fresh = sorted(((k, v) for k, v in sessions.items() if isinstance(v, dict) and now - (v.get("at") or 0) < SESSION_AGE * 1000),
                    key=lambda kv: -kv[1]["at"])[:SESSIONS]
 
-    tmp = "%s.%d.tmp" % (target, os.getpid())
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"at": at, "rate_limits": limits, "sessions": dict(fresh)}, f)
-        os.replace(tmp, target)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    write_json(target, {"at": at, "rate_limits": limits, "sessions": dict(fresh)})
 
 
 def main():
@@ -81,6 +126,7 @@ def main():
             with open(sys.argv[2], encoding="utf-8") as f:
                 command = f.read().strip()
             if command:
+                import subprocess  # only here: the import costs some 9 ms on every status line refresh
                 done = subprocess.run(command, shell=True, input=raw, stdout=subprocess.PIPE, timeout=10)
                 sys.stdout.buffer.write(done.stdout)
         except Exception:

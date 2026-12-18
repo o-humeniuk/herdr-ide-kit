@@ -50,8 +50,11 @@ export function session(s = status) {
   const list = Object.values(s?.sessions ?? {}).filter(x => x && typeof x.at === "number");
   if (!list.length) return null;
   const norm = p => (p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  let cwd = "";
-  try { cwd = norm(focused()?.cwd); } catch { }
+  let cwd = "", terminal = null;
+  try { cwd = norm(focused()?.cwd); terminal = focused()?.terminal ?? null; } catch { }
+  // The session of the focused agent's terminal (the status line records it), else the latest one in its folder.
+  const mine = terminal ? list.filter(x => x.terminal === terminal) : [];
+  if (mine.length) return mine.reduce((a, b) => b.at > a.at ? b : a);
   const here = cwd ? list.filter(x => norm(x.cwd) === cwd || norm(x.project) === cwd) : [];
   return (here.length ? here : list).reduce((a, b) => b.at > a.at ? b : a);
 }

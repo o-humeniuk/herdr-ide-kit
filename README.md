@@ -28,7 +28,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Find in files | Text search: `git grep` in repositories, `rg` (else `grep`) in the rest. It starts from the row clicked last in the Files panel: a file's folder, a folder's parent (the folder and the ones beside it), a root; with nothing clicked, in all folders. Enter opens the file at the line. | Ctrl+Shift+F (also in a terminal) or Ctrl+Shift+S; "Find in files here" in the Files panel |
 | Find in the terminal | Herdr's find bar for the terminal's screen and scrollback, moved from Ctrl+Shift+F. | Ctrl+F in a terminal |
 | Recent files | The files opened and written last. Enter goes back to the previous one. | Ctrl+Shift+R |
-| Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the session. The details list reset times, sessions and tokens, and the kit's installed version with a link to its releases. | Click the chip left of Files |
+| Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the focused agent's session (else the latest one in its folder). The details list reset times, sessions and tokens, and the kit's installed version with a link to its releases. | Click the chip left of Files |
 
 Find file and Find in files search all the space's folders or one chosen from a side panel (Tab changes the folders,
 Alt+↑ widens). Send to Claude puts `path:12-30` into the prompt of the agent working in that folder (else the one that changed last)

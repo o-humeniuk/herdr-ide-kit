@@ -10,6 +10,54 @@ MAX_AGE_MS = 24 * 60 * 60 * 1000
 NEW_MS = 30 * 60 * 1000
 
 
+def locked(target, change):
+    """Runs change() holding <target>.lock, so hooks of agents working at once do not overwrite each other's entries."""
+    lock, fd = target + ".lock", None
+    for _ in range(200):
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except (FileExistsError, PermissionError):
+            try:
+                if time.time() - os.path.getmtime(lock) > 5:
+                    os.remove(lock)  # left behind by a run that was stopped
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.005)
+        except OSError:
+            break
+    # Without the lock after a second, write anyway: an entry that may be lost beats none.
+    try:
+        change()
+    finally:
+        if fd is not None:
+            os.close(fd)
+            try:
+                os.remove(lock)
+            except OSError:
+                pass
+
+
+def write_json(target, data):
+    """Writes through a temporary file and replaces target, retrying while a reader holds it (Windows refuses then)."""
+    tmp = "%s.%d.tmp" % (target, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        for attempt in range(25):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError:
+                if attempt == 24:
+                    raise
+                time.sleep(0.02)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def main():
     try:
         event = json.load(sys.stdin)
@@ -29,6 +77,10 @@ def main():
     folder = os.path.join(os.path.expanduser("~"), ".claude", "run", "herdr-recent")
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, "recent.json")
+    locked(target, lambda: record(target, path, created))
+
+
+def record(target, path, created):
     now = int(time.time() * 1000)
     try:
         with open(target, encoding="utf-8") as f:
@@ -44,11 +96,12 @@ def main():
             kept.append(e)
         elif e.get("kind", "new") == "new" and now - e.get("at", 0) < NEW_MS:
             kind = "new"
-    kept.append({"path": path, "at": now, "kind": kind})
-    tmp = "%s.%d.tmp" % (target, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(kept[-KEEP:], f)
-    os.replace(tmp, target)
+    entry = {"path": path, "at": now, "kind": kind}
+    # The Herdr terminal of the agent that wrote it, so a view can tell agents apart.
+    if os.environ.get("HC_TERMINAL_ID"):
+        entry["terminal"] = os.environ["HC_TERMINAL_ID"]
+    kept.append(entry)
+    write_json(target, kept[-KEEP:])
 
 
 if __name__ == "__main__":
