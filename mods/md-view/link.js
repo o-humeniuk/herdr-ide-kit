@@ -1,7 +1,7 @@
 // Ctrl+click on a path in a terminal: a file opens as a tab beside that terminal's tabs, at the line of "path:12", as
 // from the Files panel; a folder opens in the system's file manager. What the viewer cannot show goes to the system's
 // program for it.
-import { exec, readTextFile, window } from "herdr";
+import { exec, readTextFile, settings, window } from "herdr";
 import { openFile } from "./open.js";
 
 const SYSTEM = /\.(png|jpe?g|gif|bmp|ico|webp|tiff?|psd|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|zip|7z|rar|gz|tgz|bz2|xz|tar|jar|war|ear|exe|msi|dll|so|dylib|class|mp3|wav|flac|ogg|mp4|mkv|avi|mov|webm|woff2?|ttf|otf|eot|sqlite|db)$/i;
@@ -14,6 +14,17 @@ async function showFolder(path) {
   if (window()?.platform === "windows") return "pass";
   try { await exec(window()?.platform === "macos" ? "open" : "xdg-open", [path], { timeout: 10000 }); return "handled"; }
   catch { return "pass"; }
+}
+
+// A folder in the file manager, started here. With WSL on, programs run in the distro: Explorer is reached by its .exe
+// name, and a Linux path is turned into one it can open (\\wsl.localhost\...) by wslpath, in the same process.
+function openFolder(path) {
+  const platform = window()?.platform;
+  const windowsPath = /^[a-z]:[\\/]/i.test(path);
+  if (platform === "windows" && settings()?.wsl && !windowsPath)
+    return exec("sh", ["-c", 'exec explorer.exe "$(wslpath -w "$1")"', "folder", path], { timeout: 10000 });
+  if (platform === "windows") return exec("explorer.exe", [path.replace(/\//g, "\\")], { timeout: 10000 });
+  return exec(platform === "macos" ? "open" : "xdg-open", [path], { timeout: 10000 });
 }
 
 // Herdr reads no folder: that is how one is told from a file, without starting a process. Other errors are
@@ -51,10 +62,7 @@ export async function handleLink({ link, source }) {
   if (kind === "folder") {
     if (!cut) return showFolder(path);
     // Herdr's opener would get the uncut text, so a cut folder is opened here, on Windows behind Herdr's window.
-    const platform = window()?.platform;
-    const [program, arg] = platform === "windows" ? ["explorer.exe", path.replace(/\//g, "\\")]
-      : [platform === "macos" ? "open" : "xdg-open", path];
-    try { await exec(program, [arg], { timeout: 10000 }); } catch {}
+    try { await openFolder(path); } catch {}
     return "handled";
   }
   if (kind === "missing" && !TEXT.test(path)) return "pass";
