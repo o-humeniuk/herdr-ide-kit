@@ -3,6 +3,7 @@
 // - text-find, "text": find text in files with git grep; Enter opens the file at the line.
 // - recent-files, "recent": the files opened and written last; Enter goes back to the one before.
 // Searches git repositories: the one of the space's terminal, all the repositories around it, or one chosen from them.
+// In a space on another machine (a space's `machine`) git runs there, and files open in the viewer from there.
 // Covered are tracked files, new files, and files kept out by .git/info/exclude.
 // A dialog in the middle of the window, opened by `mod.open:<mod>` (keys.json) or the command palette.
 
@@ -28,8 +29,9 @@ const lastPart = path => path.slice(path.lastIndexOf("/") + 1);
 // What was listed before, shown at once the next time and then refreshed: scope -> { top, repos, files }, folder -> its repositories.
 const CACHE = new Map(), AROUND = new Map();
 
-async function git(args, cwd) {
-  const r = await exec("git", ["-c", "core.quotepath=false", ...args], { cwd, timeout: 30000 }).catch(() => null);
+// `on`: the machine, null for this computer.
+async function git(args, cwd, on) {
+  const r = await exec("git", ["-c", "core.quotepath=false", ...args], { cwd, on, timeout: 30000 }).catch(() => null);
   return r && r.code === 0 ? r.stdout : null;
 }
 const list = out => (out ?? "").split("\0").filter(Boolean);
@@ -40,14 +42,26 @@ function startFolder() {
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
   const tabs = new Set((space?.tabs ?? []).map(t => t.id));
   const cwd = pane?.cwd || f?.cwd || panes().find(p => tabs.has(p.tab) && p.terminal && p.cwd)?.cwd || space?.folder || null;
-  return { cwd: cwd ? slash(cwd) : null, space: space?.id, remote: !!space?.machine };
+  return { cwd: cwd ? slash(cwd) : null, space: space?.id, on: space?.machine ?? null };
+}
+
+// A machine's home folder, asked once (only finished answers are kept: copies of a mod share this module).
+const HOMES = new Map();
+async function homeOf(on) {
+  if (!on) return slash(home());
+  if (HOMES.has(on)) return HOMES.get(on);
+  const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 15000 }).catch(() => null);
+  const found = r && r.code === 0 && r.stdout ? slash(r.stdout) : null;
+  if (found) HOMES.set(on, found);
+  return found;
 }
 
 // Git repositories directly in a folder or one level below.
-async function reposUnder(folder) {
-  if (window()?.platform !== "windows") {
+// Another machine is taken to be a Unix one (ssh machines are).
+async function reposUnder(folder, on) {
+  if (on || window()?.platform !== "windows") {
     const script = 'for d in "$1"/*/ "$1"/*/*/; do [ -e "$d.git" ] && printf "%s\\n" "${d%/}"; done';
-    const r = await exec("sh", ["-c", script, "repos", folder], { timeout: 30000 }).catch(() => null);
+    const r = await exec("sh", ["-c", script, "repos", folder], { on, timeout: 30000 }).catch(() => null);
     return r ? r.stdout.split("\n").map(l => slash(l.trim())).filter(Boolean) : [];
   }
   const quoted = folder.replace(/['‘’]/g, "''");
@@ -58,35 +72,38 @@ async function reposUnder(folder) {
 
 // The folder that holds the repositories around `top`: its parent or the folder above that, preferring one with a
 // CLAUDE.md or AGENTS.md. A drive's root and the home folder are never it. Null when there is none.
-async function workspace(top) {
-  const up = path => path.slice(0, path.lastIndexOf("/")), mine = slash(home()).toLowerCase();
+async function workspace(top, on) {
+  const up = path => path.slice(0, path.lastIndexOf("/")), mine = (await homeOf(on) ?? "").toLowerCase();
   const fits = path => path.includes("/") && path.toLowerCase() !== mine;
   const near = up(top), far = fits(near) ? up(near) : "";
   const around = [far, near].filter(fits);
   for (const folder of around)
-    for (const mark of ["CLAUDE.md", "AGENTS.md"]) if (await readTextFile(`${folder}/${mark}`).catch(() => null) !== null) return folder;
+    for (const mark of ["CLAUDE.md", "AGENTS.md"]) if (await readTextFile(`${folder}/${mark}`, { on }).catch(() => null) !== null) return folder;
   return around[0] ?? null;
 }
 
 // Where a folder stands: its own repository (`top`), the folder holding the repositories around it (`root`), and those.
 // Looking takes seconds, so the last answer is used at once (kept across restarts too) and looked up again behind it
 // when it is over ten minutes old.
-async function around(cwd) {
-  let known = AROUND.get(cwd);
-  if (!known) try { known = JSON.parse(localStorage.getItem(`around:${cwd}`) ?? "null"); if (known) AROUND.set(cwd, known); } catch { known = null; }
-  if (!known) return lookAround(cwd);
-  if (Date.now() - known.at > 10 * 60 * 1000 && !known.looking) { known.looking = true; lookAround(cwd).catch(() => { known.looking = false; }); }
+// A folder's key in these lists: the folder, and its machine when not this computer.
+const placeKey = (cwd, on) => on ? `${on}|${cwd}` : cwd;
+async function around(cwd, on) {
+  const key = placeKey(cwd, on);
+  let known = AROUND.get(key);
+  if (!known) try { known = JSON.parse(localStorage.getItem(`around:${key}`) ?? "null"); if (known) AROUND.set(key, known); } catch { known = null; }
+  if (!known) return lookAround(cwd, on);
+  if (Date.now() - known.at > 10 * 60 * 1000 && !known.looking) { known.looking = true; lookAround(cwd, on).catch(() => { known.looking = false; }); }
   return known;
 }
-async function lookAround(cwd) {
-  const found = (await git(["rev-parse", "--show-toplevel"], cwd))?.trim(), top = found ? slash(found) : null;
-  const root = top ? await workspace(top) : cwd, here = top?.toLowerCase();
-  let repos = root ? (await reposUnder(root)).map(r => ({ top: r, prefix: r.slice(root.length + 1) + "/", here: r.toLowerCase() === here })) : [];
+async function lookAround(cwd, on) {
+  const found = (await git(["rev-parse", "--show-toplevel"], cwd, on))?.trim(), top = found ? slash(found) : null;
+  const root = top ? await workspace(top, on) : cwd, here = top?.toLowerCase();
+  let repos = root ? (await reposUnder(root, on)).map(r => ({ top: r, prefix: r.slice(root.length + 1) + "/", here: r.toLowerCase() === here, on })) : [];
   // A repository that the folder around it does not list stands alone.
   if (top && !repos.some(r => r.here)) repos = [];
   const out = { at: Date.now(), top, root: repos.length ? root : null, repos };
-  AROUND.set(cwd, out);
-  try { localStorage.setItem(`around:${cwd}`, JSON.stringify(out)); } catch { /* kept in memory only */ }
+  AROUND.set(placeKey(cwd, on), out);
+  try { localStorage.setItem(`around:${placeKey(cwd, on)}`, JSON.stringify(out)); } catch { /* kept in memory only */ }
   return out;
 }
 
@@ -103,9 +120,9 @@ const entry = (top, rel, prefix, base) => {
 // One repository's file names as git prints them. `more`: the files .git/info/exclude keeps out (notes, plans,
 // drafts) instead of the tracked and new ones: slower, so it comes second.
 async function repoList(repo, more) {
-  if (!more) return await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], repo.top) ?? "";
-  const exclude = (await git(["rev-parse", "--git-path", "info/exclude"], repo.top))?.trim();
-  return exclude ? await git(["ls-files", "-z", "--others", "--ignored", `--exclude-from=${exclude}`], repo.top) ?? "" : "";
+  if (!more) return await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], repo.top, repo.on) ?? "";
+  const exclude = (await git(["rev-parse", "--git-path", "info/exclude"], repo.top, repo.on))?.trim();
+  return exclude ? await git(["ls-files", "-z", "--others", "--ignored", `--exclude-from=${exclude}`], repo.top, repo.on) ?? "" : "";
 }
 // The folders .git/info/exclude keeps out, as git pathspecs for a text search: "docs/plans", or the top folder when it
 // holds many. Build output and dependencies are left alone even when listed there.
@@ -128,10 +145,10 @@ function keptOut(text) {
 // Kept per repository for a while: listing the kept-out files takes longer than searching them.
 const KEPT = new Map();
 async function keptOutOf(repo) {
-  const known = KEPT.get(repo.top);
+  const known = KEPT.get(placeKey(repo.top, repo.on));
   if (known && Date.now() - known.at < 120000) return known.specs;
   const specs = keptOut(await repoList(repo, true));
-  KEPT.set(repo.top, { at: Date.now(), specs });
+  KEPT.set(placeKey(repo.top, repo.on), { at: Date.now(), specs });
   return specs;
 }
 
@@ -245,8 +262,9 @@ export default class FileFind extends View {
     this.repoInput.on("submit", (_e, cx) => this.choose(this.repoRows()[this.repoAt], cx));
     this.where = startFolder();
     // { kind: "one" | "all" | "repo", repo }: this repository, all around it, or a chosen one. Remembered between openings.
+    // A chosen repository holds only on its own machine.
     const saved = shared("file-find.scope");
-    this.scope = saved?.kind === "all" || (saved?.kind === "repo" && saved.repo) ? saved : { kind: "one" };
+    this.scope = saved?.kind === "all" || (saved?.kind === "repo" && saved.repo && (saved.on ?? null) === this.where.on) ? saved : { kind: "one" };
     this.input = InputState.new({ placeholder: LABEL.hint });
     this.input.on("change", (_e, cx) => {
       const value = this.input.value();
@@ -284,11 +302,10 @@ export default class FileFind extends View {
 
   // Lists the files of the scope: at once from the last listing, then again from disk.
   async index(cx) {
-    const { cwd, remote } = this.where, turn = ++this.turn, stale = () => turn !== this.turn;
+    const { cwd, on } = this.where, turn = ++this.turn, stale = () => turn !== this.turn;
     const say = text => { this.state = text; cx.notify(); };
-    if (remote) return say("This space is on another machine: file search works on this computer only");
     if (!cwd) return say("No folder to search: open a terminal in a project first");
-    const scope = this.scope, key = `${scope.kind}|${scope.kind === "repo" ? scope.repo : cwd}`, cached = CACHE.get(key);
+    const scope = this.scope, key = `${scope.kind}|${placeKey(scope.kind === "repo" ? scope.repo : cwd, on)}`, cached = CACHE.get(key);
     const use = files => { this.files = files; this.pools = []; this.state = files.length ? "" : "No files here"; this.search(cx); };
     if (cached) {
       this.top = cached.top; this.repos = cached.repos;
@@ -298,17 +315,17 @@ export default class FileFind extends View {
     } else if (MODE === "file") { this.files = []; this.pools = []; this.found = []; this.total = 0; say("Looking for files…"); }
     else { this.textRepos = null; this.hits = []; this.total = 0; say("Looking for repositories…"); }
     let repos, root = null;
-    if (scope.kind === "repo") repos = [{ top: scope.repo, prefix: "", here: false }];
+    if (scope.kind === "repo") repos = [{ top: scope.repo, prefix: "", here: false, on }];
     else {
       // This repository alone needs no look around it, which takes seconds. A folder that is not a repository
       // is searched as the repositories in it.
-      const found = scope.kind === "one" ? (await git(["rev-parse", "--show-toplevel"], cwd))?.trim() : null;
+      const found = scope.kind === "one" ? (await git(["rev-parse", "--show-toplevel"], cwd, on))?.trim() : null;
       if (stale()) return;
-      if (found) repos = [{ top: slash(found), prefix: "", here: true }];
+      if (found) repos = [{ top: slash(found), prefix: "", here: true, on }];
       else {
-        const place = await around(cwd);
+        const place = await around(cwd, on);
         if (stale()) return;
-        repos = place.repos.length ? place.repos : place.top ? [{ top: place.top, prefix: "", here: true }] : [];
+        repos = place.repos.length ? place.repos.map(r => ({ ...r, on })) : place.top ? [{ top: place.top, prefix: "", here: true, on }] : [];
         if (repos.length > 1) root = place.root;
       }
     }
@@ -348,14 +365,18 @@ export default class FileFind extends View {
     use(files);
   }
 
-  // With nothing typed: the files open in viewer tabs, then the ones Claude Code wrote last.
+  // With nothing typed: the files open in viewer tabs, then the ones Claude Code wrote last; those of the space's
+  // machine only (md-view's .machines says where a tab's file is; its history is this computer's).
   async loadRecent() {
-    const out = new Map(), add = (path, note) => { const abs = slash(path); if (!out.has(abs.toLowerCase())) out.set(abs.toLowerCase(), { abs, note }); };
-    const viewer = shared("md-view") ?? {}, open = new Set(Object.values(viewer.files ?? {}).map(p => slash(p).toLowerCase()));
-    for (const path of viewer.history ?? []) add(path, open.has(slash(path).toLowerCase()) ? "open" : "");
-    for (const path of Object.values(viewer.files ?? {})) add(path, "open");
+    const on = this.where.on, out = new Map(), add = (path, note) => { const abs = slash(path); if (!out.has(abs.toLowerCase())) out.set(abs.toLowerCase(), { abs, note }); };
+    const viewer = shared("md-view") ?? {};
+    const tabs = Object.entries(viewer.files ?? {}).filter(([tab]) => (viewer.machines?.[tab] ?? null) === on).map(([, path]) => path);
+    const open = new Set(tabs.map(p => slash(p).toLowerCase()));
+    if (!on) for (const path of viewer.history ?? []) add(path, open.has(slash(path).toLowerCase()) ? "open" : "");
+    for (const path of tabs) add(path, "open");
     try {
-      const wrote = JSON.parse(await readTextFile(`${home()}/.claude/run/herdr-recent/recent.json`) ?? "[]");
+      const where = await homeOf(on);
+      const wrote = where ? JSON.parse(await readTextFile(`${where}/.claude/run/herdr-recent/recent.json`, { on }) ?? "[]") : [];
       for (const r of wrote.slice().reverse()) if (r?.path) add(r.path, r.kind === "edit" ? "edited" : "new");
     } catch { /* no list yet */ }
     this.recent = [...out.values()].slice(0, MODE === "recent" ? 50 : 30).map(({ abs, note }) => {
@@ -438,7 +459,7 @@ export default class FileFind extends View {
           const outs = await Promise.all(part.map(async repo => {
             const specs = more ? await keptOutOf(repo) : null;
             if (more && !specs.length) return "";
-            return git(more ? [...args, "--no-exclude-standard", "-e", q, "--", ...specs] : [...args, "-e", q], repo.top);
+            return git(more ? [...args, "--no-exclude-standard", "-e", q, "--", ...specs] : [...args, "-e", q], repo.top, repo.on);
           }));
           if (stale()) return;
           part.forEach((repo, n) => take(repo, outs[n], more));
@@ -477,7 +498,7 @@ export default class FileFind extends View {
     this.picking = true; this.repoQuery = ""; this.repoAt = 0;
     this.repoInput.set_value(""); this.repoInput.focus();
     cx.spawn(async cx => {
-      const place = this.where.cwd ? await around(this.where.cwd) : null;
+      const place = this.where.cwd ? await around(this.where.cwd, this.where.on) : null;
       this.choices = place?.repos ?? [];
       // The chosen repository under the pointer, else this one.
       const now = (this.scope.kind === "repo" ? this.scope.repo : place?.top)?.toLowerCase();
@@ -495,7 +516,7 @@ export default class FileFind extends View {
   }
 
   choose(repo, cx) {
-    if (repo) this.setScope({ kind: "repo", repo: repo.top }, cx);
+    if (repo) this.setScope({ kind: "repo", repo: repo.top, on: this.where.on }, cx);
   }
 
   // Tab: this repository, all of them, then the panel to choose one from.
@@ -510,7 +531,7 @@ export default class FileFind extends View {
 
   open(row) {
     this.close();
-    openFile(row.e.abs, this.where.space, row.line);
+    openFile(row.e.abs, this.where.space, row.line, this.where.on ?? undefined);
   }
 
   moveRepo(by) {
