@@ -92,10 +92,13 @@ else
 fi`;
 // $1 the folder, $2 the text, $3 "-i" or "", $4 "-w" or "", $5 lines per file, $6 lines in all, then the repositories.
 // The first line says which tool answered: rg prints path NUL line:column:text, grep path NUL line:text.
-const GREP = `PATH=/usr/bin:/bin:$PATH; cd "$1" 2>/dev/null || exit 3; q=$2; ci=$3; w=$4; per=$5; max=$6; shift 6; n=$#; i=0
+const GREP = `PATH=/usr/bin:/bin:$PATH; cd "$1" 2>/dev/null || exit 3; q=$2; ci=$3; w=$4; per=$5; max=$6; prefer=$7; shift 7; n=$#; i=0
 if command -v rg >/dev/null 2>&1; then
   while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" -g "!/$s/"; i=$((i+1)); done
   echo rg; rg --no-heading --with-filename -n --column -F -0 --no-messages --max-count="$per" $ci $w -g '!{${SKIP.join(",")}}/' "$@" -e "$q" . | head -n "$max"
+elif [ "$prefer" = git ]; then
+  while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" ":(exclude,literal)$s"; i=$((i+1)); done
+  echo git; git -c core.quotepath=false grep --no-index -n --column -I -z --no-color -F --max-count="$per" $ci $w -e "$q" -- . ':(exclude,glob)**/.*/**' ${SKIP.map(n => `':(exclude,glob)**/${n}/**'`).join(" ")} "$@" 2>/dev/null | head -n "$max"
 else
   while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" --exclude-dir="\${s##*/}"; i=$((i+1)); done
   echo grep; grep -rnIF -Z --max-count="$per" $ci $w --exclude-dir='.?*' ${SKIP.map(n => `--exclude-dir=${n}`).join(" ")} "$@" -e "$q" . 2>/dev/null | head -n "$max"
@@ -120,16 +123,41 @@ async function gitGrep(args, cwd, on) {
   return r && r.code === 0 ? r.stdout : null;
 }
 
+// A repository's lines. On Windows, where opening files is what costs: the index for every file that git status calls
+// unchanged (some four times faster on 60,000 files), and the changed and new files from disk, first. Elsewhere, or
+// with many changed files, the work tree as a whole: on Linux reading it beats unpacking every file from the index.
+// `args`: git grep's options without --untracked.
+async function repoGrep(repo, args, q) {
+  const whole = () => gitGrep([...args, "--untracked", "-e", q], repo.top, repo.on);
+  if (repo.on || window()?.platform !== "windows" || settings()?.wsl) return whole();
+  const [index, status] = await Promise.all([
+    gitGrep([...args, "--cached", "-e", q], repo.top, repo.on),
+    git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], repo.top, repo.on)]);
+  if (index === null || status === null) return whole();
+  const changed = new Map(list(status).map(e => [e.slice(3), e[0] === "D" || e[1] === "D"]));
+  if (!changed.size) return index;
+  if (changed.size > 200) return whole();
+  const live = [...changed].filter(([, gone]) => !gone).map(([path]) => path);
+  const disk = live.length ? await gitGrep(["--literal-pathspecs", ...args, "--untracked", "-e", q, "--", ...live], repo.top, repo.on) : "";
+  const kept = index.split("\n").filter(rec => rec && !changed.has(rec.slice(0, rec.indexOf("\0"))));
+  return [...(disk ?? "").split("\n").filter(Boolean), ...kept].join("\n");
+}
+
 async function walkGrep(source, q, flags) {
   const sh = await shell(source.on);
   if (!sh) return "";
-  const args = [source.top, q, flags.ci ? "-i" : "", flags.word ? "-w" : "", String(PER_FILE), String(TEXT_MAX)];
+  // On Windows Git's own grep reads a folder some ten times faster than the grep that comes with it (9.4 s against 0.97 s
+  // on 25,000 files), as rg would.
+  const prefer = !source.on && window()?.platform === "windows" && !settings()?.wsl ? "git" : "";
+  const args = [source.top, q, flags.ci ? "-i" : "", flags.word ? "-w" : "", String(PER_FILE), String(TEXT_MAX), prefer];
   const r = await exec(sh, ["-c", GREP, "grep", ...args, ...source.skip], { on: source.on, timeout: 30000 }).catch(() => null);
   if (!r) return "";
   const [tool, ...lines] = r.stdout.split("\n"), out = [];
   for (const raw of lines) {
     const line = raw.replace(/\r$/, ""), cut = line.indexOf("\0");
     if (cut < 0) continue;
+    // git grep prints path, line, column and text parted by NUL already.
+    if (tool.trim() === "git") { out.push(line); continue; }
     const path = line.slice(0, cut).replace(/^\.\//, ""), m = tool.trim() === "rg" ? /^(\d+):(\d+):(.*)$/s.exec(line.slice(cut + 1)) : /^(\d+):(.*)$/s.exec(line.slice(cut + 1));
     const NUL = "\u0000";
     if (m) out.push(tool.trim() === "rg" ? [path, m[1], m[2], m[3]].join(NUL) : [path, m[1], "1", m[2]].join(NUL));
@@ -563,7 +591,7 @@ export default class FileFind extends View {
       const stale = () => turn !== this.typed;
       if (stale()) return;
       const args = ["grep", "-n", "--column", "-I", "-z", "--no-color", "-F", `--max-count=${PER_FILE}`, ...(q === q.toLowerCase() ? ["-i"] : []),
-        ...(this.word ? ["-w"] : []), "--untracked"];
+        ...(this.word ? ["-w"] : [])];
       const hits = [], seen = new Set();
       const take = (repo, out, more) => {
         for (const record of (out ?? "").split("\n")) {
@@ -582,7 +610,7 @@ export default class FileFind extends View {
             const specs = more ? await keptOutOf(repo) : null;
             if (more && !specs.length) return "";
             if (repo.walk) return more ? "" : walkGrep(repo, q, { ci: q === q.toLowerCase(), word: this.word });
-            return gitGrep(more ? [...args, "--no-exclude-standard", "-e", q, "--", ...specs] : [...args, "-e", q], repo.top, repo.on);
+            return more ? gitGrep([...args, "--untracked", "--no-exclude-standard", "-e", q, "--", ...specs], repo.top, repo.on) : repoGrep(repo, args, q);
           }));
           if (stale()) return;
           part.forEach((repo, n) => take(repo, outs[n], more));
