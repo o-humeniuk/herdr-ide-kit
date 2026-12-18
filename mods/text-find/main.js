@@ -28,6 +28,14 @@ const LABEL = {
 }[MODE];
 const slash = path => path.replace(/\\/g, "/").replace(/\/+$/, "");
 const lastPart = path => path.slice(path.lastIndexOf("/") + 1);
+// A long path cut at its start, so the folders nearest the end stay readable: "…/data/app".
+const tail = (path, max = 56) => {
+  if (path.length <= max) return path;
+  const parts = path.split("/");
+  let out = parts.pop();
+  while (parts.length && out.length + parts[parts.length - 1].length + 3 <= max) out = `${parts.pop()}/${out}`;
+  return `…/${out}`;
+};
 // What was listed before, shown at once the next time and then refreshed: scope -> { top, repos, files }, folder -> its repositories.
 const CACHE = new Map();
 
@@ -334,9 +342,9 @@ export default class FileFind extends View {
     this.repoInput.on("submit", (_e, cx) => this.choose(this.repoRows()[this.repoAt], cx));
     this.where = startFolder();
     // { kind: "all" | "folder" | "repo", path, on }: all folders, or one chosen (`path`, on machine `on`). Remembered
-    // between openings; a chosen one holds only on its own machine. "one", the terminal's folder (its repository), only
-    // comes from a search handed over (go to declaration) and shows as the chosen folder.
-    const saved = shared("file-find.place");
+    // between openings, per space: a folder chosen in one space would hide the others' files. "one", the terminal's
+    // folder (its repository), only comes from a search handed over (go to declaration) and shows as the chosen folder.
+    const saved = (shared("file-find.places") ?? {})[this.where.space];
     this.scope = ["folder", "repo"].includes(saved?.kind) && saved.path && (saved.on ?? null) === this.where.on ? saved : { kind: "all" };
     this.input = InputState.new({ placeholder: LABEL.hint });
     this.input.on("change", (_e, cx) => {
@@ -579,7 +587,7 @@ export default class FileFind extends View {
 
   setScope(scope, cx) {
     this.picking = false;
-    this.scope = scope; setShared("file-find.place", scope);
+    this.scope = scope; setShared("file-find.places", { ...(shared("file-find.places") ?? {}), [this.where.space]: scope });
     this.input.focus();
     cx.spawn(async cx => { await this.index(cx); });
     cx.notify();
@@ -727,10 +735,14 @@ export default class FileFind extends View {
   render() {
     const t = theme(), rows = this.rows(), typed = !!this.query.trim(), kind = this.picking ? "pick" : this.scope.kind;
     const more = (this.folders ?? 1) - 1;
-    const place = `${this.top ?? this.where.cwd ?? ""}${more ? ` and ${more} added folder${more > 1 ? "s" : ""}` : ""}${this.repos > 1 ? ` · ${this.repos} repositories` : ""}`;
-    const count = rows.length ? (this.total > rows.length ? `first ${rows.length} of ${this.total}${this.more ? "+" : ""}` : `${this.total} found`) : "Nothing matches";
+    const place = `${tail(this.top ?? this.where.cwd ?? "")}${more ? ` and ${more} added folder${more > 1 ? "s" : ""}` : ""}${this.repos > 1 ? ` · ${this.repos} repositories` : ""}`;
+    // An empty result says where it looked and how to look wider.
+    const all = this.scope.kind === "all", top = this.top ?? this.scope.path ?? this.where.cwd ?? "", parent = top.includes("/") ? top.replace(/\/[^/]*$/, "") : "";
+    const nothing = all ? `Nothing in ${more ? "all folders" : lastPart(top) || "this folder"}`
+      : `Nothing in ${lastPart(top)} · Tab: all folders${parent && !/^[a-z]:$/i.test(parent) ? ` · Alt+↑: ${lastPart(parent) || "/"}` : ""}`;
+    const count = rows.length ? (this.total > rows.length ? `first ${rows.length} of ${this.total}${this.more ? "+" : ""}` : `${this.total} found`) : nothing;
     const note = this.state || (MODE === "text"
-      ? this.query.trim().length < 3 ? `Text in ${place}` : (this.word ? "Whole word · " : "") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`))
+      ? this.query.trim().length < 3 ? (typed ? "Type 3 letters or more" : `Text in ${place}`) : (this.word ? "Whole word · " : "") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`))
       : typed
         ? this.searching ? "Searching…" : count + (this.took === null ? "" : ` · ${this.took} ms`)
         : MODE === "recent" ? `${this.recent.length} recent files`
