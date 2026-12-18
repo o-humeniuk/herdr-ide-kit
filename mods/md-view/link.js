@@ -16,17 +16,49 @@ async function showFolder(path) {
   catch { return "pass"; }
 }
 
-export async function handleLink({ link, source }) {
-  const path = link.path;
-  if (!path || SYSTEM.test(path)) return "pass";
-  if (!TEXT.test(path)) {
-    // Herdr reads no folder: that is how one is told from a file, without starting a process.
-    let kind;
-    try { kind = (await readTextFile(path)) === null ? "missing" : "file"; }
-    catch (e) { kind = /not a regular file/i.test(String(e?.message ?? e)) ? "folder" : "file"; }
-    if (kind === "folder") return showFolder(path);
-    if (kind === "missing") return "pass";
+// Herdr reads no folder: that is how one is told from a file, without starting a process. Other errors are
+// "unreadable": on Windows also text with a colon after the name, which reads as an NTFS stream ("a.py:12 see").
+async function kindOf(path) {
+  try { return (await readTextFile(path)) === null ? "missing" : "file"; }
+  catch (e) { return /not a regular file/i.test(String(e?.message ?? e)) ? "folder" : "unreadable"; }
+}
+
+// Herdr's link can run on past a path into the words after it ("docs/notes.md is updated"), and the whole of it is
+// then missing. Cut it back at a space to the longest part that exists, without trailing punctuation, and take its
+// ":12" or ":12:5" as the line. Null when no part exists.
+async function cutPath(path) {
+  for (let at = path.lastIndexOf(" "), tries = 0; at > 0 && tries < 12; at = path.lastIndexOf(" ", at - 1), tries++) {
+    const text = path.slice(0, at).replace(/[\s.,;!?'"`)\]}>]+$/, "");
+    const m = /^(.+?):(\d+)(?::\d+)?:?$/.exec(text);
+    const part = m && !/^[a-z]$/i.test(m[1]) ? m[1] : text;
+    if (!part || /[\s:]$/.test(part)) continue;
+    const kind = await kindOf(part);
+    if (kind === "file" || kind === "folder") return { path: part, line: m ? Number(m[2]) : undefined, kind };
   }
-  openFile(path, source?.space, link.line);
+  return null;
+}
+
+export async function handleLink({ link, source }) {
+  let path = link.path, line = link.line, cut = false;
+  if (!path || SYSTEM.test(path)) return "pass";
+  let kind = TEXT.test(path) && !/\s/.test(path) ? "file" : await kindOf(path);
+  if ((kind === "missing" || kind === "unreadable") && /\s/.test(path)) {
+    const found = await cutPath(path);
+    if (found) { ({ path, line, kind } = found); cut = true; }
+  }
+  // As before: the viewer shows why a file it cannot read failed.
+  if (kind === "unreadable") kind = "file";
+  if (kind === "folder") {
+    if (!cut) return showFolder(path);
+    // Herdr's opener would get the uncut text, so a cut folder is opened here, on Windows behind Herdr's window.
+    const platform = window()?.platform;
+    const [program, arg] = platform === "windows" ? ["explorer.exe", path.replace(/\//g, "\\")]
+      : [platform === "macos" ? "open" : "xdg-open", path];
+    try { await exec(program, [arg], { timeout: 10000 }); } catch {}
+    return "handled";
+  }
+  if (kind === "missing" && !TEXT.test(path)) return "pass";
+  if (cut && SYSTEM.test(path)) return "pass";
+  openFile(path, source?.space, line);
   return "handled";
 }
