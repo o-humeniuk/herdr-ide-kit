@@ -11,7 +11,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, theme, props, home, closeOverlay, checking, shared, setShared, window, settings } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, theme, props, home, closeOverlay, checking, shared, setShared, window, settings, run } from "herdr";
 import { openFile } from "./open.js";
 import { fileType } from "./types.js";
 import { MODE } from "./mode.js";
@@ -23,7 +23,7 @@ const FIRST = 30, NEXT = 45;
 const TEXT_SHOWN = 120, PER_FILE = 20, TEXT_MAX = 600, AT_ONCE = 6;
 const LABEL = {
   file: { hint: "File name: part of it, its capitals (FTO), or folder/name", keys: "↑↓ choose · Enter open · Tab folders · Alt+↑ wider · Esc close" },
-  text: { hint: "Text to find in files (3 letters or more; capitals make it case-sensitive)", keys: "↑↓ choose · Enter open at the line · Tab folders · Alt+↑ wider · Esc close" },
+  text: { hint: "Text to find in files (3 letters or more)", keys: "↑↓ choose · Enter open at the match · Alt+C case · Alt+W words · Alt+X regex · Tab folders · Alt+↑ wider · Esc close" },
   recent: { hint: "Recent files: type to narrow them", keys: "↑↓ choose · Enter open · Esc close" },
 }[MODE];
 const slash = path => path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -92,16 +92,16 @@ else
 fi`;
 // $1 the folder, $2 the text, $3 "-i" or "", $4 "-w" or "", $5 lines per file, $6 lines in all, then the repositories.
 // The first line says which tool answered: rg prints path NUL line:column:text, grep path NUL line:text.
-const GREP = `PATH=/usr/bin:/bin:$PATH; cd "$1" 2>/dev/null || exit 3; q=$2; ci=$3; w=$4; per=$5; max=$6; prefer=$7; shift 7; n=$#; i=0
+const GREP = `PATH=/usr/bin:/bin:$PATH; cd "$1" 2>/dev/null || exit 3; q=$2; ci=$3; w=$4; per=$5; max=$6; prefer=$7; fx=$8; shift 8; n=$#; i=0; rf=; [ "$fx" = -F ] && rf=-F
 if command -v rg >/dev/null 2>&1; then
   while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" -g "!/$s/"; i=$((i+1)); done
-  echo rg; rg --no-heading --with-filename -n --column -F -0 --no-messages --max-count="$per" $ci $w -g '!{${SKIP.join(",")}}/' "$@" -e "$q" . | head -n "$max"
+  echo rg; rg --no-heading --with-filename -n --column $rf -0 --no-messages --max-count="$per" $ci $w -g '!{${SKIP.join(",")}}/' "$@" -e "$q" . | head -n "$max"
 elif [ "$prefer" = git ]; then
   while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" ":(exclude,literal)$s"; i=$((i+1)); done
-  echo git; git -c core.quotepath=false grep --no-index -n --column -I -z --no-color -F --max-count="$per" $ci $w -e "$q" -- . ':(exclude,glob)**/.*/**' ${SKIP.map(n => `':(exclude,glob)**/${n}/**'`).join(" ")} "$@" 2>/dev/null | head -n "$max"
+  echo git; git -c core.quotepath=false grep --no-index -n --column -I -z --no-color $fx --max-count="$per" $ci $w -e "$q" -- . ':(exclude,glob)**/.*/**' ${SKIP.map(n => `':(exclude,glob)**/${n}/**'`).join(" ")} "$@" 2>/dev/null | head -n "$max"
 else
   while [ "$i" -lt "$n" ]; do s=$1; shift; set -- "$@" --exclude-dir="\${s##*/}"; i=$((i+1)); done
-  echo grep; grep -rnIF -Z --max-count="$per" $ci $w --exclude-dir='.?*' ${SKIP.map(n => `--exclude-dir=${n}`).join(" ")} "$@" -e "$q" . 2>/dev/null | head -n "$max"
+  echo grep; grep -rnI $fx -Z --max-count="$per" $ci $w --exclude-dir='.?*' ${SKIP.map(n => `--exclude-dir=${n}`).join(" ")} "$@" -e "$q" . 2>/dev/null | head -n "$max"
 fi`;
 
 // A walked folder's files as git prints its own lists (NUL between them). "" when it cannot be walked.
@@ -143,13 +143,18 @@ async function repoGrep(repo, args, q) {
   return [...(disk ?? "").split("\n").filter(Boolean), ...kept].join("\n");
 }
 
+// Whether git grep -E would take the pattern, as near as JavaScript can tell.
+function validRegex(q) {
+  try { new RegExp(q); return true; } catch { return false; }
+}
+
 async function walkGrep(source, q, flags) {
   const sh = await shell(source.on);
   if (!sh) return "";
   // On Windows Git's own grep reads a folder some ten times faster than the grep that comes with it (9.4 s against 0.97 s
   // on 25,000 files), as rg would.
   const prefer = !source.on && window()?.platform === "windows" && !settings()?.wsl ? "git" : "";
-  const args = [source.top, q, flags.ci ? "-i" : "", flags.word ? "-w" : "", String(PER_FILE), String(TEXT_MAX), prefer];
+  const args = [source.top, q, flags.ci ? "-i" : "", flags.word ? "-w" : "", String(PER_FILE), String(TEXT_MAX), prefer, flags.regex ? "-E" : "-F"];
   const r = await exec(sh, ["-c", GREP, "grep", ...args, ...source.skip], { on: source.on, timeout: 30000 }).catch(() => null);
   if (!r) return "";
   const [tool, ...lines] = r.stdout.split("\n"), out = [];
@@ -386,12 +391,14 @@ export default class FileFind extends View {
     this.input.on("change", (_e, cx) => {
       const value = this.input.value();
       if (value === this.query) return; // set from code: the search is already under way
-      this.query = value; this.word = false; this.search(cx);
+      this.query = value; this.search(cx);
     });
     this.input.on("submit", () => { const row = this.rows()[this.at]; if (row) this.open(row); });
+    // Find in files' options (Alt+C, Alt+W, Alt+X) and text: the last search's, kept for the next opening.
+    const last = MODE === "text" && !checking() ? shared("file-find.last") ?? {} : {};
+    this.cased = Boolean(last.cased); this.word = Boolean(last.word); this.regex = Boolean(last.regex);
     // A search handed over by the viewer (go to declaration, find usages): { mode, query, from, scope, word, at },
-    // taken once while fresh. `word`: whole words only, until something else is typed.
-    this.word = false;
+    // taken once while fresh. `word`: whole words only.
     const start = shared("file-find.start");
     if (!checking() && start?.mode === MODE && Date.now() - start.at < 5000) {
       setShared("file-find.start", null);
@@ -400,8 +407,13 @@ export default class FileFind extends View {
       // A folder from the Files panel's menu: searched alone.
       if (start.folder) this.scope = { kind: "folder", path: slash(start.folder), on: this.where.on };
       this.query = start.query ?? ""; this.word = Boolean(start.word);
+      // A name handed over matches its case when it has capitals, and as plain text.
+      if (MODE === "text") { this.cased = this.query !== this.query.toLowerCase(); this.regex = false; }
       this.input.set_value(this.query);
     } else if (MODE === "text" && !checking()) {
+      // The last search, selected, so that typing replaces it; the viewer in front may hand over its selection instead.
+      this.offer(last.query ?? "");
+      if (shared("md-view")?.files?.[focused()?.tab]) cx.spawn(async cx => { await this.takeSelection(cx); });
       // Find in files starts from the row clicked last in this space's Files panel: the folder a file is in, the
       // folder above a folder (it and the ones beside it, never above its root), a root as it is.
       const p = shared("claude-files.picked");
@@ -581,17 +593,20 @@ export default class FileFind extends View {
   // files come first, then the folders .git/info/exclude keeps out. A newer key starts over.
   grep(cx) {
     const q = this.query.trim(), turn = ++this.typed, began = Date.now(), repos = this.textRepos;
+    const key = JSON.stringify([q, this.cased, this.word, this.regex]);
     this.at = 0; this.scroll.scroll_to_item(0);
-    if (q.length < 3 || !repos) { this.hits = []; this.total = 0; this.more = false; this.searching = false; this.took = null; this.searched = ""; cx.notify(); return; }
+    this.bad = this.regex && q.length >= 3 && !validRegex(q);
+    if (q.length < 3 || !repos || this.bad) { this.hits = []; this.total = 0; this.more = false; this.searching = false; this.took = null; this.searched = ""; cx.notify(); return; }
     // Back at the text whose lines are shown: nothing to ask again.
-    if (q === this.searched && this.word === this.searchedWord) { this.searching = false; cx.notify(); return; }
+    if (key === this.searched) { this.searching = false; cx.notify(); return; }
     this.searching = true; cx.notify();
     cx.spawn(async cx => {
       await cx.sleep(250);
       const stale = () => turn !== this.typed;
       if (stale()) return;
-      const args = ["grep", "-n", "--column", "-I", "-z", "--no-color", "-F", `--max-count=${PER_FILE}`, ...(q === q.toLowerCase() ? ["-i"] : []),
-        ...(this.word ? ["-w"] : [])];
+      const flags = { ci: !this.cased, word: this.word, regex: this.regex };
+      const args = ["grep", "-n", "--column", "-I", "-z", "--no-color", flags.regex ? "-E" : "-F", `--max-count=${PER_FILE}`,
+        ...(flags.ci ? ["-i"] : []), ...(flags.word ? ["-w"] : [])];
       const hits = [], seen = new Set();
       const take = (repo, out, more) => {
         for (const record of (out ?? "").split("\n")) {
@@ -609,7 +624,7 @@ export default class FileFind extends View {
           const outs = await Promise.all(part.map(async repo => {
             const specs = more ? await keptOutOf(repo) : null;
             if (more && !specs.length) return "";
-            if (repo.walk) return more ? "" : walkGrep(repo, q, { ci: q === q.toLowerCase(), word: this.word });
+            if (repo.walk) return more ? "" : walkGrep(repo, q, flags);
             return more ? gitGrep([...args, "--untracked", "--no-exclude-standard", "-e", q, "--", ...specs], repo.top, repo.on) : repoGrep(repo, args, q);
           }));
           if (stale()) return;
@@ -617,7 +632,8 @@ export default class FileFind extends View {
           show();
         }
       }
-      this.searching = false; this.searched = q; this.searchedWord = this.word; this.took = Date.now() - began;
+      this.searching = false; this.searched = key; this.took = Date.now() - began;
+      setShared("file-find.last", { query: q, cased: this.cased, word: this.word, regex: this.regex });
       show();
     });
   }
@@ -695,12 +711,43 @@ export default class FileFind extends View {
 
   close() { closeOverlay(props().overlay); }
 
+  // Puts text in the box, selected, as the query.
+  offer(text) {
+    this.query = text;
+    this.input.set_value(text);
+    this.input.set_selected_range({ start: 0, end: text.length });
+  }
+
+  toggle(name, cx) {
+    this[name] = !this[name];
+    this.input.focus();
+    this.search(cx);
+  }
+
+  // The selection (or the name under the caret) of the viewer in front, asked for when the dialog opens. Taken while
+  // the box still holds what the dialog put there.
+  async takeSelection(cx) {
+    const asked = Date.now(), offered = this.query;
+    run("md-view.selection");
+    for (let i = 0; i < 25; i++) {
+      await cx.sleep(20);
+      const got = shared("file-find.selection");
+      if (!got || got.at < asked) continue;
+      if (got.text && this.input.value() === offered) {
+        this.offer(got.text);
+        if (this.regex) this.regex = false; // a selection is meant as it is written
+        this.search(cx);
+      }
+      return;
+    }
+  }
+
   open(row) {
     this.close();
     // "Foo.java:120" in Find file: the name finds the file, the number is the line to open it at.
     const asked = MODE === "file" ? /:(\d+)$/.exec(this.query.trim()) : null;
-    // A hit of Find in files selects the text found, as typed (smart case as in the search).
-    const q = this.query.trim(), mark = MODE === "text" && row.line ? { find: q, ci: q === q.toLowerCase() } : undefined;
+    // A hit of Find in files selects the text found.
+    const q = this.query.trim(), mark = MODE === "text" && row.line ? { find: q, ci: !this.cased, re: this.regex } : undefined;
     openFile(row.e.abs, this.where.space, row.line ?? (asked ? Number(asked[1]) : undefined), this.where.on ?? undefined, mark);
   }
 
@@ -796,7 +843,7 @@ export default class FileFind extends View {
       : `Nothing in ${lastPart(top)} · Tab: all folders${parent && !/^[a-z]:$/i.test(parent) ? ` · Alt+↑: ${lastPart(parent) || "/"}` : ""}`;
     const count = rows.length ? (this.total > rows.length ? `first ${rows.length} of ${this.total}${this.more ? "+" : ""}` : `${this.total} found`) : nothing;
     const note = this.state || (MODE === "text"
-      ? this.query.trim().length < 3 ? (typed ? "Type 3 letters or more" : `Text in ${place}`) : (this.word ? "Whole word · " : "") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`))
+      ? this.query.trim().length < 3 ? (typed ? "Type 3 letters or more" : `Text in ${place}`) : (this.bad ? "Not a valid regular expression" : [this.cased && "Match case", this.word && "Words", this.regex && "Regex", ""].filter(s => s !== false).join(" · ") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`)))
       : typed
         ? this.searching ? "Searching…" : count + (this.took === null ? "" : ` · ${this.took} ms`)
         : MODE === "recent" ? `${this.recent.length} recent files`
@@ -804,6 +851,10 @@ export default class FileFind extends View {
     const chip = (id, label, on, act) => h_flex().id(id).px(9).h(24).flex_none().max_w(190).rounded(6).items_center().cursor_pointer().text_size(11.5)
       .when(on, el => el.bg(t.selected).text_color(t.foreground)).when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover)))
       .on_click((_e, cx) => act(cx)).child(div().truncate().child(label));
+    const option = (id, label, tip, on, act) => div().id(id).px(5).h(22).flex_none().rounded(5).flex().items_center().cursor_pointer()
+      .text_size(11.5).font_family("monospace").accessibility_label(tip).tooltip(tip)
+      .when(on, el => el.bg(t.selected).text_color(t.foreground)).when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover)))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => act(cx)).child(label);
     const chosen = this.scope.kind === "all" ? "Choose folder ▾" : `${lastPart(this.scope.path ?? this.top ?? this.where.cwd ?? "")} ▾`;
     return v_flex().id(`${MODE}-find`).track_focus(this.handle).size_full().min_h(0).p(14).gap(8).bg(t.popover).text_size(13)
       .on_key_down((e, cx) => {
@@ -816,13 +867,18 @@ export default class FileFind extends View {
         else if (k === "pageup") this.move(-PAGE);
         else if (k === "tab" && MODE !== "recent") this.nextScope(cx);
         else if (k === "r" && e.modifiers?.alt && MODE !== "recent") this.pick(cx);
+        else if (MODE === "text" && e.modifiers?.alt && ["c", "w", "x"].includes(k)) this.toggle({ c: "cased", w: "word", x: "regex" }[k], cx);
         else return;
         cx.stop_propagation(); cx.notify();
       })
       .child(h_flex().flex_none().gap(8).items_center()
         .child(h_flex().h(36).flex_1().min_w(0).px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
           .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.dim))
-          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground)))
+          .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
+          .when(MODE === "text", el => el.child(h_flex().flex_none().gap(2)
+            .child(option("ff-case", "Cc", "Match case (Alt+C)", this.cased, cx => this.toggle("cased", cx)))
+            .child(option("ff-word", "W", "Words (Alt+W)", this.word, cx => this.toggle("word", cx)))
+            .child(option("ff-regex", ".*", "Regex (Alt+X)", this.regex, cx => this.toggle("regex", cx))))))
         .when(MODE !== "recent", el => el.child(h_flex().flex_none().p(2).gap(2).rounded(8).border_1().border_color(t.border)
           .child(chip("ff-all", "All folders", kind === "all", cx => this.setScope({ kind: "all" }, cx)))
           .child(chip("ff-pick", chosen, kind !== "all", cx => this.pick(cx)))

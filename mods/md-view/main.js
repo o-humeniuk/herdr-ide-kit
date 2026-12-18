@@ -5,11 +5,11 @@
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, Popover } from "gpui-base";
-import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared } from "herdr";
+import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared, setShared } from "herdr";
 import { register, tabKey, reference, sendToAgent, paneName } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
-import { goToDeclaration, findUsages } from "./goto.js";
+import { goToDeclaration, findUsages, wordAt } from "./goto.js";
 import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 import { cannotEdit, startEdit, stopEdit, escapeEdit, save } from "./edit.js";
 import { cells, isSeparator, copyRich } from "./rich.js";
@@ -135,6 +135,8 @@ export default class MdView extends View {
           else this.load(cx);
         }
         if (command === "reload" || command === "focus") this.takeKeyboard();
+        // Find in files opening over this viewer: it gets the selection, or the name under the caret.
+        if (command === "selection") this.handOver();
       }
     });
   }
@@ -234,7 +236,11 @@ export default class MdView extends View {
   // A whole line selected would feed Alt+F7 and Ctrl+B that line instead of a name.
   landing(text, start, end, mark) {
     const line = text.slice(start, end);
-    if (mark?.find) {
+    if (mark?.find && mark.re) {
+      let m = null;
+      try { m = new RegExp(mark.find, mark.ci ? "i" : "").exec(line); } catch { /* the caret then */ }
+      if (m && m[0]) return { start: start + m.index, end: start + m.index + m[0].length };
+    } else if (mark?.find) {
       const at = mark.ci ? line.toLowerCase().indexOf(mark.find.toLowerCase()) : line.indexOf(mark.find);
       if (at >= 0) return { start: start + at, end: start + at + mark.find.length };
     }
@@ -278,6 +284,28 @@ export default class MdView extends View {
       if (lines) return lines;
     }
     return null;
+  }
+
+  // For Find in files: the selected text when it is on one line, else the name under the caret (3 letters or more).
+  handOver() {
+    const file = props()?.file, tab = file ? shared("md-view")?.tabs?.[tabKey(file, machine())] : null;
+    if (!tab || focused()?.tab !== tab || this.text === null || this.showDiff) return;
+    const sorted = r => [Math.min(r.start, r.end), Math.max(r.start, r.end)];
+    let text = "";
+    if (this.source && this.code) {
+      const [a, b] = sorted(this.code.selected_range());
+      text = a < b ? this.text.slice(a, b) : wordAt(this.text, a).word ?? "";
+    } else {
+      const picked = this.sel ? this.blocks[this.sel.block] : null;
+      if (picked && this.sel.range) { const [a, b] = sorted(this.sel.range); text = picked.md.slice(a, b); }
+      else for (const b of this.blocks) if (b.kind === "code" && b.state) {
+        const [x, y] = sorted(b.state.selected_range());
+        if (x < y) { text = b.code.slice(0, CODE_MAX_LINES).join("\n").slice(x, y); break; }
+      }
+    }
+    text = text.trim();
+    if (text.includes("\n") || text.length < 3 || text.length > 200) text = "";
+    setShared("file-find.selection", { text, at: Date.now() });
   }
 
   // A short note beside the buttons, gone after a moment.
