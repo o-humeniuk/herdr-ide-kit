@@ -139,11 +139,11 @@ export async function openFrame(frame, dir) {
   return at.missing;
 }
 
-// Find usages: the word everywhere in the repository, as a whole word.
+// Find usages: the word everywhere in the file's repository, as a whole word, whatever folder the dialog was last on.
 export function findUsages(file, text, offset, selected) {
   const path = file.replace(/\\/g, "/"), dir = path.slice(0, path.lastIndexOf("/"));
   const word = selected || wordAt(text, offset).word;
   if (!word || word.length < 3) return "Put the cursor on a name of 3 letters or more";
-  findDialog("text", word, dir, null, !selected);
+  findDialog("text", word, dir, "one", !selected);
   return `Usages of ${word}`;
 }
