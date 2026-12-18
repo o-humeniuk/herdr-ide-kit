@@ -102,6 +102,16 @@ async function walkList(source) {
 }
 
 // Lines with the text in a walked folder, in git grep's form (path NUL line NUL column NUL text, one a line).
+// git grep, its output cut where it runs: git grep limits lines per file only, and a common word printed tens of MB,
+// more than exec brings back (cut at 8 MiB on Windows, failed on another machine).
+const GIT_GREP = `cd "$1" 2>/dev/null || exit 3; shift; git -c core.quotepath=false "$@" | head -n ${TEXT_MAX}`;
+async function gitGrep(args, cwd, on) {
+  const sh = await shell(on);
+  if (!sh) return git(args, cwd, on);
+  const r = await exec(sh, ["-c", GIT_GREP, "grep", cwd, ...args], { on, timeout: 30000 }).catch(() => null);
+  return r && r.code === 0 ? r.stdout : null;
+}
+
 async function walkGrep(source, q, flags) {
   const sh = await shell(source.on);
   if (!sh) return "";
@@ -542,7 +552,7 @@ export default class FileFind extends View {
             const specs = more ? await keptOutOf(repo) : null;
             if (more && !specs.length) return "";
             if (repo.walk) return more ? "" : walkGrep(repo, q, { ci: q === q.toLowerCase(), word: this.word });
-            return git(more ? [...args, "--no-exclude-standard", "-e", q, "--", ...specs] : [...args, "-e", q], repo.top, repo.on);
+            return gitGrep(more ? [...args, "--no-exclude-standard", "-e", q, "--", ...specs] : [...args, "-e", q], repo.top, repo.on);
           }));
           if (stale()) return;
           part.forEach((repo, n) => take(repo, outs[n], more));
