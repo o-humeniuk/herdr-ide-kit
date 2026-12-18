@@ -24,6 +24,8 @@ const folder = path => (path ?? "").replace(/\\/g, "/").replace(/\/+$/, "").spli
 export default class ClaudeUsage extends View {
   init(_props, cx) {
     this.usage = null; this.busy = false; this.error = ""; this.kit = undefined;
+    // The keyboard comes here so Esc closes it, as in the kit's other dialogs; once more when the dialog has settled.
+    this.handle = cx.focus_handle(); this.handle.focus(); cx.timer.after(600, () => this.handle.focus());
     cx.spawn(async cx => { this.kit = await kitVersion(); cx.notify(); });
     if (checking()) return;
     cx.spawn(async cx => {
@@ -118,7 +120,7 @@ export default class ClaudeUsage extends View {
     const { five, seven, at } = limits(), usage = this.usage, w = usage?.windows;
     const button = (id, label, act) => h_flex().id(id).px(8).h(24).flex_none().rounded(6).items_center().cursor_pointer().text_size(12).text_color(t.muted).hover(s => s.bg(t.hover)).on_click(act).child(label);
     const models = Object.entries(w?.d7?.models ?? {}).sort((a, b) => fresh(b[1]) - fresh(a[1])).map(([name, c]) => [name.replace(/^claude-/, ""), c]);
-    return v_flex().id("claude-usage-details").size_full().min_h(0).bg(t.popover).text_color(t.foreground).text_size(13)
+    return v_flex().id("claude-usage-details").track_focus(this.handle).on_key_down(e => { if (e.key === "escape") closeOverlay(props()?.overlay); }).size_full().min_h(0).bg(t.popover).text_color(t.foreground).text_size(13)
       .child(h_flex().h(44).flex_none().px(16).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().font_semibold().child("Claude usage"))
         .child(div().flex_1().min_w(0).truncate().pl(8).text_size(12).text_color(this.error ? t.blocked : t.dim)
