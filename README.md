@@ -24,8 +24,9 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, without submitting it. | N, then Send review |
 | Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Double-click opens a file in a viewer tab; right-click for a menu: open, copy path or relative path, send to Claude, copy the file or folder itself, show in Explorer (Finder), open a terminal there, delete to the Recycle Bin (Trash) after asking |
 | Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. A root in a git repository shows its branch; a plain folder says "no git". | "+ Add folder" in the panel's header |
-| Find file | By part of the name, its capitals (`FTO`), or `folder/name`. In all folders (the space's and the ones added to the Files panel), this folder, or one chosen; ↑ Up widens to the folder above, which takes in the folders beside it. | Shift twice, or Ctrl+Shift+G; Tab changes the folders, Alt+↑ widens; "Find file in this folder" on a folder in the Files panel |
-| Find in files | Text search: `git grep` in repositories, `rg` (else `grep`) in the rest. Enter opens the file at the line. | Ctrl+Shift+S; "Find in files in this folder" in the Files panel |
+| Find file | By part of the name, its capitals (`FTO`), or `folder/name`. In all folders (the space's and the ones added to the Files panel), this folder, or one chosen; ↑ Up widens to the folder above, which takes in the folders beside it. | Shift twice, or Ctrl+Shift+G; Tab changes the folders, Alt+↑ widens; "Find file here" on a folder in the Files panel |
+| Find in files | Text search: `git grep` in repositories, `rg` (else `grep`) in the rest. It starts from the row clicked last in the Files panel: a file's folder, a folder's parent (the folder and the ones beside it), a root; with nothing clicked, in all folders. Enter opens the file at the line. | Ctrl+Shift+F (also in a terminal) or Ctrl+Shift+S; "Find in files here" in the Files panel |
+| Find in the terminal | Herdr's find bar for the terminal's screen and scrollback, moved from Ctrl+Shift+F. | Ctrl+F in a terminal |
 | Recent files | The files opened and written last. Enter goes back to the previous one. | Ctrl+Shift+R |
 | Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the session. The details list reset times, sessions and tokens, and the kit's installed version with a link to its releases. | Click the chip left of Files |
 
@@ -71,7 +72,7 @@ folders: `--herdr-home DIR`, `--claude-home DIR`. Remove everything with `python
 |---|---|
 | `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, `stack-frame`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
 | The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row uses `ide-tabs` and `md-view` handles file links. |
-| `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-r` and `ctrl-shift-d`, each only if it is free. The stack-frame command has no key: it is in the palette. |
+| `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-f`, `ctrl-shift-r` and `ctrl-shift-d`, each only if it is free. In a terminal it moves Herdr's find bar from `ctrl-shift-f` to `ctrl-f` (only while `ctrl-f` is free there); uninstall puts it back. The stack-frame command has no key: it is in the palette. |
 | `<herdr home>/herdr-ide-kit.json` | The version installed and the day, shown in the Claude usage dialog |
 | `<herdr home>/herdr-ide-kit-notes.json` | Written by the Review tab and the viewer: the review notes not yet sent. Left in place by `uninstall`. |
 | `<claude home>/settings.json` | Adds one `PostToolUse` hook for `Write`, `Edit`, `MultiEdit` and `NotebookEdit`. Sets `statusLine` to the kit's script, which saves the limits, model and effort and prints nothing; a status line you already have is kept and still shows. |
@@ -86,6 +87,9 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
   Files panel does. Images, PDFs, Office documents, archives, media and programs still go to the system's program. A
   folder opens in Explorer, Finder or the Linux file manager. Remove `md-view` from `link_handlers` in the layout to
   get Herdr's own handling back.
+- Ctrl+F in a terminal opens the find bar, so the program there no longer gets it: a shell's cursor-right (the arrow
+  key still works) and a pager's page-down. Bind it back to `terminal` in the `terminal` section of `keys.json` to
+  give it to the program again.
 - A personal layout and an edited `keys.json` no longer receive Herdr's updates to its own layout and default keys.
 - `claude-files` is a changed copy of Herdr's Files mod as of 0.1.21: later changes to Herdr's own do not reach it.
 - `ide-tabs` is made from Herdr's `sheet-tabs` at install. After a Herdr update run install again. When the tab row

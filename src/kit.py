@@ -39,10 +39,16 @@ TABS_PATCHES = [
 ]
 # Claude Code's status line command: it saves the plan limits, the model and the effort for the chip.
 STATUSLINE = "herdr-usage-statusline.py"
-KEYS = {"shift shift": "mod.open:file-find", "ctrl-shift-g": "mod.open:file-find",
-        "ctrl-shift-s": "mod.open:text-find", "ctrl-shift-r": "mod.open:recent-files", "ctrl-shift-d": "mod.open:review"}
+# (section of keys.json, stroke) -> action. The terminal section wins over global while a terminal has the keyboard.
+KEYS = {("global", "shift shift"): "mod.open:file-find", ("global", "ctrl-shift-g"): "mod.open:file-find",
+        ("global", "ctrl-shift-s"): "mod.open:text-find", ("global", "ctrl-shift-f"): "mod.open:text-find",
+        ("global", "ctrl-shift-r"): "mod.open:recent-files", ("global", "ctrl-shift-d"): "mod.open:review",
+        ("terminal", "ctrl-shift-f"): "mod.open:text-find", ("terminal", "ctrl-f"): "terminal.search"}
 KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the text search", "mod.open:recent-files": "the recent files",
-             "mod.open:review": "the Review tab"}
+             "mod.open:review": "the Review tab", "terminal.search": "the terminal's find bar"}
+# Herdr's own bindings the kit may take over, and puts back on uninstall: its terminal find bar moves to Ctrl+F.
+# Taken only together with the key it moves to, so that the find bar always has one.
+HERDR_KEYS = {("terminal", "ctrl-shift-f"): ("terminal.search", ("terminal", "ctrl-f"))}
 # In the Herdr home: the version installed, shown by the usage dialog. Beside the mods, so their files stay as built.
 VERSION_FILE = "herdr-ide-kit.json"
 HOOK = "herdr-recent-file.py"
@@ -363,20 +369,25 @@ class Kit:
             self.pending.append("Keys: %s does not exist; open Herdr once and run install again." % path)
             self.say("FAILED", self.pending[-1])
             return
-        section = keys.setdefault("global", {})
+        bound = lambda key: (keys.get(key[0]) or {}).get(key[1])
+        free = lambda key: bound(key) in (None, KEYS[key])
         todo = []
-        for stroke, action in KEYS.items():
-            if section.get(stroke) == action:
-                self.say("ok", "%s opens %s" % (stroke, KEY_OPENS[action]))
-            elif stroke in section:
-                self.say("skip", "%s is already bound to %s: left as it is" % (stroke, section[stroke]))
+        for key, action in KEYS.items():
+            name = key[1] + (" in a terminal" if key[0] == "terminal" else "")
+            herdr = HERDR_KEYS.get(key)
+            if bound(key) == action:
+                self.say("ok", "%s opens %s" % (name, KEY_OPENS[action]))
+            elif herdr and bound(key) == herdr[0] and free(herdr[1]):
+                todo.append(key)
+            elif bound(key) is not None:
+                self.say("skip", "%s is already bound to %s: left as it is" % (name, bound(key)))
             else:
-                todo.append(stroke)
+                todo.append(key)
         if todo and self.act("bind %s (Herdr then stops adding its new default keys to this file)"
-                             % ", ".join("%s to %s" % (stroke, KEY_OPENS[KEYS[stroke]]) for stroke in todo)):
+                             % ", ".join("%s%s to %s" % (k[1], " in a terminal" if k[0] == "terminal" else "", KEY_OPENS[KEYS[k]]) for k in todo)):
             self.backup(path, self.home, "herdr")
-            for stroke in todo:
-                section[stroke] = KEYS[stroke]
+            for key in todo:
+                keys.setdefault(key[0], {})[key[1]] = KEYS[key]
             self.write_json(path, keys)
 
     def hook_command(self):
@@ -535,9 +546,10 @@ class Kit:
                 print("  - " + line)
             return 2
         print("Installed. Start a new Claude Code session so the hook, the status line and the CLAUDE.md rule load.")
-        print("Try it: Ctrl+click a path like src/App.java:12 in a terminal, press Shift twice (find file), Ctrl+Shift+S (find in")
-        print("files), Ctrl+Shift+R (recent files), Ctrl+Shift+D (review the branch); right-click a file in Files; click the")
-        print("usage chip left of the Files button (it fills in after the first reply of a Claude Code session).")
+        print("Try it: Ctrl+click a path like src/App.java:12 in a terminal, press Shift twice (find file), Ctrl+Shift+F (find in")
+        print("files, from the row clicked in Files), Ctrl+F in a terminal (find there), Ctrl+Shift+R (recent files),")
+        print("Ctrl+Shift+D (review the branch); right-click a file in Files; click the usage chip left of the Files button")
+        print("(it fills in after the first reply of a Claude Code session).")
         return 0
 
     def uninstall(self):
@@ -554,11 +566,13 @@ class Kit:
                 self.write_json(path, tree)
         path = os.path.join(self.home, "keys.json")
         keys = self.read_json(path) or {}
-        mine = [s for s, a in KEYS.items() if (keys.get("global") or {}).get(s) == a]
-        if mine and self.act("unbind %s" % " and ".join(mine)):
+        mine = [k for k, a in KEYS.items() if (keys.get(k[0]) or {}).get(k[1]) == a]
+        if mine and self.act("unbind %s" % " and ".join(k[1] for k in mine)):
             self.backup(path, self.home, "herdr")
-            for stroke in mine:
-                del keys["global"][stroke]
+            for key in mine:
+                # Herdr's own binding goes back where the kit took it from.
+                if key in HERDR_KEYS: keys[key[0]][key[1]] = HERDR_KEYS[key][0]
+                else: del keys[key[0]][key[1]]
             self.write_json(path, keys)
         for mod in MODS + [TABS_COPY]:
             folder = os.path.join(self.home, "mods", mod)
@@ -633,8 +647,9 @@ class Kit:
         print("  layout     : %s (%s)%s%s" % (name, "Herdr's own" if self.shipped(name) else "personal",
                                              ", Files panel uses the kit" if '"claude-files"' in text else "",
                                              ", md-view link handler on" if '"md-view"' in text else ""))
-        keys = (self.read_json(os.path.join(self.home, "keys.json")) or {}).get("global") or {}
-        print("  keys       : %s" % (", ".join(s for s, a in KEYS.items() if keys.get(s) == a) or "none bound"))
+        keys = self.read_json(os.path.join(self.home, "keys.json")) or {}
+        print("  keys       : %s" % (", ".join(k[1] + (" (terminal)" if k[0] == "terminal" else "") for k, a in KEYS.items()
+                                               if (keys.get(k[0]) or {}).get(k[1]) == a) or "none bound"))
         files = self.tabs_build()
         state = "cannot be made here (%s)" % files if isinstance(files, str) else {
             "absent": "not installed", "same": "installed", "differs": "made from another Herdr or kit version: run install again"}[self.tabs_state(files)]

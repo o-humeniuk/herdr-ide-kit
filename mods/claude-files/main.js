@@ -140,6 +140,8 @@ async function repoOf(top, on) {
   const m = head?.trim().match(/^ref: refs\/heads\/(.+)$/);
   return { top, branch: m ? m[1] : /^[0-9a-f]{40}/.test(head?.trim() ?? "") ? head.trim().slice(0, 7) : "" };
 }
+// A root row with its branch line under the path.
+const ROOT_H = 54;
 const markOf = xy => xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
 // The folders added to the panel belong to the space and are kept under its id. Up to 1.2.2 they were kept under the
 // space's start folder, which several spaces can have: such a list is what the space's own list starts from.
@@ -349,18 +351,19 @@ export default class Files extends View {
     cx.spawn(async cx => {
       let picked = null;
       try { picked = await pickFolder({ prompt: "Add a folder to the Files panel" }); } catch (e) { this.error = message(e); }
-      if (picked) {
-        const root = slashes(picked);
-        if (this.extrasFor !== project()) this.syncExtras();
-        if (norm(root) !== norm(this.root ?? "") && !this.extras.some(x => norm(x.root) === norm(root))) {
-          this.extras.push(added(root));
-          this.saveExtras();
-        }
-        this.fold(root, false);
-        this.extrasAt = 0;
-      }
+      if (picked) this.addRoot(picked);
       cx.notify();
     });
+  }
+  addRoot(picked) {
+    const root = slashes(picked);
+    if (this.extrasFor !== project()) this.syncExtras();
+    if (norm(root) !== norm(this.root ?? "") && !this.extras.some(x => norm(x.root) === norm(root))) {
+      this.extras.push(added(root));
+      this.saveExtras();
+    }
+    this.fold(root, false);
+    this.extrasAt = 0;
   }
   removeFolder(tree, cx) {
     this.unwatch(tree);
@@ -738,7 +741,8 @@ export default class Files extends View {
     };
     const add = tree => {
       const shut = this.shut.has(norm(tree.root));
-      out.push({ key: `${tree.root}|`, tree, path: "", root: true, shut, h: 40 });
+      // A root has a third line, its branch or "no git", once that is known.
+      out.push({ key: `${tree.root}|`, tree, path: "", root: true, shut, h: tree.repo === undefined ? 40 : ROOT_H });
       if (shut) return;
       walk(tree, norm(tree.root), "", 1);
       const empty = !tree.entries.get("")?.length;
@@ -770,17 +774,17 @@ export default class Files extends View {
       const root = tree.root, base = norm(root), name = slashes(root).split("/").pop() || root, repo = tree.repo;
       const inside = item.shut ? [...this.recent].filter(([k]) => k.startsWith(base + "/")).map(([, v]) => v) : [];
       const dot = inside.some(v => !v.edit) ? t.accent : inside.length ? t.ansi4 : null;
-      return div().h(40).px(6).child(h_flex().id(`root-${root}`).size_full().pl(8).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected))
+      return div().h(repo === undefined ? 40 : ROOT_H).px(6).child(h_flex().id(`root-${root}`).size_full().pl(8).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected))
         .child(svg(`mods/claude-files/chevron-${item.shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.dim))
         .child(svg("mods/claude-files/folder.svg").size(15).flex_none().text_color(repo ? t.accent : t.muted))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().font_semibold().child(name))
-          .child(div().truncate().text_size(10.5).text_color(t.dim).child(`${tree.main && this.on ? `${this.on}: ` : ""}${slashes(root)}`)))
-        .when(Boolean(dot), el => el.child(div().flex_none().text_size(9).text_color(dot).child("●")))
-        .when(Boolean(repo), el => el.child(h_flex().flex_none().max_w(120).gap(3).items_center().text_size(10.5).text_color(t.ansi2)
-          .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none().text_color(t.ansi2))
-          .child(div().truncate().child(repo.branch || "git"))))
-        .when(repo === null, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("no git"))));
+          .child(div().truncate().text_size(10.5).text_color(t.dim).child(`${tree.main && this.on ? `${this.on}: ` : ""}${slashes(root)}`))
+          .when(Boolean(repo), el => el.child(h_flex().min_w(0).gap(3).items_center().text_size(10.5).text_color(t.ansi2)
+            .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none().text_color(t.ansi2))
+            .child(div().flex_1().min_w(0).truncate().child(repo.branch || "git"))))
+          .when(repo === null, el => el.child(div().truncate().text_size(10.5).text_color(t.dim).child("no git"))))
+        .when(Boolean(dot), el => el.child(div().flex_none().text_size(9).text_color(dot).child("●"))));
     }
     // Claude Code's work: a new file stands out, a changed one gets a quieter mark, a closed folder shows what it holds.
     const { entry, open } = item, abs = norm(under(tree.root, path)), mark = tree.marks[abs];
@@ -800,10 +804,19 @@ export default class Files extends View {
     const item = this.byKey?.get(key), now = Date.now();
     const again = this.lastClick?.key === key && now - this.lastClick.at < 500;
     this.lastClick = again ? null : { key, at: now };
+    if (item && !item.note) this.pick(key, item);
     if (item?.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; }
     else if (item?.entry?.dir) return this.toggle(item.tree, item.path, cx);
-    else if (item?.entry) { this.picked = key; if (again) return this.open(item.tree, item.path, cx); }
+    else if (item?.entry && again) return this.open(item.tree, item.path, cx);
     cx.notify();
+  }
+
+  // The row clicked last, shown selected. Find in files starts from it (file-find reads "claude-files.picked"): the
+  // folder it is in, or a root as it is.
+  pick(key, item) {
+    this.picked = key;
+    const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
+    setShared("claude-files.picked", { space: project(), on: tree.main ? this.on ?? null : null, path: abs, root: slashes(tree.root), isRoot: !path, dir: Boolean(item.root || item.entry?.dir) });
   }
 
   // A right-click opens a small menu at the pointer: a copy of this mod (see menuView). It copies paths itself and
@@ -812,22 +825,23 @@ export default class Files extends View {
     const item = this.byKey?.get(key);
     if (!item || item.note) return;
     const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
-    const rows = [item.root ? ["fold", item.shut ? "Expand" : "Collapse"] : item.entry.dir ? ["toggle", item.open ? "Collapse" : "Expand"] : ["open", "Open"],
-      ["copy", "Copy path"]];
-    if (path) rows.push(["copy-relative", "Copy relative path"]);
-    if (!(tree.main && this.on)) rows.push(["send", "Send to Claude"]);
-    // The search dialogs, on this folder and what is under it.
-    if (item.root || item.entry?.dir) rows.push(["find-file", "Find file in this folder"], ["find-text", "Find in files in this folder"]);
+    // In groups, a line between them: open, copy, Claude, search, elsewhere, and what takes away last.
     // The file manager, the clipboard and the bin are this computer's: not for a space on another machine. A terminal
     // opens on that machine (a new tab in its space).
-    if (!(tree.main && this.on)) {
-      const dir = item.root || item.entry?.dir;
-      rows.push(["copy-item", dir ? "Copy folder" : "Copy file"], ["reveal", labels()], ["terminal", "Open terminal here"]);
-      if (path) rows.push(["delete", "Delete…"]);
-    } else rows.push(["terminal", "Open terminal here"]);
-    if (!path && tree.extra) rows.push(["remove", "Remove folder"]);
-    this.picked = key;
-    openOverlay({ mod: "claude-files", kind: "popup", width: 190, height: rows.length * 27 + 12,
+    const here = !(tree.main && this.on), dir = Boolean(item.root || item.entry?.dir);
+    const groups = [
+      [item.root ? ["fold", item.shut ? "Expand" : "Collapse"] : dir ? ["toggle", item.open ? "Collapse" : "Expand"] : ["open", "Open"]],
+      [["copy", "Copy path"], path && ["copy-relative", "Copy relative path"], here && ["copy-item", dir ? "Copy folder" : "Copy file"]],
+      [here && ["send", "Send to Claude"]],
+      // The search dialogs, on this folder and what is under it.
+      dir ? [["find-file", "Find file here"], ["find-text", "Find in files here"]] : [],
+      [here && ["reveal", labels()], ["terminal", "Open terminal here"]],
+      [here && path && ["delete", "Delete…"], !path && tree.extra && ["remove", "Remove folder"]],
+    ].map(g => g.filter(Boolean)).filter(g => g.length);
+    const rows = groups.flatMap((g, i) => i ? [["-", ""], ...g] : g);
+    this.pick(key, item);
+    const lines = rows.filter(r => r[0] === "-").length;
+    openOverlay({ mod: "claude-files", kind: "popup", width: 190, height: (rows.length - lines) * 27 + lines * 9 + 12,
       props: { menu: { rows, key, abs, path, from: this.panelId } } });
     cx.notify();
   }
@@ -842,7 +856,7 @@ export default class Files extends View {
       closeOverlay(overlay);
     };
     return v_flex().id("files-menu").size_full().p(5).gap(1).text_color(t.foreground).text_size(12.5)
-      .children(menu.rows.map(([op, label]) => h_flex().id(`menu-${op}`).h(26).flex_none().px(9).rounded(5).items_center().cursor_pointer()
+      .children(menu.rows.map(([op, label], i) => op === "-" ? h_flex().id(`menu-line-${i}`).h(8).flex_none().px(6).items_center().child(div().flex_1().h(1).bg(t.border)) : h_flex().id(`menu-${op}`).h(26).flex_none().px(9).rounded(5).items_center().cursor_pointer()
         .hover(s => s.bg(t.hover)).when(op === "remove" || op === "delete", el => el.text_color(t.ansi1)).on_click((_e, cx) => go(op, cx)).child(label)));
   }
 
