@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, Popover } from "gpui-base";
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared, setShared } from "herdr";
-import { register, tabKey, reference, sendToAgent, paneName } from "./open.js";
+import { register, tabKey, reference, sendToAgent, paneName, openFile } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
 import { goToDeclaration, findUsages, wordAt } from "./goto.js";
@@ -44,6 +44,30 @@ function fileLanguage(file) {
 
 // What a cell shows, for a width estimate.
 const plain = cell => cell.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
+
+// A heading's anchor as GitHub makes it ("## Build and release" -> "build-and-release"; a repeated one gets "-1").
+const slug = title => title.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
+// The line of the heading an anchor names, outside code fences; undefined when there is none.
+function headingLine(text, anchor) {
+  const want = anchor.toLowerCase(), seen = new Map(), lines = text.split("\n");
+  let fence = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*(```|~~~)/.test(lines[i])) fence = !fence;
+    const m = !fence && /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(lines[i]);
+    if (!m) continue;
+    const base = slug(plain(m[1])), n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    if ((n ? `${base}-${n}` : base) === want) return i + 1;
+  }
+  return undefined;
+}
+// A relative link's path from the file it is in: "../docs/x.md" beside "C:/w/a/README.md" is "C:/w/docs/x.md".
+function besides(file, rel) {
+  const parts = file.split("/").slice(0, -1);
+  for (const p of rel.split("/")) { if (p === "..") parts.pop(); else if (p && p !== ".") parts.push(p); }
+  return parts.join("/");
+}
+const decode = text => { try { return decodeURIComponent(text); } catch { return text; } };
 
 function parse(text) {
   const lines = text.split(/\r?\n/), out = [];
@@ -530,6 +554,7 @@ export default class MdView extends View {
       .children(cellsOf.map((cell, i) => h_flex().w(widths[i]).flex_none().px(12).py(6).items_center()
         .when(head, el => el.justify_center()).when(i < cellsOf.length - 1, el => el.border_r(1).border_color(c.border))
         .child(cell ? this.marked(TextView.markdown(`md-t${index}-${r}-${i}`, head ? `**${cell}**` : cell).text_color(c.text).selectable(true)
+          .on_link_click((url, cx) => this.follow(url, cx))
           // A selection in a cell stands for the table: "Copy as rich text" copies all of it.
           .on_selection_change(s => { if (s) this.sel = { block: index }; else if (this.sel?.block === index) this.sel = null; }),
           m => m.block === index && m.row === r && m.col === i) : div())));
@@ -542,9 +567,26 @@ export default class MdView extends View {
     if (b.kind === "code") return div().my(8).p(12).rounded(4).bg(c.block)
       .child(Editor.new(b.state).font_family(MONO).text_size(13).w_full().h(b.lines * CODE_LINE + 6));
     // What is selected in the prose is remembered, so its lines can be copied or sent.
-    const view = TextView.markdown(`md-p${index}`, b.md).text_color(c.text).selectable(true)
+    const view = TextView.markdown(`md-p${index}`, b.md).text_color(c.text).selectable(true).on_link_click((url, cx) => this.follow(url, cx))
       .on_selection_change(s => { if (s) this.sel = { block: index, range: s.range }; else if (this.sel?.block === index) this.sel = null; });
     return this.marked(view, m => m.block === index && m.row === undefined && !m.code);
+  }
+
+  // A link in the preview. A web or mail link goes to the system; a path opens in the viewer, from this file's folder,
+  // at "#L40" or at a "#heading" of a Markdown file; "#heading" alone shows that section here.
+  follow(url, cx) {
+    const file = (props()?.file ?? "").replace(/\\/g, "/"), on = machine() ?? undefined;
+    if (/^[a-z][a-z0-9+.-]+:/i.test(url) && !/^file:/i.test(url)) { cx.open_url(url); return; }
+    const target = url.replace(/^file:\/\/(localhost)?/i, ""), hash = target.indexOf("#");
+    const anchor = hash >= 0 ? decode(target.slice(hash + 1)) : "", rel = decode(hash >= 0 ? target.slice(0, hash) : target);
+    if (!rel) { const line = this.text === null ? undefined : headingLine(this.text, anchor); if (line) { this.showDiff = false; this.jump(line); cx.notify(); } return; }
+    const path = /^(\/|[a-z]:\/|\/[a-z]:\/)/i.test(rel) ? rel.replace(/^\/([a-z]:\/)/i, "$1") : besides(file, rel);
+    const at = /^L(\d+)/.exec(anchor);
+    if (at || !anchor || !/\.(md|markdown)$/i.test(path)) { openFile(path, null, at ? Number(at[1]) : undefined, on); return; }
+    cx.spawn(async () => {
+      const text = await readTextFile(path, on ? { on } : undefined).catch(() => null);
+      openFile(path, null, text ? headingLine(text, anchor) : undefined, on);
+    });
   }
 
   // The headings of a Markdown file, beside the text; a click shows the section.
