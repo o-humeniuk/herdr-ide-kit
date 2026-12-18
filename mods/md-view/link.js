@@ -34,17 +34,25 @@ async function kindOf(path, on) {
   catch (e) { return /not a regular file/i.test(String(e?.message ?? e)) ? "folder" : "unreadable"; }
 }
 
+// A path with its line: "path:12", "path:12:5", "path:12-30", "path#L12-L30" and Maven's "path:[12,5]". Maven writes
+// a Windows path as "/C:/...": the slash goes. { path, line }, line undefined when there is none.
+export function splitLine(text) {
+  const drive = t => t.replace(/^\/([a-z]:[\\/])/i, "$1");
+  const m = /^(.+?)(?::(\d+)(?:-\d+)?(?::\d+)?|:\[(\d+),\d+\]|#L(\d+)(?:-L?\d+)?):?$/.exec(text);
+  if (!m || /^\/?[a-z]$/i.test(m[1])) return { path: drive(text), line: undefined };
+  return { path: drive(m[1]), line: Number(m[2] ?? m[3] ?? m[4]) };
+}
+
 // Herdr's link can run on past a path into the words after it ("docs/notes.md is updated"), and the whole of it is
 // then missing. Cut it back at a space to the longest part that exists, without trailing punctuation, and take its
 // ":12" or ":12:5" as the line. Null when no part exists.
 async function cutPath(path, on) {
   for (let at = path.lastIndexOf(" "), tries = 0; at > 0 && tries < 12; at = path.lastIndexOf(" ", at - 1), tries++) {
     const text = path.slice(0, at).replace(/[\s.,;!?'"`)\]}>]+$/, "");
-    const m = /^(.+?):(\d+)(?::\d+)?:?$/.exec(text);
-    const part = m && !/^[a-z]$/i.test(m[1]) ? m[1] : text;
+    const { path: part, line } = splitLine(text);
     if (!part || /[\s:]$/.test(part)) continue;
     const kind = await kindOf(part, on);
-    if (kind === "file" || kind === "folder") return { path: part, line: m ? Number(m[2]) : undefined, kind };
+    if (kind === "file" || kind === "folder") return { path: part, line, kind };
   }
   return null;
 }
@@ -76,8 +84,8 @@ async function remoteLink(link, source) {
   const uri = /^file:\/\/[^/]*(\/.*)$/i.exec(text);
   if (uri) { try { text = decodeURIComponent(uri[1]); } catch { return "pass"; } }
   else {
-    const m = /^(.+?)(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/.exec(text);
-    if (m) { text = m[1]; line = line ?? Number(m[2] ?? m[3]); }
+    const split = splitLine(text);
+    text = split.path; line = line ?? split.line;
   }
   if (text.startsWith("~/") || text === "~") {
     const home = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 10000 }).catch(() => null);
@@ -106,7 +114,13 @@ async function remoteLink(link, source) {
 export async function handleLink({ link, source }) {
   if (!link.path && source?.machine) return remoteLink(link, source);
   let path = link.path, line = link.line, cut = false;
-  if (!path || SYSTEM.test(path)) return "pass";
+  // Herdr resolves "path:12" and its ranges; Maven's "/C:/.../B.java:[12,5]" it may not: read from the text.
+  if (!path || (line === undefined && /:\[\d+,\d+\]$/.test(link.raw ?? ""))) {
+    const split = splitLine(String(link.raw ?? "").trim());
+    if (split.line !== undefined && await kindOf(split.path) === "file") { path = split.path; line = split.line; }
+    else if (!path) return "pass";
+  }
+  if (SYSTEM.test(path)) return "pass";
   let kind = TEXT.test(path) && !/\s/.test(path) ? "file" : await kindOf(path);
   if ((kind === "missing" || kind === "unreadable") && /\s/.test(path)) {
     const found = await cutPath(path);

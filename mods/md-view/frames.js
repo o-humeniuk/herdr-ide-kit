@@ -7,7 +7,9 @@ import { exec, readTextFile, panes, spaces, focused, window, settings, home } fr
 // A frame, and a bare "C.java:123" (no package: found by file name alone).
 // A module or class loader may come first: "at java.base/java.util.List.of(...)", "at app//a.b.C.m(...)".
 const FRAME = /\bat\s+(?:[\w.$@-]*\/+)?((?:[\w$]+\.)+[\w$<>-]+)\(([\w$-]+\.(?:java|kt|kts|groovy|scala)):(\d+)\)/;
-const BARE = /(?:^|[\s(\[/\\])([\w$-]+\.(?:java|kt|kts|groovy|scala)):(\d+)\b/;
+const BARE = /(?:^|[\s(\[/\\])([\w$-]+\.(?:java|kt|kts|groovy|scala)):(?:(\d+)\b|\[(\d+),\d+\])/;
+// Maven's compiler error: "[ERROR] /C:/work/app/src/B.java:[12,5] cannot find symbol" (on Linux "/home/.../B.java").
+const MAVEN = /(?:^|\s)(\/?[A-Za-z]:[\\/][^\s\[\]]*?|\/[^\s\[\]]*?)([\w$-]+\.(?:java|kt|kts|groovy|scala)):\[(\d+),\d+\]/;
 export const isFrameLine = text => FRAME.test(text);
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const slash = p => p.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -16,8 +18,11 @@ const slash = p => p.replace(/\\/g, "/").replace(/\/+$/, "");
 export function parseFrame(text) {
   const m = FRAME.exec(text);
   if (m) { const at = m.index + m[0].indexOf("(") + 1; return { fqn: m[1], file: m[2], line: +m[3], at: [at, at + m[2].length + 1 + m[3].length] }; }
+  // With the whole path the file is read there first; the name alone is the fallback (another checkout's log).
+  const mv = MAVEN.exec(text);
+  if (mv) return { fqn: null, file: mv[2], line: +mv[3], path: slash(mv[1] + mv[2]).replace(/^\/([A-Za-z]:\/)/, "$1") };
   const b = BARE.exec(text);
-  return b ? { fqn: null, file: b[1], line: +b[2] } : null;
+  return b ? { fqn: null, file: b[1], line: +(b[2] ?? b[3]) } : null;
 }
 
 // Git's own tail, wc and ls on Windows (each starts in about 30 ms, PowerShell in half a second or more); the
@@ -98,6 +103,7 @@ const JDK = /^(java|javax|jdk|sun|com\.sun|kotlin|scala|groovy)\./;
 export async function resolveFrame(frame, dirs) {
   // The JDK's and the language's own code is in no repository: no search.
   if (frame.fqn && JDK.test(frame.fqn)) return { missing: `${frame.fqn} is in the JDK, not in these repositories`, line: frame.line };
+  if (frame.path && await readTextFile(frame.path).catch(() => null) !== null) return { path: frame.path, line: frame.line };
   const parts = frame.fqn ? frame.fqn.split(".") : [];
   // The package is the lower-case start of the name: a.b.C$Inner.m -> a/b.
   const pkg = []; for (const p of parts) { if (/^[a-z_]/.test(p) && pkg.length < parts.length - 2) pkg.push(p); else break; }
