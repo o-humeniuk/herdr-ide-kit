@@ -4,7 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand } from "herdr";
-import { openFile, reference, sendToAgent } from "./open.js";
+import { openFile, reference, sendToAgent, paneName } from "./open.js";
 import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -896,7 +896,8 @@ export default class Files extends View {
     }
     else if (ask.op === "send") {
       const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
-      sendToAgent(cwd => `${reference(abs, cwd)} `, cx);
+      const sent = sendToAgent(cwd => `${reference(abs, cwd)} `, cx, abs);
+      if (sent?.blocked) notify({ title: `${paneName(sent.pane)} waits for an answer`, body: "Nothing was pasted: the reference is on the clipboard.", level: "warning" });
     }
     cx.notify();
   }

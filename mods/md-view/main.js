@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, Popover } from "gpui-base";
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared } from "herdr";
-import { register, tabKey, reference, sendToAgent } from "./open.js";
+import { register, tabKey, reference, sendToAgent, paneName } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
 import { goToDeclaration, findUsages } from "./goto.js";
@@ -319,8 +319,9 @@ export default class MdView extends View {
   // Puts the file, with the selected lines, into the prompt of the agent's terminal in this space.
   send(cx) {
     const lines = this.selectedLines();
-    const text = sendToAgent(cwd => `${reference(props()?.file ?? "", cwd, lines?.from, lines?.to)} `, cx);
-    this.say(text ? `Sent ${text.trim()}` : "No terminal in this space to send to", cx);
+    const file = props()?.file ?? "", sent = sendToAgent(cwd => `${reference(file, cwd, lines?.from, lines?.to)} `, cx, file);
+    this.say(!sent ? "No terminal in this space to send to" : sent.blocked ? `${paneName(sent.pane)} waits for an answer: the reference is on the clipboard`
+      : `Sent ${sent.text.trim()} to ${paneName(sent.pane)}`, cx);
   }
 
   toggleOutline() {

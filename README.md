@@ -21,7 +21,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Stack frames | `at a.b.C.m(C.java:123)` opens `C.java` at line 123, found by its package path in this repository and the ones around it. A JDK or library frame says it is not in these repositories. | Click it in a log; Ctrl+B on it in the viewer; in a terminal select it and run "Open stack frame from the terminal selection" from the palette |
 | Find usages | The name under the cursor, as a whole word, or the selected text, in Find in files. | Alt+F7; Usages |
 | Review | A tab with every file the branch changed against its base (the merge base with `origin/HEAD` or a branch you type, the last N commits, or one commit), uncommitted and untracked files included, grouped by folder, with Herdr's letters: A new, M modified, D deleted, R renamed, U a conflict. Each file's diff side by side or unified, with syntax colours, the changed words marked, whitespace ignored on request and more context up to the whole file. A Viewed tick per file, cleared when the file changes again. | Ctrl+Shift+D; F7 / Shift+F7 next or previous change, V viewed, S side by side, W whitespace |
-| Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, without submitting it. | N, then Send review |
+| Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, without submitting it; Restore sent notes brings the last list back. | N, then Send review |
 | Files panel | File-type and folder icons. Files Claude Code created are highlighted and revealed, files it changed are marked. The file shown in the viewer is selected in the tree. | Double-click opens a file in a viewer tab; right-click for a menu: open, copy path or relative path, send to Claude, copy the file or folder itself, show in Explorer (Finder), open a terminal there, delete to the Recycle Bin (Trash) after asking |
 | Folder roots | The terminal's folder is a root row with its full path, which folds away. Other folders stand beside it, each with its own tree and git marks. A root in a git repository shows its branch; a plain folder says "no git". | "+ Add folder" in the panel's header |
 | Find file | By part of the name, its capitals (`FTO`), or `folder/name`. In all folders (the space's and the ones added to the Files panel) or one chosen; ↑ Up widens to the folder above, which takes in the folders beside it. | Shift twice, or Ctrl+Shift+G; Tab changes the folders, Alt+↑ widens; "Find file here" on a folder in the Files panel |
@@ -31,7 +31,8 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Claude usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, with the model and effort of the session. The details list reset times, sessions and tokens, and the kit's installed version with a link to its releases. | Click the chip left of Files |
 
 Find file and Find in files search all the space's folders or one chosen from a side panel (Tab changes the folders,
-Alt+↑ widens). Send to Claude puts `path:12-30` into the prompt of the agent's terminal without submitting it.
+Alt+↑ widens). Send to Claude puts `path:12-30` into the prompt of the agent working in that folder (else the one that changed last)
+without submitting it. While the agent waits for an answer nothing is pasted: the text is left on the clipboard.
 
 | | |
 |---|---|

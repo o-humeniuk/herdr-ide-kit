@@ -55,28 +55,40 @@ export function reference(path, cwd, from, to) {
   return rel + (from ? `:${from}${to && to !== from ? `-${to}` : ""}` : "");
 }
 
-// The terminal pane a reference goes to, in the shown space: the agent a file was last opened from, else the agent
-// that changed last, else the terminal a file was opened from, else any terminal. Null when the space has none.
-export function agentPane() {
+// The terminal pane a reference goes to, in the shown space: the agent whose folder holds `file` (the deepest one, the
+// one that changed last among equals), else the agent a file was last opened from, else the agent that changed last,
+// else the terminal a file was opened from, else any terminal. Null when the space has none.
+export function agentPane(file) {
   const space = focused()?.space, state = shared("md-view") ?? {};
   const tabs = new Set((spaces().find(s => s.id === space)?.tabs ?? []).map(t => t.id));
   const here = panes().filter(p => p.terminal && tabs.has(p.tab));
+  const mine = agents().filter(a => a.space === space).sort((a, b) => b.seq - a.seq).map(a => here.find(p => p.pane === a.pane)).filter(Boolean);
+  if (file) {
+    const f = fileKey(file) + "/", holds = mine.filter(p => p.cwd && f.startsWith(fileKey(p.cwd).replace(/\/$/, "") + "/"));
+    const deepest = holds.sort((a, b) => b.cwd.length - a.cwd.length)[0];
+    if (deepest) return deepest;
+  }
   const from = here.find(p => p.terminal === state.from);
   if (from?.status) return from;
-  const last = agents().filter(a => a.space === space).sort((a, b) => b.seq - a.seq)[0];
-  return (last && here.find(p => p.pane === last.pane)) || from || here[0] || null;
+  return mine[0] || from || here[0] || null;
 }
 
+// The name a person knows an agent's terminal by.
+export const paneName = pane => pane?.name || spaces().flatMap(s => s.tabs).find(t => t.id === pane?.tab)?.name || pane?.title || "the agent";
+
 // Puts `make(cwd)` into the prompt of that terminal without sending it: shows the terminal and pastes. The text is
-// left on the clipboard too. Returns the text, or null when there is no terminal to send to.
-export function sendToAgent(make, cx) {
-  const pane = agentPane();
+// left on the clipboard too. `file` picks the agent working on it. Returns { text, pane }, { text, pane, blocked } when
+// the agent waits for an answer (a paste could answer its question: nothing is pasted, the text is on the clipboard),
+// or null when there is no terminal to send to.
+export function sendToAgent(make, cx, file) {
+  const pane = agentPane(file);
   if (!pane) return null;
   const text = make(pane.cwd);
   cx.write_to_clipboard(text);
+  if (pane.status === "blocked") return { text, pane, blocked: true };
   run("tab.select", { id: pane.tab });
   run("pane.focus", { pane: pane.pane });
   // The paste goes to the focused terminal: give the focus a moment to land.
   cx.spawn(async cx => { await cx.sleep(150); run("terminal.paste"); });
-  return text;
+  return { text, pane };
 }

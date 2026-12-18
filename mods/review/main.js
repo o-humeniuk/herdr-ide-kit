@@ -4,7 +4,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { exec, readTextFile, theme, settings, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window } from "herdr";
-import { agentPane, sendToAgent, reference, openFile } from "./open.js";
+import { agentPane, sendToAgent, reference, openFile, paneName } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock } from "./notes.js";
 
@@ -330,6 +330,7 @@ export default class Review extends View {
   async reloadNotes() {
     const key = this.key();
     this.notes = key ? await loadNotes(key) : [];
+    this.sentCount = key ? (await loadNotes(`${key}|sent`)).length : 0;
     this.notesFor = key; this.notesAt = noteChanged() || Date.now();
   }
 
@@ -389,11 +390,26 @@ export default class Review extends View {
     const notes = this.notes, root = this.root, key = this.key(), branch = this.branch, label = this.label.replace(/ \(merge base.*$/, "");
     const block = cwd => notesBlock(notes.map(n => ({ ...n, path: reference(`${root}/${n.path}`, cwd) })), branch, label);
     // Several lines pasted into a plain shell would run as commands: only an agent's prompt gets them.
-    if (!agentPane()?.app) { cx.write_to_clipboard(block(null)); this.note("No agent in this space: the notes are on the clipboard", cx); return; }
-    const text = sendToAgent(block, cx);
-    if (!text) { this.note("No terminal in this space to send to", cx); return; }
+    if (!agentPane(root)?.app) { cx.write_to_clipboard(block(null)); this.note("No agent in this space: the notes are on the clipboard", cx); return; }
+    const sent = sendToAgent(block, cx, root);
+    if (!sent) { this.note("No terminal in this space to send to", cx); return; }
+    if (sent.blocked) { this.note(`${paneName(sent.pane)} waits for an answer: nothing pasted, the notes are on the clipboard`, cx); return; }
+    this.note(`${notes.length} note${notes.length > 1 ? "s" : ""} sent to ${paneName(sent.pane)}`, cx);
+    // The sent notes are kept apart until the next send, so "Restore sent notes" brings them back if the paste was lost.
     cx.spawn(async cx => {
-      try { this.notes = await updateNotes(key, () => []); this.notesAt = noteChanged(); } catch { /* kept */ }
+      try { await updateNotes(`${key}|sent`, () => notes); this.notes = await updateNotes(key, () => []); this.sentCount = notes.length; this.notesAt = noteChanged(); } catch { /* kept */ }
+      cx.notify();
+    });
+  }
+
+  restoreSent(cx) {
+    const key = this.key();
+    cx.spawn(async cx => {
+      try {
+        const sent = await loadNotes(`${key}|sent`);
+        this.notes = await updateNotes(key, list => [...list, ...sent.filter(n => !list.some(m => m.id === n.id))]);
+        await updateNotes(`${key}|sent`, () => []); this.sentCount = 0; this.notesAt = noteChanged();
+      } catch (e) { this.note(String(e?.message ?? e), cx); }
       cx.notify();
     });
   }
@@ -477,7 +493,8 @@ export default class Review extends View {
       .child(h_flex().h(32).flex_none().px(10).gap(6).items_center()
         .child(div().flex_1().font_semibold().text_size(12.5).child(`Notes (${notes.length})`))
         .child(this.button("review-note-add", "Add note", t, (_e, cx) => this.startNote(cx)))
-        .child(this.button("review-send", "Send review", t, (_e, cx) => this.sendReview(cx), notes.length > 0)))
+        .child(!notes.length && this.sentCount ? this.button("review-restore", "Restore sent notes", t, (_e, cx) => this.restoreSent(cx))
+          : this.button("review-send", "Send review", t, (_e, cx) => this.sendReview(cx), notes.length > 0)))
       .when(notes.length > 0, el => el.child(v_flex().id("review-notes").flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(6)
         .children(notes.map(n => v_flex().flex_none().px(6).py(4).rounded(5).hover(s => s.bg(t.hover))
           .child(h_flex().gap(4).items_center()
