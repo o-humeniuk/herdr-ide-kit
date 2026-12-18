@@ -126,8 +126,12 @@ export default class MdView extends View {
     this.noteInput = InputState.new({ placeholder: "Review note, Enter saves (the Review tab lists it)" });
     this.noteInput.on("submit", (_e, cx) => { this.saveNote(cx); cx.notify(); });
     this.findInput = InputState.new({ placeholder: "Find in file" });
-    this.findInput.on("change", (_e, cx) => { this.query = this.findInput.value(); this.search(); this.go(0); cx.notify(); });
-    this.findInput.on("submit", (_e, cx) => { this.go(1); cx.notify(); });
+    // The editor draws its selection only while it has the keyboard: the counter names the line as you type, and
+    // Enter hands the keyboard to the editor at the match (F3 and Shift+F3 go on from there, Esc comes back here).
+    this.findInput.on("change", (_e, cx) => { this.query = this.findInput.value(); this.search(); this.go(0); this.fresh = true; cx.notify(); });
+    this.findInput.on("submit", (_e, cx) => { this.go(this.fresh ? 0 : 1); this.fresh = false; this.reveal(); cx.notify(); });
+    this.findInput.on("focus", () => { this.inFind = true; });
+    this.findInput.on("blur", () => { this.inFind = false; });
     // Quick edit (edit.js): the text as read (`raw`, for the save's check) and as last saved, its line ends, and
     // whether the view holds the whole file.
     this.editing = false; this.dirty = false; this.conflict = false; this.asking = false;
@@ -453,6 +457,7 @@ export default class MdView extends View {
     if (!n) return;
     this.at = (this.at + step + n) % n;
     const m = this.matches[this.at];
+    this.atLine = this.source ? this.lineOf(this.text, m.start) : null;
     if (this.source) this.code?.set_selected_range({ start: m.start, end: m.end });
     else {
       this.bodyScroll.scroll_to_item(m.block);
@@ -460,7 +465,16 @@ export default class MdView extends View {
     }
   }
 
-  openFind() { this.showDiff = false; this.finding = true; this.findInput.focus(); }
+  // The keyboard to what holds the current match, so that its selection is drawn.
+  reveal() {
+    const m = this.matches[this.at];
+    if (!m) return;
+    this.inFind = false;
+    if (this.source) this.code?.focus();
+    else if (m.code) this.blocks[m.block]?.state?.focus();
+  }
+
+  openFind() { this.showDiff = false; this.finding = true; this.inFind = true; this.findInput.focus(); }
   closeFind() { this.finding = false; this.matches = []; this.at = -1; this.handle.focus(); }
 
   key(e, cx) {
@@ -474,8 +488,9 @@ export default class MdView extends View {
     else if (k === "n" && e.modifiers?.alt && !ctrl) this.startNote(cx);
     else if (k === "b" && ctrl && !shift) this.declaration(cx);
     else if (k === "f7" && e.modifiers?.alt) this.usages(cx);
+    else if (k === "escape" && this.finding && !this.inFind) { this.inFind = true; this.findInput.focus(); }
     else if (k === "escape" && this.finding) this.closeFind();
-    else if (k === "f3" || (k === "g" && ctrl && !shift)) this.go(shift ? -1 : 1);
+    else if (k === "f3" || (k === "g" && ctrl && !shift)) { this.go(shift ? -1 : 1); this.fresh = false; this.reveal(); }
     else if (k === "c" && ctrl && e.modifiers?.alt && !shift) this.copyRich(cx);
     else if (k === "c" && ctrl && shift) this.copy(cx);
     else if (k === "v" && ctrl && shift && this.markdown && !this.editing) this.toggle();
@@ -741,7 +756,8 @@ export default class MdView extends View {
         .child(this.button("md-note-cancel", "✕", t, (_e, cx) => { this.noting = null; this.handle.focus(); cx.notify(); }))))
       .when(this.finding, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(Input.new(this.findInput).w(280).h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
-        .child(div().w(70).text_size(12).text_color(this.query && !this.matches.length ? t.blocked : t.dim).child(this.matches.length ? `${this.at + 1} of ${this.matches.length}` : this.query ? "No results" : ""))
+        .child(div().min_w(70).flex_none().text_size(12).text_color(this.query && !this.matches.length ? t.blocked : t.dim)
+          .child(this.matches.length ? `${this.at + 1} of ${this.matches.length}${this.atLine ? ` · line ${this.atLine}` : ""}` : this.query ? "No results" : ""))
         .child(this.button("md-find-prev", "↑", t, (_e, cx) => { this.go(-1); cx.notify(); }))
         .child(this.button("md-find-next", "↓", t, (_e, cx) => { this.go(1); cx.notify(); }))
         .child(this.button("md-find-close", "✕", t, (_e, cx) => { this.closeFind(); cx.notify(); }))))
