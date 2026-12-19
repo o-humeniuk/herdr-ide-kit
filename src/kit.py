@@ -46,9 +46,10 @@ STATUSLINE = "herdr-usage-statusline.py"
 KEYS = {("global", "shift shift"): "mod.open:file-find", ("global", "ctrl-shift-g"): "mod.open:file-find",
         ("global", "ctrl-shift-s"): "mod.open:text-find", ("global", "ctrl-shift-f"): "mod.open:text-find",
         ("global", "ctrl-shift-r"): "mod.open:recent-files", ("global", "ctrl-shift-d"): "mod.open:review",
+        ("global", "ctrl-shift-h"): "mod.open:history",
         ("terminal", "ctrl-shift-f"): "mod.open:text-find", ("terminal", "ctrl-f"): "terminal.search"}
 KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the text search", "mod.open:recent-files": "the recent files",
-             "mod.open:review": "the Review tab", "terminal.search": "the terminal's find bar"}
+             "mod.open:review": "the Review tab", "mod.open:history": "the History tab", "terminal.search": "the terminal's find bar"}
 # Herdr's own bindings the kit may take over, and puts back on uninstall: its terminal find bar moves to Ctrl+F.
 # Taken only together with the key it moves to, so that the find bar always has one.
 HERDR_KEYS = {("terminal", "ctrl-shift-f"): ("terminal.search", ("terminal", "ctrl-f"))}
@@ -582,8 +583,8 @@ class Kit:
         print("Installed. Start a new Claude Code session so the hook, the status line and the CLAUDE.md rule load.")
         print("Try it: Ctrl+click a path like src/App.java:12 in a terminal, press Shift twice (find file), Ctrl+Shift+F (find in")
         print("files, from the row clicked in Files), Ctrl+F in a terminal (find there), Ctrl+Shift+R (recent files),")
-        print("Ctrl+Shift+D (review the branch); right-click a file in Files; click the usage chip left of the Files button")
-        print("(it fills in after the first reply of a Claude Code session).")
+        print("Ctrl+Shift+D (review the branch), Ctrl+Shift+H (history of what is selected); right-click a file in Files;")
+        print("click the usage chip left of the Files button (it fills in after the first reply of a Claude Code session).")
         return 0
 
     def uninstall(self):

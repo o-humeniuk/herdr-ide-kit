@@ -11,7 +11,8 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualLi
 import { exec, theme, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window, watchFolder } from "herdr";
 import { agentPane, sendToAgent, paneName, navGo } from "./open.js";
 
-const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
+// --literal-pathspecs: a folder or file shown alone is a path as it is, never a pattern ("[id].tsx").
+const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const PAGE = 300, ROW = 24, FILE_ROW = 22, DETAILS = 360, KEPT = 50, MAX_ROWS = 6000;
 // Below this width (list and details together) the details go under the list; the author column needs AUTHOR_W.
 const SIDE_W = 920, AUTHOR_W = 640, PILLS_W = 480;
@@ -21,6 +22,13 @@ const MODES = { branch: "This branch", all: "All branches" };
 const MODE_TIPS = { branch: "The commits of the branch checked out (HEAD)", all: "Every branch and tag" };
 const slash = p => String(p ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
 const short = h => h.slice(0, 7);
+const up = p => p.replace(/\/[^/]*$/, "");
+// A path under a root, relative to it; "" for the root itself, null when it is not under it.
+const below = (path, root) => {
+  const p = slash(path), r = slash(root);
+  if (p.toLowerCase() === r.toLowerCase()) return "";
+  return p.toLowerCase().startsWith(r.toLowerCase() + "/") ? p.slice(r.length + 1) : null;
+};
 
 function parseLog(out) {
   const rows = [];
@@ -64,6 +72,8 @@ export default class History extends View {
     if (props()?.overlay) { this.launcher = true; if (!checking()) this.launch(); closeOverlay(props().overlay); return; }
     this.handle = cx.focus_handle();
     this.where = null; this.seen = 0; this.on = null; this.root = null; this.repos = []; this.choosing = false;
+    // The folder or file the log is narrowed to, relative to the root (null: the whole repository).
+    this.path = null; this.pathFile = false;
     this.mode = "branch"; this.rows = []; this.loaded = new Set(); this.done = false; this.loading = false; this.more = false;
     this.search = null; this.start = null; this.branch = ""; this.print = null; this.gitDir = null;
     this.at = -1; this.details = new Map(); this.error = null; this.say = ""; this.typing = false; this.front = false;
@@ -113,8 +123,24 @@ export default class History extends View {
     return { cwd: pane?.cwd ?? space?.folder ?? null, on: space?.machine ?? null, space: space?.id ?? null, at: Date.now() };
   }
 
+  // What the key or the palette points at: the file in the viewer tab in front or the row picked in the Files panel,
+  // whichever was selected last (the viewer says when its tab came in front). Null when neither: the root repository.
+  selected() {
+    const f = focused(), space = spaces().find(s => s.id === f?.space) ?? spaces().find(s => s.active);
+    const viewer = shared("md-view"), file = f?.tab && !f.terminal ? viewer?.files?.[f.tab] : null;
+    const shownAt = file ? shared("md-view.seen")?.[f.tab] ?? 1 : 0;
+    const p = shared("claude-files.picked"), pick = p?.path && p.space === space?.id ? p : null;
+    const base = { space: space?.id ?? null, at: Date.now() };
+    if (pick && (pick.at ?? 0) > shownAt) {
+      const path = slash(pick.path);
+      return { ...base, cwd: pick.dir ? path : up(path), on: pick.on ?? null, path: pick.isRoot ? null : path, file: !pick.dir };
+    }
+    if (file) { const path = slash(file); return { ...base, cwd: up(path), on: viewer?.machines?.[f.tab] ?? null, path, file: true }; }
+    return null;
+  }
+
   launch() {
-    const want = this.here(), space = spaces().find(s => s.id === focused()?.space) ?? spaces().find(s => s.active);
+    const want = this.selected() ?? this.here(), space = spaces().find(s => s.id === focused()?.space) ?? spaces().find(s => s.active);
     setShared("history", { ...(shared("history") ?? {}), want });
     const tabs = new Set((space?.tabs ?? []).map(t => t.id));
     const mine = panes().find(p => p.mod === "history" && tabs.has(p.tab));
@@ -150,16 +176,17 @@ export default class History extends View {
       const top = await this.git(["rev-parse", "--show-toplevel"], 15000, where.cwd);
       if (this.where !== where) return; // another folder was asked for meanwhile
       if (top.code !== 0) {
-        // Not a repository: the space's own or an added folder's, when there is just one; else the chooser.
+        // Not a repository: the first of the space's (the agent's folder, the space's, then the Files panel's).
         await this.findRepos(cx);
         if (this.where !== where) return;
         this.resolving = false;
-        if (this.repos.length === 1) { await this.open(this.repos[0], cx); return; }
-        this.error = this.repos.length ? "Not a git repository: choose one with ▾ above" : "Not a git repository: open a terminal in one, or add one in the Files panel";
+        if (this.repos.length) { await this.open(this.repos[0], cx); return; }
+        this.error = "Not a git repository: open a terminal in one, or add one in the Files panel";
         cx.notify(); return;
       }
       this.resolving = false;
-      await this.open(slash(top.stdout.trim()), cx);
+      const root = slash(top.stdout.trim()), rel = where.path ? below(where.path, root) : null;
+      await this.open(root, cx, rel || null, Boolean(rel && where.file));
       this.findRepos(cx);
     });
   }
@@ -182,10 +209,11 @@ export default class History extends View {
     return this.repos;
   }
 
-  async open(root, cx) {
+  async open(root, cx, path = null, file = false) {
     // The last repository asked for wins: an earlier open still under way stops at its next step.
     const token = this.opening = (this.opening ?? 0) + 1;
     this.root = root; this.start = null; this.search = null; this.details = new Map();
+    this.path = path; this.pathFile = file;
     const dir = await this.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     if (token !== this.opening) return;
     this.gitDir = dir.code === 0 ? slash(dir.stdout.trim()) : null;
@@ -246,7 +274,7 @@ export default class History extends View {
         // for the first page (each walks the whole history when little matches). The message's hits are taken as soon
         // as there are any; the author's run is waited for only when there are none.
         const q = this.search, by = b => ["log", "-z", "-n", String(PAGE), ...skip, FORMAT, "-i", "-F",
-          b === "author" ? `--author=${q}` : `--grep=${q}`, ...(this.mode === "all" ? ["--all"] : ["HEAD"]), "--"];
+          b === "author" ? `--author=${q}` : `--grep=${q}`, ...(this.mode === "all" ? ["--all"] : ["HEAD"]), ...this.only()];
         if (first) {
           const hits = run => run.code === 0 && run.stdout.length > 0;
           const authorRun = this.git(by("author"), 20000), message = await this.git(by("message"), 20000);
@@ -255,7 +283,7 @@ export default class History extends View {
           args = null; r = this.searchBy === "author" ? author : message;
         } else args = by(this.searchBy);
       } else {
-        args = ["log", "-z", "-n", String(PAGE), ...skip, FORMAT, ...(this.start ? [this.start] : this.mode === "all" ? ["--all"] : ["HEAD"]), "--"];
+        args = ["log", "-z", "-n", String(PAGE), ...skip, FORMAT, ...(this.start ? [this.start] : this.mode === "all" ? ["--all"] : ["HEAD"]), ...this.only()];
       }
       if (args) r = await this.git(args, 20000);
       if (gen !== this.gen) return;
@@ -276,6 +304,19 @@ export default class History extends View {
       if (this.dirty && !this.reloading) this.check(cx);
       cx.notify();
     }
+  }
+
+  // The end of a log's arguments: the path it is narrowed to, if any. A file follows its renames, as IntelliJ's does.
+  only() {
+    if (!this.path) return ["--"];
+    return this.pathFile ? ["--follow", "--", this.path] : ["--", this.path];
+  }
+
+  // Back to the whole repository from a folder or file.
+  whole(cx) {
+    if (!this.path) return;
+    this.path = null; this.pathFile = false; this.start = null;
+    this.reload(cx);
   }
 
   // The rows shown: the loaded ones, narrowed by the filter box (subject, hash or author).
@@ -455,7 +496,7 @@ export default class History extends View {
 
   listPanel(t) {
     const rows = this.shown(), cursor = this.handle.is_focused(), listW = this.listWidth();
-    const empty = this.error ?? (this.loading || this.resolving ? "Reading the history…" : !this.root ? "No repository" : (this.filter.value() ?? "").trim() ? (this.search ? "None of the commits found matches" : "No loaded commit matches: Enter searches all") : this.search ? `No commit has "${this.search}"` : "No commits yet");
+    const empty = this.error ?? (this.loading || this.resolving ? "Reading the history…" : !this.root ? "No repository" : (this.filter.value() ?? "").trim() ? (this.search ? "None of the commits found matches" : "No loaded commit matches: Enter searches all") : this.search ? `No commit has "${this.search}"` : this.path ? `No commit changed ${this.path}` : "No commits yet");
     const tail = this.pageError ? `Could not read on: ${this.pageError}` : this.loading && rows.length ? "Reading more…"
       : this.done && rows.length && !this.search && !(this.filter.value() ?? "").trim() ? (this.rows.length >= MAX_ROWS ? `The newest ${MAX_ROWS} · a hash or a search goes further` : this.start ? `End of history from ${short(this.start)}` : "End of history") : null;
     return v_flex().flex_1().min_w(0).min_h(0)
@@ -536,6 +577,11 @@ export default class History extends View {
           .child(repo ? `History · ${repo}` : "History").child(div().text_color(t.dim).child("▾"))
         : div().font_semibold().flex_none().child(repo ? `History · ${repo}` : "History"))
       .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
+      // Narrowed to a folder or file: its path, and the way back to the whole repository.
+      .when(Boolean(this.path), el => el
+        .child(div().id("history-path").flex_none().max_w(320).truncate().text_size(12).text_color(t.accent)
+          .tooltip(`Only the commits that changed ${this.path}${this.pathFile ? ", across renames" : ""}`).child(this.path))
+        .child(this.button("history-whole", "Whole repository", t, (_e, cx) => this.whole(cx), false, "Every commit, not only this path's")))
       .children(Object.entries(MODES).map(([m, label]) => this.button(`history-mode-${m}`, label, t, (_e, cx) => this.setMode(m, cx), this.mode === m && !this.start, MODE_TIPS[m])))
       .when(Boolean(this.start), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(`from ${short(this.start)} · Esc goes back`)))
       .when(Boolean(this.search), el => el.child(div().flex_none().max_w(260).truncate().text_size(12).text_color(t.accent)
@@ -547,7 +593,7 @@ export default class History extends View {
     const chooser = v_flex().flex_none().px(12).py(4).gap(2).border_b(1).border_color(t.border)
       .children(this.repos.map((r, i) => h_flex().id(`history-repo-${i}`).h(24).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
         .when(r === this.root, el => el.bg(t.selected))
-        .on_click((_e, cx) => { this.choosing = false; if (r !== this.root) this.open(r, cx); cx.notify(); })
+        .on_click((_e, cx) => { this.choosing = false; if (r !== this.root || this.path) this.open(r, cx); cx.notify(); })
         .child(div().flex_none().text_size(12.5).child(r.split("/").pop())).child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(r))));
     return v_flex().id("history").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
