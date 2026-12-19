@@ -11,7 +11,10 @@ per terminal, in background.json, for the kit's Agents overview. A Claude Code w
 Each repository's sessions are kept in sessions/<name>.json (named in its turns.json entry): per session its turns, with
 the start of each prompt, and the paths they changed, for Review's sessions. A file of its own, as Herdr reads 1 MiB.
 At a turn's end it also reads what the session's transcript added since the last time: the goal, the plan files, the
-files Claude's tools wrote and the model, for Review's session Overview and Plan."""
+files Claude's tools wrote and the model, for Review's session Overview and Plan.
+A session can work in several repositories: each turn snapshots all it has met (session-repos.json keeps them per
+session), and a turn's end adds those it wrote files in or committed in (`cd` / `git -C`). A repository met during a turn
+is compared with its last commit for that turn, which is then marked approximate."""
 import hashlib
 import json
 import os
@@ -27,6 +30,11 @@ INDEXES = 20  # kept index copies (one per repository; a few MB each on a large 
 SESSIONS, TURNS, PATHS, PROMPT = 8, 60, 500, 160  # per repository file: about 400 KB at most
 GOAL, PLANS, EDITS, TASKS = 4000, 10, 100, 20  # kept per session from its transcript
 FIRST_READ = 32 << 20  # a transcript read the first time: at most its last 32 MB
+REPOS, REPOS_KEPT, NEW_ROOTS = "session-repos.json", 50, 8  # each session's repositories; at most 8 new ones a turn
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+# A command that changes a repository through git, and the folders it names (cd X, git -C X).
+GIT_WRITES = re.compile(r'\bgit\b[^|;&\n]*\b(commit|add|am|apply|checkout|switch|merge|rebase|reset|restore|rm|mv|stash|cherry-pick|revert)\b')
+FOLDERS = re.compile(r'(?:\b(?:cd|pushd)|\bgit\s+-C)\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;&|)]+))')
 # A plan file named anywhere: …/plans/<name>.md, absolute or relative to the session's folder.
 PLAN = re.compile(r'(?:[A-Za-z]:)?(?:[^\s\x22\x27`<>|*?:;,()\[\]]*[\\/])?plans[\\/][^\s\x22\x27`<>|*?:;,()\[\]\\/]+\.md', re.I)
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -166,7 +174,7 @@ def plans_in(text):
 
 def read_transcript(path, offset):
     """What the transcript added from offset: {goal, plans, edits, model, scan}, plans and edits newest last."""
-    found = {"plans": [], "edits": []}
+    found = {"plans": [], "edits": [], "dirs": []}
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -213,10 +221,73 @@ def read_transcript(path, offset):
                 p = data_in.get("file_path") or data_in.get("notebook_path")
                 if isinstance(p, str):
                     note("edits", p, cwd)
+            # A repository changed through git in a command: the folders it names.
+            command = data_in.get("command") if name in ("Bash", "PowerShell") else None
+            if isinstance(command, str) and len(command) <= 20000 and GIT_WRITES.search(command):
+                for m in FOLDERS.findall(command):
+                    d = next(x for x in m if x)
+                    if os.path.isabs(d) or re.match(r"^[A-Za-z]:", d):
+                        found["dirs"].append(os.path.normpath(d).replace("\\", "/"))
             for text in strings(data_in):
                 for m in plans_in(text):
                     note("plans", m, cwd)
     return found
+
+
+def repo_root(path):
+    """The top of the git repository a file or folder is in (where .git is), or None."""
+    d = os.path.normpath(path)
+    if not os.path.isdir(d):
+        d = os.path.dirname(d)
+    for _ in range(64):
+        if os.path.exists(os.path.join(d, ".git")):
+            return d.replace("\\", "/")
+        up = os.path.dirname(d)
+        if up == d:
+            return None
+        d = up
+    return None
+
+
+def new_roots(extra, have):
+    """The repositories this turn wrote files in or changed with git that the session has not met: at most NEW_ROOTS."""
+    seen, out = {h.lower() for h in have}, []
+    for p in (extra.get("edits") or []) + (extra.get("dirs") or []):
+        r = repo_root(p)
+        if r and r.lower() not in seen:
+            seen.add(r.lower())
+            out.append(r)
+    return out[:NEW_ROOTS]
+
+
+def head_tree(root, since):
+    """What a repository met during a turn is compared with: the tree of its last commit before the turn began (`since`,
+    ms), so that a commit made in the turn shows; none: the empty tree."""
+    r = git(["log", "-1", "--format=%T", "--before=@%d" % (since // 1000), "HEAD"], root)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else EMPTY_TREE
+
+
+def read_index(folder):
+    try:
+        with open(os.path.join(folder, REPOS), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def keep_index(folder, session, roots, now, scan):
+    """session-repos.json: session -> {roots, at, scan}: its repositories (the agent's folder's first) and how far its
+    transcript was read. The REPOS_KEPT used last."""
+    data = read_index(folder)
+    e = data.get(session) if isinstance(data.get(session), dict) else {}
+    have = e.get("roots") or []
+    e["roots"] = have + [r for r in roots if r not in have]
+    e["at"] = now
+    if scan is not None:
+        e["scan"] = scan
+    data[session] = e
+    write_json(os.path.join(folder, REPOS), dict(sorted(data.items(), key=lambda kv: kv[1].get("at", 0) if isinstance(kv[1], dict) else 0)[-REPOS_KEPT:]))
 
 
 def merged(old, new, keep):
@@ -259,8 +330,10 @@ def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
     sessions = data.get("sessions") if isinstance(data, dict) and isinstance(data.get("sessions"), dict) else {}
     s = sessions.get(session) if isinstance(sessions.get(session), dict) else {"start": begun["before"], "first": begun["at"]}
     paths = changed_paths(root, begun["before"], tree)
-    s["turns"] = (s.get("turns") or [])[-(TURNS - 1):] + [{"from": begun["at"], "at": now, "before": begun["before"],
-                                                           "after": tree, "prompt": begun.get("prompt", ""), "files": len(paths)}]
+    turn = {"from": begun["at"], "at": now, "before": begun["before"], "after": tree, "prompt": begun.get("prompt", ""), "files": len(paths)}
+    if begun.get("approx"):
+        turn["approx"] = True
+    s["turns"] = (s.get("turns") or [])[-(TURNS - 1):] + [turn]
     every = set(s.get("paths") or []) | set(paths)
     # More paths than are kept: Review then shows all the session changed, not only its turns' files.
     s["cut"] = bool(s.get("cut")) or len(every) > PATHS
@@ -268,6 +341,8 @@ def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
     s["end"], s["at"], s["terminal"] = tree, now, os.environ.get("HC_TERMINAL_ID")
     # What the transcript and the Stop event told: lists grow, the rest is the latest.
     for key, value in (extra or {}).items():
+        if key == "dirs":
+            continue
         if key in ("plans", "edits"):
             s[key] = merged(s.get(key), value, PLANS if key == "plans" else EDITS)
         else:
@@ -288,7 +363,7 @@ def prune_sessions(folder, keep):
         pass
 
 
-def record(target, root, tree, event, session, now, prompt="", extra=None):
+def record(target, root, tree, event, session, now, prompt="", extra=None, first=None):
     try:
         with open(target, encoding="utf-8") as f:
             turns = json.load(f)
@@ -304,10 +379,11 @@ def record(target, root, tree, event, session, now, prompt="", extra=None):
             return
         started[session] = {"before": tree, "at": now, "prompt": prompt}
     else:
-        begun = started.get(session)
+        # `first`: a repository met during this turn, with no snapshot from its start.
+        begun = started.get(session) or first
         if not begun or begun.get("at", 0) > now:
             return
-        del started[session]
+        started.pop(session, None)
         entry["last"] = {"before": begun["before"], "after": tree, "from": begun["at"], "at": now, "session": session,
                          "terminal": os.environ.get("HC_TERMINAL_ID")}
         try:
@@ -360,21 +436,52 @@ def keep_background(folder, job):
 
 
 def snap(job):
-    """The detached part: what is left running, the snapshot, then the record."""
+    """The detached part: what is left running, the snapshots of the session's repositories, then the records."""
     folder = os.path.join(os.path.expanduser("~"), ".claude", "run", "herdr-recent")
-    if job.get("terminal") and "tasks" in job:
-        os.makedirs(folder, exist_ok=True)
-        keep_background(folder, job)
-    found = snapshot(job["cwd"], folder)
-    if not found:
-        return
     os.makedirs(folder, exist_ok=True)
+    if job.get("terminal") and "tasks" in job:
+        keep_background(folder, job)
+    index = read_index(folder)
+    known = (index.get(job["session"]) or {}).get("roots") or []
+    found = snapshot(job["cwd"], folder)
+    extra = session_extra(folder, found[0] if found else None, job, index) if job["event"] == "Stop" else None
+    trees = dict([found]) if found else {}
+    # The session's other repositories: those met before, and at a turn's end those it wrote in or committed in.
+    asked = [r for r in known if r not in trees] + (new_roots(extra, known + list(trees)) if extra else [])
+    new = set()
+    for r in asked:
+        got = snapshot(r, folder)
+        if got and got[0] not in trees:
+            trees[got[0]] = got[1]
+            if r not in known:
+                new.add(got[0])
+    if not trees:
+        return
     target = os.path.join(folder, "turns.json")
-    extra = session_extra(folder, found[0], job) if job["event"] == "Stop" else None
-    locked(target, lambda: record(target, found[0], found[1], job["event"], job["session"], job["at"], job.get("prompt", ""), extra))
+    # The turn under way in the agent's folder: when it began and its prompt, for the repositories met during it.
+    started = open_turn(target, found[0], job["session"]) if found and new and job["event"] == "Stop" else {}
+    firsts = {r: head_tree(r, started.get("at", job["at"])) for r in new} if job["event"] == "Stop" else {}
+
+    def change():
+        for root, tree in trees.items():
+            first = None
+            if root in firsts:
+                first = {"before": firsts[root], "at": started.get("at", job["at"]), "prompt": started.get("prompt", ""), "approx": True}
+            record(target, root, tree, job["event"], job["session"], job["at"], job.get("prompt", ""), extra, first)
+        keep_index(folder, job["session"], list(trees), job["at"], (extra or {}).get("scan"))
+    locked(target, change)
 
 
-def session_extra(folder, root, job):
+def open_turn(target, root, session):
+    """The turn under way in a repository: {before, at, prompt}, or {}."""
+    try:
+        with open(target, encoding="utf-8") as f:
+            return ((json.load(f).get(root) or {}).get("open") or {}).get(session) or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def session_extra(folder, root, job, index):
     """At a turn's end, before the lock: what the transcript added since the session's last read, and the tasks."""
     extra = {}
     if "background" in job:
@@ -382,15 +489,18 @@ def session_extra(folder, root, job):
     path = job.get("transcript")
     if not path:
         return extra
-    offset = 0
-    try:
-        with open(os.path.join(folder, "turns.json"), encoding="utf-8") as f:
-            name = (json.load(f).get(root) or {}).get("file")
-        if name:
-            with open(os.path.join(folder, "sessions", name), encoding="utf-8") as f:
-                offset = ((json.load(f).get("sessions") or {}).get(job["session"]) or {}).get("scan", 0)
-    except (OSError, ValueError, AttributeError):
+    # How far it was read: kept with the session's repositories; up to 1.9.0 in the session's record.
+    offset = (index.get(job["session"]) or {}).get("scan")
+    if offset is None:
         offset = 0
+        try:
+            with open(os.path.join(folder, "turns.json"), encoding="utf-8") as f:
+                name = (json.load(f).get(root) or {}).get("file") if root else None
+            if name:
+                with open(os.path.join(folder, "sessions", name), encoding="utf-8") as f:
+                    offset = ((json.load(f).get("sessions") or {}).get(job["session"]) or {}).get("scan", 0)
+        except (OSError, ValueError, AttributeError):
+            offset = 0
     try:
         extra.update(read_transcript(path, offset))
         extra["transcript"] = path.replace("\\", "/")

@@ -12,7 +12,7 @@ import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quote
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 // A file's bar in the one scroll (with the gap above it), and its Viewed box and ⋯ from the right edge.
-const BAR = 46, VIEWED_W = 86, MORE_W = 30, BAR_PAD = 10;
+const BAR = 46, VIEWED_W = 86, MORE_W = 30, BAR_PAD = 10, REPO_BAR = 50;
 // Files by folder, then name: each folder heads a list once.
 const folderOf = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
 const byFolder = (a, b) => folderOf(a.path).localeCompare(folderOf(b.path)) || a.path.localeCompare(b.path);
@@ -131,6 +131,8 @@ export default class Review extends View {
     this.scope = null; this.stats = null; this.defaults = {}; this.id = `${Date.now()}:${Math.random()}`;
     // The repository's saved agent sessions, and the turn of one picked in the summary (null: all its turns).
     this.sessions = {}; this.sessionsFor = null; this.turnPick = null;
+    // The session's other repositories (session-repos.json): [{ root, name, branch, s, i }], i from 1.
+    this.others = []; this.othersKey = null; this.multi = false;
     // One scroll of every file's diff (stream*): the diffs read so far by path, what to read next, the files opened or
     // folded by hand (else a viewed file is folded), and a count of changes that the rows are worked out again for.
     this.streamDiffs = new Map(); this.streamQueue = []; this.folded = new Map(); this.streamVer = 0; this.streamTag = 0;
@@ -212,9 +214,16 @@ export default class Review extends View {
   pref() { return (this.root && this.override?.root === this.root && this.override) || (this.root && this.store.base[this.root]) || { mode: this.defaults[this.root] ?? "branch", arg: "" }; }
   mode() { return this.pref().mode; }
   key() { return this.root ? notesKey(this.root, this.branch) : null; }
-  git(args, timeout = 30000) {
-    return exec("git", [...READ, ...args], { cwd: this.root ?? this.where?.cwd, on: this.on, timeout })
+  git(args, timeout = 30000) { return this.gitIn(this.root ?? this.where?.cwd, args, timeout); }
+  // Git in one repository: a session's other ones have their own.
+  gitIn(cwd, args, timeout = 30000) {
+    return exec("git", [...READ, ...args], { cwd, on: this.on, timeout })
       .catch(e => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+  }
+  // A path of the list on disk: one of another repository of the session starts with that repository's name.
+  absOfPath(p) {
+    const o = (this.others ?? []).find(o => p.startsWith(`${o.name}/`));
+    return o ? `${o.root}/${p.slice(o.name.length + 1)}` : `${this.root}/${p}`;
   }
   note(text, cx) {
     this.say = text;
@@ -286,6 +295,7 @@ export default class Review extends View {
         // The last turn was a scope of its own up to 1.9.0: it is a turn of the session now. No session: Uncommitted.
         if (mode === "turn") mode = "session";
         if (mode === "session" && !this.session) mode = "local";
+        await this.readOthers();
         await this.readSessionFiles();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
@@ -302,7 +312,7 @@ export default class Review extends View {
         const branch = branchRun.stdout?.trim() ?? "", head = headRun.stdout?.trim().slice(0, 9) ?? "";
         this.branch = branch || (head ? `detached at ${head}` : "");
         const known = mode === "last" || mode === "local" || mode === "turn" || mode === "session" || ref !== null;
-        const saved = session ? `${session[0]}|${session[1].end}|${this.turnPick}` : null;
+        const saved = session ? `${session[0]}|${session[1].end}|${this.turnPick}|${this.others.map(o => o.s.end).join(",")}` : null;
         const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout, saved].join("\n") : null;
         if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
           if (this.current && !this.stream()) this.load(this.current, cx, { keep: true });
@@ -363,8 +373,25 @@ export default class Review extends View {
           for (const path of others) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
         }
         if (only) files.splice(0, files.length, ...files.filter(f => only.has(f.path) || (f.old && only.has(f.old))));
-        // By folder, then name (by path, a root file after docs/ made its folder's heading come twice).
-        files.sort(byFolder);
+        // The session's other repositories: their files under the repository's name, each read in its own, all turns
+        // or the same turn there (a turn starts at the same time in each).
+        if (mode === "session") {
+          const turn = scope.pick !== null ? session[1].turns[scope.pick] : null;
+          for (const o of this.others) {
+            const t = turn ? (o.s.turns ?? []).find(x => x.from === turn.from) : null;
+            if (turn && !t) continue;
+            const r = t ? [t.before, t.after] : [o.s.start, o.s.end], keep = t || o.s.cut ? null : new Set(o.s.paths ?? []);
+            let got;
+            try { got = (await this.filesBetween(r, o.root)).files; } catch { continue; }
+            for (const x of got) {
+              if (keep && !keep.has(x.path) && !(x.old && keep.has(x.old))) continue;
+              files.push({ ...x, root: o.root, rel: x.path, oldRel: x.old, path: `${o.name}/${x.path}`, old: x.old ? `${o.name}/${x.old}` : null, range: r, repo: o.i });
+            }
+          }
+        }
+        // By repository, folder, then name (by path, a root file after docs/ made its folder's heading come twice).
+        files.sort((a, b) => (a.repo ?? 0) - (b.repo ?? 0) || byFolder(a, b));
+        this.multi = files.some(x => x.repo);
         await this.checkViewed(files);
         this.files = files; this.range = range; this.base = base; this.label = label; this.error = null;
         this.scope = scope; this.stats = statsOf(files); this.streamTag++; this.streamVer++;
@@ -386,9 +413,10 @@ export default class Review extends View {
 
   // A viewed file stays viewed only while its content is the one that was looked at.
   async sigs(files) {
-    const worktree = files.filter(f => f.status !== "D" && (zero(f.sig) || f.fresh)), out = {};
-    for (let i = 0; i < worktree.length; i += 200) {
-      const chunk = worktree.slice(i, i + 200), r = await this.git(["hash-object", "--", ...chunk.map(f => f.path)]);
+    const worktree = files.filter(f => f.status !== "D" && (zero(f.sig) || f.fresh)), out = {}, byRoot = new Map();
+    for (const f of worktree) { const r = f.root ?? this.root; if (!byRoot.has(r)) byRoot.set(r, []); byRoot.get(r).push(f); }
+    for (const [root, list] of byRoot) for (let i = 0; i < list.length; i += 200) {
+      const chunk = list.slice(i, i + 200), r = await this.gitIn(root, ["hash-object", "--", ...chunk.map(f => f.rel ?? f.path)]);
       const lines = r.code === 0 ? r.stdout.trim().split(/\r?\n/) : [];
       chunk.forEach((f, k) => { out[f.path] = lines[k] ?? null; });
     }
@@ -466,8 +494,8 @@ export default class Review extends View {
           else if (text.includes("\0")) note = "A binary file: no text to compare";
           else { view = await addedFile(text, file.path, pause); file.add = view.unified.length - 1; }
         } else {
-          const paths = file.old ? [file.old, file.path] : [file.path];
-          const r = await this.git([...diffArgs(o), "-M", ...range, "--", ...paths], 60000);
+          const paths = file.old ? [file.oldRel ?? file.old, file.rel ?? file.path] : [file.rel ?? file.path];
+          const r = await this.gitIn(file.root ?? root, [...diffArgs(o), "-M", ...(file.range ?? range), "--", ...paths], 60000);
           if (r.code === 0 && same(r.stdout)) { this.diffNote = before; return; }
           const lines = r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, at = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
           if (!lines) note = r.stderr || "git could not compare this file";
@@ -553,7 +581,7 @@ export default class Review extends View {
   async followLines() {
     const key = this.key(), root = this.root, on = this.on;
     if (!key || !this.notes.length) return;
-    const { notes, changed } = await followNotes(this.notes, path => readTextFile(`${root}/${path}`, { on }));
+    const { notes, changed } = await followNotes(this.notes, path => readTextFile(this.absOfPath(path), { on }));
     if (!changed) return;
     const moved = new Map(notes.map(n => [n.id, n]));
     try {
@@ -589,7 +617,7 @@ export default class Review extends View {
     this.stopNote(cx);
     const root = this.root, on = this.on;
     cx.spawn(async cx => {
-      const quote = editing ? undefined : quoteOf(await readTextFile(`${root}/${path}`, { on }).catch(() => null), lines.from, lines.to);
+      const quote = editing ? undefined : quoteOf(await readTextFile(this.absOfPath(path), { on }).catch(() => null), lines.from, lines.to);
       try {
         this.notes = await updateNotes(key, list => editing
           ? list.map(n => n.id === editing ? { ...n, text } : n)
@@ -616,7 +644,7 @@ export default class Review extends View {
 
   showNote(n, cx) {
     const file = this.files.find(f => f.path === n.path);
-    if (!file) { openFile(`${this.root}/${n.path}`, null, n.from); return; }
+    if (!file) { openFile(this.absOfPath(n.path), null, n.from); return; }
     if (this.stream()) return this.streamNote(file, n, cx);
     const show = () => {
       const rows = this.diffRows(), at = rows.findIndex(r => ((r.right ?? r).n ?? -1) >= n.from && (r.right ?? r).kind !== "@");
@@ -636,7 +664,7 @@ export default class Review extends View {
   sendNow(cx) {
     if (!this.notes.length) return;
     const notes = this.notes, root = this.root, key = this.key(), branch = this.branch, label = this.label.replace(/ \(merge base.*$/, "");
-    const block = cwd => notesBlock(notes.map(n => ({ ...n, path: reference(`${root}/${n.path}`, cwd) })), branch, label);
+    const block = cwd => notesBlock(notes.map(n => ({ ...n, path: reference(this.absOfPath(n.path), cwd) })), branch, label);
     // Several lines pasted into a plain shell would run as commands: only an agent's prompt gets them.
     if (!agentPane(root)?.app) { cx.write_to_clipboard(block(null)); this.note("No agent in this space: the notes are on the clipboard", cx); return; }
     const sent = sendToAgent(block, cx, root);
@@ -665,7 +693,7 @@ export default class Review extends View {
   openInViewer() {
     if (!this.current || this.current.status === "D") return;
     const lines = this.selectedLines();
-    openFile(`${this.root}/${this.current.path}`, null, lines?.from ?? null);
+    openFile(this.absOfPath(this.current.path), null, lines?.from ?? null);
   }
 
   // ---- Keys and drawing ----
@@ -834,9 +862,9 @@ export default class Review extends View {
   }
 
   // The files that differ between two trees or commits (or one and the work tree), with their line counts.
-  async filesBetween(range) {
+  async filesBetween(range, root = this.root) {
     const [raw, num] = await Promise.all([
-      this.git(["diff", "-z", "--raw", "--no-abbrev", "-M", ...range], 60000), this.git(["diff", "-z", "--numstat", "-M", ...range], 60000)]);
+      this.gitIn(root, ["diff", "-z", "--raw", "--no-abbrev", "-M", ...range], 60000), this.gitIn(root, ["diff", "-z", "--numstat", "-M", ...range], 60000)]);
     if (raw.code !== 0) throw new Error(raw.stderr || "git diff failed");
     const stats = {}, p = num.stdout.split("\0");
     for (let i = 0; i < p.length;) {
@@ -859,17 +887,44 @@ export default class Review extends View {
     return { files, num };
   }
 
-  // The session's own changes, for the Overview whatever Changes compares; read again when the session moved on.
+  // The session's other repositories, from session-repos.json, each with its record of the session there. Read again
+  // when the hook wrote the session since.
+  async readOthers() {
+    const id = this.session?.[0];
+    if (!id) { this.others = []; this.othersKey = null; return; }
+    const where = await homeOf(this.on);
+    let index = {};
+    try { index = JSON.parse(await readTextFile(`${where}/.claude/run/herdr-recent/session-repos.json`, { on: this.on }) ?? "{}"); } catch { index = {}; }
+    const e = index[id], key = `${id}|${e?.at ?? ""}|${this.root}`;
+    if (this.othersKey === key) return;
+    const out = [];
+    for (const root of (e?.roots ?? []).filter(r => r.toLowerCase() !== (this.root ?? "").toLowerCase())) {
+      const s = (await sessionsOf(await turnsEntry(root, this.on), this.on))[id];
+      if (!s) continue;
+      const b = await this.gitIn(root, ["branch", "--show-current"]);
+      out.push({ root, name: root.split("/").pop(), branch: b.code === 0 ? b.stdout.trim() : "", s, i: out.length + 1 });
+    }
+    this.others = out; this.othersKey = key;
+  }
+
+  // The session's own changes in each of its repositories, for the Overview whatever Changes compares; read again
+  // when the session moved on.
   async readSessionFiles() {
-    const got = this.session, key = got ? `${got[0]}|${got[1].start}|${got[1].end}` : null;
+    const got = this.session, key = got ? `${got[0]}|${got[1].start}|${got[1].end}|${this.othersKey}` : null;
     if (this.sessionView?.key === key) return;
     if (!got) { this.sessionView = null; return; }
-    const s = got[1], only = s.cut ? null : new Set(s.paths ?? []);
-    try {
-      const { files } = await this.filesBetween([s.start, s.end]);
-      const kept = (only ? files.filter(f => only.has(f.path) || (f.old && only.has(f.old))) : files).sort(byFolder);
-      this.sessionView = { key, files: kept, stats: statsOf(kept) };
-    } catch { this.sessionView = { key, files: [], stats: null, gone: true }; }
+    const groups = [];
+    const read = async (root, s, name, branch, i) => {
+      const only = s.cut ? null : new Set(s.paths ?? []), { files } = await this.filesBetween([s.start, s.end], root);
+      const kept = (only ? files.filter(f => only.has(f.path) || (f.old && only.has(f.old))) : files).sort(byFolder)
+        .map(f => i ? { ...f, path: `${name}/${f.path}`, rel: f.path, root } : f);
+      groups.push({ i, name, branch, files: kept, stats: statsOf(kept) });
+    };
+    let gone = false;
+    try { await read(this.root, got[1], (this.root ?? "").split("/").pop(), this.branch, 0); } catch { gone = true; }
+    for (const o of this.others) { try { await read(o.root, o.s, o.name, o.branch, o.i); } catch { /* its trees are gone */ } }
+    const all = groups.flatMap(g => g.files);
+    this.sessionView = { key, files: all, stats: statsOf(all), groups, gone: gone && !all.length };
   }
 
   // ---- Which session the pages are about, and what Changes compares ----
@@ -920,9 +975,12 @@ export default class Review extends View {
     const items = [], heights = [], tops = [], starts = new Map(), hunks = [];
     let y = 0;
     const add = (item, h) => { items.push(item); heights.push(h); tops.push(y); y += h; };
+    let repo = null;
     for (const r of this.rows) {
       if (!r.file) continue;
       const f = r.file;
+      // A session's several repositories: a heading where the next one starts.
+      if (this.multi && (f.repo ?? 0) !== repo) { repo = f.repo ?? 0; add({ k: "g", repo, key: `g:${repo}` }, REPO_BAR); }
       starts.set(f.path, items.length);
       add({ k: "h", f, key: `h:${f.path}` }, BAR);
       if (!this.isOpen(f)) continue;
@@ -962,7 +1020,8 @@ export default class Review extends View {
   streamWant(range, cx) {
     const items = this.streamCache?.items ?? [];
     for (let i = Math.max(0, range.start - 2); i < Math.min(items.length, range.end + 12); i++) {
-      const f = items[i].f, got = this.streamDiffs.get(f.path);
+      const f = items[i].f, got = f ? this.streamDiffs.get(f.path) : null;
+      if (!f) continue;
       if (this.isOpen(f) && (!got || got.tag !== this.streamTag) && !this.streamQueue.includes(f.path)) this.streamQueue.push(f.path);
     }
     if (this.streamQueue.length && !this.pumping) this.pumpStream(cx);
@@ -998,8 +1057,8 @@ export default class Review extends View {
         file.add = view.unified.length - 1;
         return { view };
       }
-      const paths = file.old ? [file.old, file.path] : [file.path];
-      const r = await this.git([...diffArgs(o), "-M", ...range, "--", ...paths], 60000);
+      const paths = file.old ? [file.oldRel ?? file.old, file.rel ?? file.path] : [file.rel ?? file.path];
+      const r = await this.gitIn(file.root ?? root, [...diffArgs(o), "-M", ...(file.range ?? range), "--", ...paths], 60000);
       const lines = r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, at = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
       if (!lines) return { note: r.stderr || "git could not compare this file" };
       if (at < 0) return { note: file.binary ? "A binary file changed" : o.ignoreSpace ? "Only whitespace changed" : file.old ? `Renamed from ${file.old}, content unchanged` : "No text changes" };
@@ -1033,7 +1092,7 @@ export default class Review extends View {
   }
 
   fileMenu(f, cx) {
-    const abs = `${this.root}/${f.path}`.replace(/\\/g, "/");
+    const abs = this.absOfPath(f.path).replace(/\\/g, "/");
     const rows = [{ op: `file-viewed:${f.path}`, label: f.viewed ? "Not viewed" : "Viewed", key: "V" },
       { op: `file-fold:${f.path}`, label: this.isOpen(f) ? "Collapse" : "Expand" },
       ...(f.status === "D" ? [] : [{ op: `file-open:${f.path}`, label: "Open in viewer" }]), { op: `copy:${abs}`, label: "Copy path" }];
@@ -1116,8 +1175,9 @@ export default class Review extends View {
   // A file's bar: fold mark, path, + and −, what happened to it, the Viewed box and ⋯ (their widths are fixed: a click
   // is told apart by where it lands, see streamClick).
   fileBar(f, t) {
-    const open = this.isOpen(f), cut = f.path.lastIndexOf("/"), name = f.path.slice(cut + 1);
-    let dir = cut < 0 ? "" : f.path.slice(0, cut + 1);
+    // Under its repository's heading a file is named as in that repository.
+    const shown = f.rel ?? f.path, open = this.isOpen(f), cut = shown.lastIndexOf("/"), name = shown.slice(cut + 1);
+    let dir = cut < 0 ? "" : shown.slice(0, cut + 1);
     if (dir.length > 70) dir = `…${dir.slice(-69)}`;
     const word = { A: "New", "?": "New", D: "Deleted", R: "Renamed", C: "Copied" }[f.status] ?? "";
     const picked = this.current === f, mono = settings()?.font_family ?? "JetBrains Mono";
@@ -1137,7 +1197,21 @@ export default class Review extends View {
       .child(div().w(MORE_W).flex_none().text_color(t.dim).child("⋯")));
   }
 
+  // A repository's heading in the one scroll: its name, branch, files and lines.
+  repoBar(i, t) {
+    const r = i ? this.others.find(o => o.i === i) : { name: (this.root ?? "").split("/").pop(), branch: this.branch };
+    const files = this.files.filter(f => (f.repo ?? 0) === i), add = files.reduce((n, f) => n + f.add, 0), del = files.reduce((n, f) => n + f.del, 0);
+    return div().h(REPO_BAR).flex_none().pt(14).child(h_flex().h(REPO_BAR - 14).px(10).gap(10).items_center().border_b(2).border_color(t.accent)
+      .child(div().flex_none().font_semibold().text_size(14).child(r?.name ?? ""))
+      .when(Boolean(r?.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(r.branch)))
+      .child(div().flex_1())
+      .child(div().flex_none().text_size(12).text_color(t.muted).child(`${files.length} file${files.length === 1 ? "" : "s"}`))
+      .when(add > 0, el => el.child(div().flex_none().text_size(12).text_color(t.ansi2).child(`+${add}`)))
+      .when(del > 0, el => el.child(div().flex_none().text_size(12).text_color(t.ansi1).child(`−${del}`))));
+  }
+
   streamRow(it, t, colors, lo, hi) {
+    if (it.k === "g") return this.repoBar(it.repo, t);
     if (it.k === "h") return this.fileBar(it.f, t);
     if (it.k === "w") return h_flex().h(ROW + 14).flex_none().px(16).items_center().text_size(12).text_color(t.dim).child(it.text);
     const got = this.streamDiffs.get(it.f.path), o = this.opts(), lines = got?.view ? (o.split ? got.view.split : got.view.unified) : null, r = lines?.[it.i];
@@ -1217,7 +1291,11 @@ export default class Review extends View {
     const fact = (k, v) => h_flex().gap(12).py(3).text_size(12.5).child(div().w(110).flex_none().text_color(t.dim).child(k)).child(div().flex_1().min_w(0).truncate().child(v));
     const files = n => n ? `${n} file${n === 1 ? "" : "s"}` : "no files";
     const turns = s.turns ?? [], goal = s.goal, tasks = s.background?.tasks ?? [];
-    const outside = (s.edits ?? []).filter(p => !root || !p.toLowerCase().startsWith(root.toLowerCase() + "/")).reverse();
+    // A turn's files in all the session's repositories (a turn starts at the same time in each).
+    const turnFiles = t => t.files + this.others.reduce((n, o) => n + ((o.s.turns ?? []).find(x => x.from === t.from)?.files ?? 0), 0);
+    const roots = [root, ...this.others.map(o => o.root)].filter(Boolean).map(r => r.toLowerCase() + "/");
+    const outside = (s.edits ?? []).filter(p => !roots.some(r => p.toLowerCase().startsWith(r))).reverse();
+    const groups = (sv?.groups ?? []).filter(g => g.files.length);
     const goalLines = (goal?.text ?? "").split("\n"), goalShort = !this.goalOpen && goalLines.length > 8;
     const running = tasks.filter(x => x.status === "running" || x.status === "pending").length;
     const box = v_flex().w_full().max_w(980).gap(8)
@@ -1226,7 +1304,7 @@ export default class Review extends View {
         .child(div().text_size(18).font_semibold().child(sessionName(s)))
         .child(h_flex().gap(6).items_center().text_size(12.5).text_color(t.muted)
           .child(div().w(8).h(8).flex_none().rounded(4).bg(dotColor)).child(status)
-          .child(div().text_color(t.dim).child(`· ${this.on ? this.on : "This computer"}${this.branch ? ` · ${this.branch}` : ""}${s.model ? ` · ${s.model}` : ""}`))))
+          .child(div().text_color(t.dim).child(`· ${this.on ? this.on : "This computer"}${this.branch ? ` · ${this.branch}` : ""}${this.others.length ? ` · ${this.others.length + 1} repositories` : ""}${s.model ? ` · ${s.model}` : ""}`))))
       // The goal set with /goal.
       .when(Boolean(goal), el => el.child(section("Goal", div().text_size(12).text_color(goal.met ? t.ansi2 : t.blocked).child(goal.met ? "met" : "not met yet")))
         .child(v_flex().id("review-goal").p(10).rounded(8).bg(t.hover).text_size(12.5).gap(1)
@@ -1238,8 +1316,13 @@ export default class Review extends View {
       .child(card()
         .when(!svFiles.length, el => el.child(div().p(6).text_size(12.5).text_color(t.dim)
           .child(!sv ? "Reading the changes…" : sv.gone ? "Its saved work trees are gone from git (cleaned up)" : "No files changed in this repository")))
-        .children(svFiles.slice(0, 10).map((x, i) => line(`ov-file-${i}`, x.status, x.path,
-          `${x.add ? `+${x.add}` : ""}${x.del ? ` −${x.del}` : ""}`, cx => this.openFromOverview(x.path, cx))))
+        // Several repositories: each under its name and branch.
+        .children((groups.length > 1 ? groups : [{ files: svFiles }]).flatMap(g => [
+          ...(groups.length > 1 ? [h_flex().id(`ov-repo-${g.i}`).h(26).flex_none().px(8).gap(8).items_center().mt(g.i ? 6 : 0)
+            .child(div().font_semibold().text_size(12.5).child(g.name)).when(Boolean(g.branch), el => el.child(div().text_size(11.5).text_color(t.accent).child(g.branch)))
+            .child(div().flex_1()).child(div().text_size(11.5).text_color(t.dim).child(files(g.files.length)))] : []),
+          ...g.files.slice(0, groups.length > 1 ? 6 : 10).map((x, i) => line(`ov-file-${g.i ?? 0}-${i}`, x.status, groups.length > 1 ? (x.rel ?? x.path) : x.path,
+            `${x.add ? `+${x.add}` : ""}${x.del ? ` −${x.del}` : ""}`, cx => this.openFromOverview(x.path, cx)))]))
         .when(svFiles.length > 0, el => el.child(line("ov-files-all", "", svFiles.length > 10 ? `All ${svFiles.length} files in Changes` : "Open in Changes", null,
           cx => { this.setPage("changes", cx); this.compareSession(cx); }, t.accent))))
       .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
@@ -1247,7 +1330,7 @@ export default class Review extends View {
       // The turns, newest first: one opens in Changes.
       .child(section(`Turns · ${turns.length}`))
       .child(card().children(turns.map((_, i) => turns.length - 1 - i).map(i => line(`ov-turn-${i}`, `#${i + 1}`,
-        `${when(turns[i].at)}   ${turns[i].prompt || "(no prompt saved)"}`, files(turns[i].files),
+        `${when(turns[i].at)}   ${turns[i].prompt || "(no prompt saved)"}`, files(turnFiles(turns[i])),
         cx => { this.setPage("changes", cx); this.compareTurn(i, cx); }))))
       // What ran beside the agent, as its last turn ended.
       .child(section("In the background", s.background ? div().text_size(11.5).text_color(t.dim).child(`as of ${when(s.background.at)}`) : null))
@@ -1326,7 +1409,8 @@ export default class Review extends View {
     if (s.mode === "session") {
       const turns = s.s.turns ?? [], n = turns.length, pick = s.pick !== null ? turns[s.pick] : null;
       if (pick) return `Turn ${s.pick + 1} of ${n}, ${span(pick.from, pick.at)}: ${pick.prompt || "(no prompt saved)"}`;
-      return `What “${sessionName(s.s)}” did here in ${n} turn${n === 1 ? "" : "s"}, ${span(s.s.first, s.s.at)}${s.s.cut ? ", with all else that changed (too many files to tell apart)" : ""}`;
+      const repos = this.multi ? new Set(this.files.map(f => f.repo ?? 0)).size : 1;
+      return `What “${sessionName(s.s)}” did ${repos > 1 ? `in ${repos} repositories` : "here"} in ${n} turn${n === 1 ? "" : "s"}, ${span(s.s.first, s.s.at)}${s.s.cut ? ", with all else that changed (too many files to tell apart)" : ""}`;
     }
     if (s.mode === "local") return "What is not committed yet";
     if (s.mode === "last") return `The last ${s.n === 1 ? "commit" : `${s.n} commits`} and what is not committed yet`;
@@ -1447,7 +1531,7 @@ export default class Review extends View {
       const at = ask.op.indexOf(":"), verb = ask.op.slice(5, at), path = ask.op.slice(at + 1), file = this.files.find(x => x.path === path);
       if (!file) return;
       if (verb === "viewed") this.toggleViewed(file, cx);
-      else if (verb === "open") openFile(`${this.root}/${file.path}`, null, null);
+      else if (verb === "open") openFile(this.absOfPath(file.path), null, null);
       else if (verb === "fold") { this.folded.set(file.path, !this.isOpen(file)); this.streamVer++; }
     }
   }
