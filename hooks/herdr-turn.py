@@ -2,10 +2,13 @@
 the "Last turn" of Herdr's Review tab. Nothing in the repository changes: a copy of the index takes in the files
 (`git add -A` on the copy) and `git write-tree` stores them as a tree object. The tree has no ref, so git's gc
 removes it after some weeks. Ignored files are left out, as git leaves them out.
-The hook answers Claude Code at once and takes the snapshot in a detached copy of itself (about 0.3 s on a large
-repository), so a prompt is not held up; the agent takes longer than that before its first edit.
+That copy is kept per repository between snapshots (in run/herdr-recent/index, the INDEXES used last), so only files
+changed since the last snapshot are read: a fresh copy of the real index holds no untracked files, and hashing them
+all again took 1.6 s on 50,000 files with 3,000 untracked; a kept one, about 0.3 s.
+The hook answers Claude Code at once and takes the snapshot in a detached copy of itself, so a prompt is not held up.
 At a turn's end it also keeps what the session left running (Claude Code's `background_tasks`: shells, subagents),
 per terminal, in background.json, for the kit's Agents overview. A Claude Code without that field records nothing."""
+import hashlib
 import json
 import os
 import shutil
@@ -15,6 +18,7 @@ import tempfile
 import time
 
 KEEP = 50  # repositories remembered
+INDEXES = 20  # kept index copies (one per repository; a few MB each on a large one)
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -70,13 +74,41 @@ def git(args, cwd, env=None):
                           capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
 
 
-def snapshot(cwd):
+def tree_of(root, index_file):
+    """Takes the work tree into index_file and writes it as a tree: its id, or None (also when the index is locked)."""
+    env = dict(os.environ, GIT_INDEX_FILE=index_file)
+    added = git(["add", "-A", "--ignore-errors"], root, env)
+    if ".lock" in (added.stderr or ""):
+        return None
+    tree = git(["write-tree"], root, env)
+    return tree.stdout.strip() if tree.returncode == 0 and tree.stdout.strip() else None
+
+
+def snapshot(cwd, folder=None):
     """(repository root, tree id) of the work tree as it is now, or None outside a repository."""
     where = git(["rev-parse", "--show-toplevel", "--git-path", "index"], cwd)
     if where.returncode != 0:
         return None
     root, index = where.stdout.splitlines()[:2]
     index = os.path.join(cwd, index)
+    name = root.replace("\\", "/")
+    if folder:
+        kept_dir = os.path.join(folder, "index")
+        kept = os.path.join(kept_dir, hashlib.sha1(name.lower().encode()).hexdigest()[:16])
+        try:
+            os.makedirs(kept_dir, exist_ok=True)
+            # A lock left by a snapshot that was stopped would send every later one to the slow path.
+            if os.path.exists(kept + ".lock") and time.time() - os.path.getmtime(kept + ".lock") > 120:
+                os.remove(kept + ".lock")
+            if not os.path.isfile(kept) and os.path.isfile(index):
+                shutil.copyfile(index, kept)
+            tree = tree_of(root, kept)
+            if tree:
+                prune(kept_dir)
+                return name, tree
+        except OSError:
+            pass
+    # Another snapshot of this repository holds the kept index (two agents at once), or there is none: a fresh copy.
     fd, tmp = tempfile.mkstemp(prefix="herdr-turn-", suffix=".index")
     os.close(fd)
     try:
@@ -85,16 +117,24 @@ def snapshot(cwd):
             shutil.copyfile(index, tmp)
         else:
             os.remove(tmp)
-        env = dict(os.environ, GIT_INDEX_FILE=tmp)
-        git(["add", "-A", "--ignore-errors"], root, env)
-        tree = git(["write-tree"], root, env)
-        return (root.replace("\\", "/"), tree.stdout.strip()) if tree.returncode == 0 and tree.stdout.strip() else None
+        tree = tree_of(root, tmp)
+        return (name, tree) if tree else None
     finally:
         for path in (tmp, tmp + ".lock"):
             try:
                 os.remove(path)
             except OSError:
                 pass
+
+
+def prune(kept_dir):
+    """Keeps the INDEXES index copies used last."""
+    try:
+        files = [os.path.join(kept_dir, f) for f in os.listdir(kept_dir) if "." not in f]
+        for path in sorted(files, key=os.path.getmtime)[:-INDEXES]:
+            os.remove(path)
+    except OSError:
+        pass
 
 
 def record(target, root, tree, event, session, now):
@@ -168,7 +208,7 @@ def snap(job):
     if job.get("terminal") and "tasks" in job:
         os.makedirs(folder, exist_ok=True)
         keep_background(folder, job)
-    found = snapshot(job["cwd"])
+    found = snapshot(job["cwd"], folder)
     if not found:
         return
     os.makedirs(folder, exist_ok=True)
