@@ -156,10 +156,16 @@ const slashes = path => { const p = path.replace(/\\/g, "/").replace(/\/+$/, "")
 const stored = name => { try { return JSON.parse(localStorage.getItem(name) ?? "null"); } catch { return null; } };
 const message = e => String(e?.message ?? e);
 const STATUS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"];
-// The repository a shown folder is in, for its root row: { top, branch }. The branch is read from .git/HEAD, which
-// costs no process; a detached HEAD shows its commit, a worktree (where .git is a file) no branch.
+// The repository a shown folder is in, for its root row: { top, branch }. The branch is read from HEAD, which costs no
+// process: in .git, or for a worktree or a submodule (.git is a file then) in the folder its "gitdir:" names. A
+// detached HEAD shows its commit.
 async function repoOf(top, on) {
-  const head = await readTextFile(`${top}/.git/HEAD`, on ? { on } : undefined).catch(() => null);
+  const read = path => readTextFile(path, on ? { on } : undefined).catch(() => null);
+  let head = await read(`${top}/.git/HEAD`);
+  if (head === null) {
+    const dir = (await read(`${top}/.git`))?.match(/^gitdir:\s*(.+?)\s*$/m)?.[1];
+    if (dir) head = await read(`${/^([a-z]:)?[\\/]/i.test(dir) ? dir : `${top}/${dir}`}/HEAD`);
+  }
   const m = head?.trim().match(/^ref: refs\/heads\/(.+)$/);
   return { top, branch: m ? m[1] : /^[0-9a-f]{40}/.test(head?.trim() ?? "") ? head.trim().slice(0, 7) : "" };
 }
