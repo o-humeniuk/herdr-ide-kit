@@ -120,6 +120,8 @@ export default class Review extends View {
   // True while this tab is the one in front.
   shown() {
     const tab = focused()?.tab;
+    // This copy's own tab, in its own space: a Review in front in another space does not count.
+    if (this.space && !spaces().find(s => s.id === this.space)?.tabs.some(t => t.id === tab)) return false;
     return Boolean(tab && panes().some(p => p.tab === tab && p.mod === "review"));
   }
 
@@ -321,8 +323,13 @@ export default class Review extends View {
   // Loads a file's diff. `keep`: a refresh, so the place in it stays; `first`/`last`: show that change once loaded.
   load(file, cx, { keep = false, first = false, last = false } = {}) {
     if (!keep) { this.sel = null; this.view = null; }
+    const before = this.diffNote;
     this.current = file; this.diffNote = "Loading…";
     const range = this.range, root = this.root, on = this.on, o = this.opts();
+    // What the diff on show was built from: when a refresh reads the same again, the built view stands.
+    const sig = [file.path, file.old, file.fresh, range?.join(".."), JSON.stringify(o)].join("|");
+    let got = null;
+    const same = out => { got = out; return keep && this.view && this.built?.view === this.view && this.built.sig === sig && this.built.out === out; };
     cx.spawn(async cx => {
       let view = null, note = "";
       // A large diff is built in parts; the pane says how far it got. A newer file or refresh stops this one.
@@ -334,12 +341,14 @@ export default class Review extends View {
       try {
         if (file.fresh) {
           const text = await readTextFile(`${root}/${file.path}`, { on }).catch(() => null);
+          if (same(text)) { this.diffNote = before; return; }
           if (text === null) note = "Cannot read this file (too large or unreadable)";
           else if (text.includes("\0")) note = "A binary file: no text to compare";
           else { view = await addedFile(text, file.path, pause); file.add = view.unified.length - 1; }
         } else {
           const paths = file.old ? [file.old, file.path] : [file.path];
           const r = await this.git([...diffArgs(o), "-M", ...range, "--", ...paths], 60000);
+          if (r.code === 0 && same(r.stdout)) { this.diffNote = before; return; }
           const lines = r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, at = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
           if (!lines) note = r.stderr || "git could not compare this file";
           else if (at < 0) note = file.binary ? "A binary file changed" : o.ignoreSpace ? "Only whitespace changed" : file.old ? `Renamed from ${file.old}, content unchanged` : "No text changes";
@@ -348,6 +357,7 @@ export default class Review extends View {
       } catch (e) { note = String(e?.message ?? e); }
       if (this.current !== file) return;
       this.view = view; this.diffNote = note;
+      this.built = view ? { sig, out: got, view } : null;
       const rows = this.diffRows();
       if (this.sel && (this.sel.a >= rows.length || this.sel.b >= rows.length)) this.sel = null;
       const hunks = this.hunks();
