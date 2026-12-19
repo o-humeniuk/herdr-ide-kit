@@ -2,7 +2,7 @@
 // agent's prompt in one block. Ctrl+Shift+D (or the palette) opens it as a tiny dialog that only finds or makes the
 // space's Review tab and points it at the agent's folder, then closes.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, Editor, EditorState, TextView } from "gpui-base";
 import { exec, readTextFile, home, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
@@ -82,6 +82,21 @@ async function sessionsOf(entry, on) {
   if (!where) return {};
   try { return JSON.parse(await readTextFile(`${where}/.claude/run/herdr-recent/sessions/${entry.file}`, { on }) ?? "{}").sessions ?? {}; }
   catch { return {}; }
+}
+
+// Markdown cut into parts at headings, and at blank lines once a part is long, never inside a fenced code block.
+function mdParts(text) {
+  const parts = [];
+  let part = [], fence = null;
+  for (const line of String(text).replace(/\r\n/g, "\n").split("\n")) {
+    const mark = line.match(/^\s*(```+|~~~+)/);
+    if (mark) fence = fence === null ? mark[1][0] : line.trim().startsWith(fence) ? null : fence;
+    const cut = fence === null && part.length && (/^#{1,3}\s/.test(line) || (part.length > 40 && !line.trim()));
+    if (cut) { parts.push(part.join("\n")); part = []; }
+    if (!(cut && !line.trim())) part.push(line);
+  }
+  if (part.length) parts.push(part.join("\n"));
+  return parts.filter(p => p.trim());
 }
 
 // A session by its agent's name while that runs, else by its first prompt, else by when it began.
@@ -820,6 +835,7 @@ export default class Review extends View {
     this.answer(cx);
     const t = theme(), dark = settings()?.dark !== false, pref = this.pref();
     const repo = this.root ? this.root.split("/").pop() : "";
+    const session = this.scope?.mode === "session" && !this.error ? this.scope : null, page = session ? this.store.page ?? "overview" : "changes";
     return v_flex().id("review").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key_(e, cx))
       .on_modifiers_changed((e, _cx) => { this.shift = Boolean(e.modifiers?.shift); })
@@ -837,8 +853,151 @@ export default class Review extends View {
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
         .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)")))
       .when(Boolean(this.error && this.files.length === 0 && this.root), el => el.child(div().px(12).py(6).text_size(12).text_color(t.ansi1).border_b(1).border_color(t.border).child(this.error)))
-      .when(Boolean(this.root && !this.error), el => el.child(this.summary(t)))
-      .child(h_flex().flex_1().min_h(0).items_stretch().child(this.listPanel(t)).child(this.diffPanel(t, dark)));
+      // A session has three pages, as the Claude app shows one; the other scopes are their changes alone.
+      .when(Boolean(session), el => el.child(this.tabs(t, page)))
+      .when(page === "overview", el => el.child(this.overview(t, session)))
+      .when(page === "plan", el => el.child(this.planPage(t, session, cx)))
+      .when(page === "changes", el => el
+        .when(Boolean(this.root && !this.error), el => el.child(this.summary(t)))
+        .child(h_flex().flex_1().min_h(0).items_stretch().child(this.listPanel(t)).child(this.diffPanel(t, dark))));
+  }
+
+  // ---- Session pages ----
+
+  // The page on show for a session: kept for the next session too.
+  setPage(page, cx) {
+    this.store.page = page; this.save();
+    // The Overview is of the whole session.
+    if (page === "overview" && this.turnPick !== null) this.pickTurn(null, cx);
+    cx.notify();
+  }
+
+  tabs(t, page) {
+    const tab = (id, label) => h_flex().id(`review-page-${id}`).h(32).px(12).flex_none().items_center().cursor_pointer().text_size(13)
+      .text_color(page === id ? t.foreground : t.muted).when(page === id, el => el.border_b(2).border_color(t.accent))
+      .hover(st => st.text_color(t.foreground)).on_click((_e, cx) => this.setPage(id, cx)).child(label);
+    return h_flex().h(34).flex_none().px(8).gap(2).items_end().border_b(1).border_color(t.border)
+      .child(tab("overview", "Overview")).child(tab("changes", this.files.length ? `Changes · ${this.files.length}` : "Changes")).child(tab("plan", "Plan"));
+  }
+
+  // The agent of a session while it runs.
+  agentOf(s) {
+    return s?.terminal ? agents().find(a => a.address === s.terminal || a.address.endsWith(`/${s.terminal}`)) ?? null : null;
+  }
+
+  // What the session did and where it stands: status, goal, changes, turns, background tasks, the session itself.
+  overview(t, scope) {
+    const s = scope.s, root = (this.root ?? "").replace(/\\/g, "/"), a = this.agentOf(s), st = this.stats;
+    const status = a ? ({ working: "Working", blocked: "Waits for your answer", done: "Done", idle: "Idle" }[a.status] ?? a.status) : "Not running";
+    const dotColor = a ? ({ working: t.working, blocked: t.blocked, done: t.done }[a.status] ?? t.dim) : t.dim;
+    const section = (title, right = null) => h_flex().gap(8).items_baseline().mt(6)
+      .child(div().font_semibold().text_size(14).child(title)).child(div().flex_1()).when(Boolean(right), el => el.child(right));
+    const line = (id, left, text, right, go, color = t.foreground) => h_flex().id(id).h(24).flex_none().px(8).gap(10).items_center().rounded(5)
+      .when(Boolean(go), el => el.cursor_pointer().hover(x => x.bg(t.hover)).on_click((_e, cx) => go(cx)))
+      .child(div().w(30).flex_none().text_size(11.5).text_color(t.dim).child(left))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(color).child(text))
+      .when(Boolean(right), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(right)));
+    const card = () => v_flex().gap(1).p(6).rounded(8).border_1().border_color(t.border);
+    const fact = (k, v) => h_flex().gap(12).py(3).text_size(12.5).child(div().w(110).flex_none().text_color(t.dim).child(k)).child(div().flex_1().min_w(0).truncate().child(v));
+    const files = n => n ? `${n} file${n === 1 ? "" : "s"}` : "no files";
+    const turns = s.turns ?? [], goal = s.goal, tasks = s.background?.tasks ?? [];
+    const outside = (s.edits ?? []).filter(p => !root || !p.toLowerCase().startsWith(root.toLowerCase() + "/")).reverse();
+    const goalLines = (goal?.text ?? "").split("\n"), goalShort = !this.goalOpen && goalLines.length > 8;
+    const running = tasks.filter(x => x.status === "running" || x.status === "pending").length;
+    const box = v_flex().w_full().max_w(980).gap(8)
+      // Who and where.
+      .child(v_flex().gap(4)
+        .child(div().text_size(18).font_semibold().child(sessionName(s)))
+        .child(h_flex().gap(6).items_center().text_size(12.5).text_color(t.muted)
+          .child(div().w(8).h(8).flex_none().rounded(4).bg(dotColor)).child(status)
+          .child(div().text_color(t.dim).child(`· ${this.on ? this.on : "This computer"}${this.branch ? ` · ${this.branch}` : ""}${s.model ? ` · ${s.model}` : ""}`))))
+      // The goal set with /goal.
+      .when(Boolean(goal), el => el.child(section("Goal", div().text_size(12).text_color(goal.met ? t.ansi2 : t.blocked).child(goal.met ? "met" : "not met yet")))
+        .child(v_flex().id("review-goal").p(10).rounded(8).bg(t.hover).text_size(12.5).gap(1)
+          .children((goalShort ? goalLines.slice(0, 8) : goalLines).map((l, i) => div().id(`goal-${i}`).min_h(16).child(l || " ")))
+          .when(goalLines.length > 8, el => el.child(h_flex().id("review-goal-more").mt(4).text_size(12).text_color(t.accent).cursor_pointer()
+            .on_click((_e, cx) => { this.goalOpen = !this.goalOpen; cx.notify(); }).child(goalShort ? `Show all ${goalLines.length} lines` : "Show less")))))
+      // What changed: the numbers, the files, and what Claude wrote outside the repository.
+      .child(section("Changes", st?.files ? h_flex().gap(6).text_size(12.5).when(st.add > 0, el => el.child(div().text_color(t.ansi2).child(`+${st.add}`))).when(st.del > 0, el => el.child(div().text_color(t.ansi1).child(`−${st.del}`))) : null))
+      .child(card()
+        .when(!this.files.length, el => el.child(div().p(6).text_size(12.5).text_color(t.dim).child(this.loading ? "Reading the changes…" : "No files changed in this repository")))
+        .children(this.files.slice(0, 10).map((x, i) => line(`ov-file-${i}`, x.status === "?" ? "A" : x.status, x.path,
+          `${x.add ? `+${x.add}` : ""}${x.del ? ` −${x.del}` : ""}`, cx => { this.setPage("changes", cx); this.pick(x.path, cx); })))
+        .when(this.files.length > 0, el => el.child(line("ov-files-all", "", this.files.length > 10 ? `All ${this.files.length} files in Changes` : "Open in Changes", null,
+          cx => this.setPage("changes", cx), t.accent))))
+      .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
+        .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
+      // The turns, newest first: one opens in Changes.
+      .child(section(`Turns · ${turns.length}`))
+      .child(card().children(turns.map((_, i) => turns.length - 1 - i).map(i => line(`ov-turn-${i}`, `#${i + 1}`,
+        `${when(turns[i].at)}   ${turns[i].prompt || "(no prompt saved)"}`, files(turns[i].files),
+        cx => { this.pickTurn(i, cx); this.store.page = "changes"; this.save(); }))))
+      // What ran beside the agent, as its last turn ended.
+      .child(section("In the background", s.background ? div().text_size(11.5).text_color(t.dim).child(`as of ${when(s.background.at)}`) : null))
+      .child(card()
+        .when(!tasks.length, el => el.child(div().p(6).text_size(12.5).text_color(t.dim).child(s.background ? "Nothing ran beside it" : "Not known yet: the hook notes it at the end of a turn")))
+        .when(tasks.length > 0, el => el.child(div().px(8).py(2).text_size(12).text_color(t.dim).child(`${running} running · ${tasks.length - running} finished`)))
+        .children(tasks.map((x, i) => line(`ov-task-${i}`, x.type === "shell" ? ">_" : x.type === "subagent" ? "◆" : "•", x.what || x.type,
+          x.status === "running" || x.status === "pending" ? "running" : x.status === "completed" || x.status === "done" ? "done" : x.status || "", null,
+          x.status === "running" || x.status === "pending" ? t.foreground : t.muted))))
+      // The session itself.
+      .child(section("Session"))
+      .child(card().px(10)
+        .child(fact("Runs on", this.on ? this.on : "This computer"))
+        .child(fact("Folder", this.root ?? ""))
+        .when(Boolean(this.branch), el => el.child(fact("Branch", this.branch)))
+        .child(fact("Started", when(s.first)))
+        .child(fact("Last turn", when(s.at)))
+        .when(Boolean(s.model), el => el.child(fact("Model", s.model)))
+        .child(fact("Session", scope.id)));
+    return v_flex().id("review-overview").flex_1().min_h(0).overflow_y_scrollbar().px(20).py(16).items_center().child(box);
+  }
+
+  // The plan prepared for the session: the plan files it wrote, read or was pointed at, newest first.
+  planPage(t, scope, cx) {
+    const plans = [...(scope.s.plans ?? [])].reverse();
+    if (!plans.length) return v_flex().flex_1().p(20).gap(6).text_size(12.5).text_color(t.dim)
+      .child(div().text_color(t.foreground).text_size(14).child("No plan for this session yet"))
+      .child(div().child("A plan it writes or reads shows here: a Markdown file under a plans/ folder, or plan mode's plan."));
+    const path = plans.includes(this.planPick) ? this.planPick : plans[0];
+    if (path !== this.planPath) this.loadPlan(path, cx);
+    const name = p => p.split("/").pop();
+    return v_flex().flex_1().min_h(0)
+      .child(h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(6).items_center().border_b(1).border_color(t.border)
+        .children(plans.map((p, i) => this.button(`review-plan-${i}`, name(p), t, (_e, cx) => { this.planPick = p; cx.notify(); }, p === path, p)))
+        .child(div().flex_1())
+        .child(this.button("review-plan-source", "Source", t, (_e, cx) => this.planSource(!this.store.planSource, cx), this.store.planSource === true, "The plan's Markdown as it is written"))
+        .child(this.button("review-plan-open", "Open in viewer", t, () => openFile(path, null, null), false, "Open the plan in a viewer tab")))
+      .child(this.planText === null
+        ? div().p(16).text_size(12.5).text_color(t.dim).child(this.planError ?? "Reading the plan…")
+        : this.store.planSource && this.planState
+        ? Editor.new(this.planState).font_family(settings()?.font_family ?? "JetBrains Mono").text_size(FONT).flex_1().min_h(0)
+        // To read: the Markdown drawn, in a column of a comfortable width.
+        : v_flex().id("review-plan-read").flex_1().min_h(0).overflow_y_scrollbar().px(24).py(18).items_center()
+          .child(v_flex().w_full().max_w(860).gap(10).text_size(14)
+            .children(this.planParts.map((part, i) => TextView.markdown(`review-plan-${this.planSeq}-${i}`, part).text_color(t.foreground).selectable(true)))));
+  }
+
+  // Source or the drawn plan; the source's editor is made when it is first asked for.
+  planSource(on, cx) {
+    this.store.planSource = on; this.save();
+    if (on && !this.planState && this.planText !== null) this.planState = EditorState.new({ language: "markdown", readonly: true, value: this.planText, soft_wrap: true });
+    cx.notify();
+  }
+
+  loadPlan(path, cx) {
+    this.planPath = path; this.planState?.release(); this.planState = null; this.planError = null; this.planText = null; this.planParts = [];
+    cx.spawn(async cx => {
+      const text = await readTextFile(path, { on: this.on }).catch(() => null);
+      if (this.planPath !== path) return;
+      if (text === null) this.planError = "This plan file is gone";
+      else {
+        // The parts' ids change with each plan read, so that a TextView never shows the text of the one before.
+        this.planText = text; this.planParts = mdParts(text); this.planSeq = (this.planSeq ?? 0) + 1;
+        if (this.store.planSource) this.planState = EditorState.new({ language: "markdown", readonly: true, value: text, soft_wrap: true });
+      }
+      cx.notify();
+    });
   }
 
   // ---- Summary ----
@@ -978,5 +1137,5 @@ export default class Review extends View {
     else if (ask.op === "ctx") this.moreContext(cx);
   }
 
-  async close() { for (const s of [this.filter, ...Object.values(this.baseInputs ?? {}), this.noteInput]) s?.release(); }
+  async close() { for (const s of [this.filter, ...Object.values(this.baseInputs ?? {}), this.noteInput, this.planState]) s?.release(); }
 }

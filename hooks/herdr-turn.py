@@ -9,10 +9,13 @@ The hook answers Claude Code at once and takes the snapshot in a detached copy o
 At a turn's end it also keeps what the session left running (Claude Code's `background_tasks`: shells, subagents),
 per terminal, in background.json, for the kit's Agents overview. A Claude Code without that field records nothing.
 Each repository's sessions are kept in sessions/<name>.json (named in its turns.json entry): per session its turns, with
-the start of each prompt, and the paths they changed, for Review's sessions. A file of its own, as Herdr reads 1 MiB."""
+the start of each prompt, and the paths they changed, for Review's sessions. A file of its own, as Herdr reads 1 MiB.
+At a turn's end it also reads what the session's transcript added since the last time: the goal, the plan files, the
+files Claude's tools wrote and the model, for Review's session Overview and Plan."""
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +25,10 @@ import time
 KEEP = 50  # repositories remembered
 INDEXES = 20  # kept index copies (one per repository; a few MB each on a large one)
 SESSIONS, TURNS, PATHS, PROMPT = 8, 60, 500, 160  # per repository file: about 400 KB at most
+GOAL, PLANS, EDITS, TASKS = 4000, 10, 100, 20  # kept per session from its transcript
+FIRST_READ = 32 << 20  # a transcript read the first time: at most its last 32 MB
+# A plan file named anywhere: …/plans/<name>.md, absolute or relative to the session's folder.
+PLAN = re.compile(r'(?:[A-Za-z]:)?(?:[^\s\x22\x27`<>|*?:;,()\[\]]*[\\/])?plans[\\/][^\s\x22\x27`<>|*?:;,()\[\]\\/]+\.md', re.I)
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -140,6 +147,98 @@ def prune(kept_dir):
         pass
 
 
+def strings(value):
+    """Every string in a tool's input, however deep."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from strings(v)
+
+
+def plans_in(text):
+    """Plan files named in a text; a long one (a file's content) is not searched, the pattern would take too long."""
+    return PLAN.findall(text) if len(text) <= 20000 and "plans" in text.lower() else []
+
+
+def read_transcript(path, offset):
+    """What the transcript added from offset: {goal, plans, edits, model, scan}, plans and edits newest last."""
+    found = {"plans": [], "edits": []}
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return found
+    if offset > size:
+        offset = 0  # the file was written anew
+    offset = max(offset, size - FIRST_READ)
+    with open(path, "rb") as f:
+        f.seek(offset)
+        data = f.read()
+    end = data.rfind(b"\n") + 1  # a line still being written is read next time
+    found["scan"] = offset + end
+
+    def note(kind, p, cwd):
+        p = os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd or "", p))
+        if kind == "plans" and not os.path.isfile(p):
+            return
+        found[kind].append(p.replace("\\", "/"))
+
+    for line in data[:end].splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        cwd, att, msg = e.get("cwd"), e.get("attachment"), e.get("message")
+        if isinstance(att, dict) and att.get("type") == "goal_status" and att.get("condition"):
+            found["goal"] = {"text": str(att["condition"])[:GOAL], "met": bool(att.get("met")), "at": e.get("timestamp")}
+        if not isinstance(msg, dict):
+            continue
+        if e.get("type") == "assistant" and msg.get("model"):
+            found["model"] = msg["model"]
+        content = msg.get("content")
+        # The person's own words can point at a plan ("carry out plans/x.md").
+        if e.get("type") == "user" and isinstance(content, str):
+            for m in plans_in(content):
+                note("plans", m, cwd)
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            name, data_in = block.get("name"), block.get("input") or {}
+            if name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                p = data_in.get("file_path") or data_in.get("notebook_path")
+                if isinstance(p, str):
+                    note("edits", p, cwd)
+            for text in strings(data_in):
+                for m in plans_in(text):
+                    note("plans", m, cwd)
+    return found
+
+
+def merged(old, new, keep):
+    """old then new, each path once at its last place, the last `keep`."""
+    out = []
+    for p in (old or []) + new:
+        if p in out:
+            out.remove(p)
+        out.append(p)
+    return out[-keep:]
+
+
+def described(tasks):
+    """All tasks of the turn's end, finished ones too, each as {type, what, status}."""
+    out = []
+    for t in tasks if isinstance(tasks, list) else []:
+        if isinstance(t, dict):
+            what = t.get("description") or t.get("command") or t.get("agent_type") or ""
+            out.append({"type": str(t.get("type") or "task"), "what": str(what)[:120], "status": str(t.get("status") or "")})
+    return out[:TASKS]
+
+
 def changed_paths(root, before, after):
     """The paths that differ between two trees; [] when there are none or git cannot tell."""
     if before == after:
@@ -148,7 +247,7 @@ def changed_paths(root, before, after):
     return [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
 
 
-def keep_session(folder, entry, root, session, begun, tree, now):
+def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
     """Adds the turn to its session in the repository's sessions file; the SESSIONS used last are kept."""
     name = entry.get("file") or hashlib.sha1(root.lower().encode()).hexdigest()[:16] + ".json"
     target = os.path.join(folder, "sessions", name)
@@ -167,6 +266,12 @@ def keep_session(folder, entry, root, session, begun, tree, now):
     s["cut"] = bool(s.get("cut")) or len(every) > PATHS
     s["paths"] = sorted(every)[:PATHS]
     s["end"], s["at"], s["terminal"] = tree, now, os.environ.get("HC_TERMINAL_ID")
+    # What the transcript and the Stop event told: lists grow, the rest is the latest.
+    for key, value in (extra or {}).items():
+        if key in ("plans", "edits"):
+            s[key] = merged(s.get(key), value, PLANS if key == "plans" else EDITS)
+        else:
+            s[key] = value
     sessions[session] = s
     os.makedirs(os.path.dirname(target), exist_ok=True)
     write_json(target, {"root": root, "sessions": dict(sorted(sessions.items(), key=lambda kv: kv[1].get("at", 0))[-SESSIONS:])})
@@ -183,7 +288,7 @@ def prune_sessions(folder, keep):
         pass
 
 
-def record(target, root, tree, event, session, now, prompt=""):
+def record(target, root, tree, event, session, now, prompt="", extra=None):
     try:
         with open(target, encoding="utf-8") as f:
             turns = json.load(f)
@@ -206,7 +311,7 @@ def record(target, root, tree, event, session, now, prompt=""):
         entry["last"] = {"before": begun["before"], "after": tree, "from": begun["at"], "at": now, "session": session,
                          "terminal": os.environ.get("HC_TERMINAL_ID")}
         try:
-            keep_session(os.path.dirname(target), entry, root, session, begun, tree, now)
+            keep_session(os.path.dirname(target), entry, root, session, begun, tree, now, extra)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     entry["at"] = max(entry.get("at", 0), now)
@@ -265,7 +370,33 @@ def snap(job):
         return
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, "turns.json")
-    locked(target, lambda: record(target, found[0], found[1], job["event"], job["session"], job["at"], job.get("prompt", "")))
+    extra = session_extra(folder, found[0], job) if job["event"] == "Stop" else None
+    locked(target, lambda: record(target, found[0], found[1], job["event"], job["session"], job["at"], job.get("prompt", ""), extra))
+
+
+def session_extra(folder, root, job):
+    """At a turn's end, before the lock: what the transcript added since the session's last read, and the tasks."""
+    extra = {}
+    if "background" in job:
+        extra["background"] = {"at": job["at"], "tasks": job["background"]}
+    path = job.get("transcript")
+    if not path:
+        return extra
+    offset = 0
+    try:
+        with open(os.path.join(folder, "turns.json"), encoding="utf-8") as f:
+            name = (json.load(f).get(root) or {}).get("file")
+        if name:
+            with open(os.path.join(folder, "sessions", name), encoding="utf-8") as f:
+                offset = ((json.load(f).get("sessions") or {}).get(job["session"]) or {}).get("scan", 0)
+    except (OSError, ValueError, AttributeError):
+        offset = 0
+    try:
+        extra.update(read_transcript(path, offset))
+        extra["transcript"] = path.replace("\\", "/")
+    except (OSError, ValueError):
+        pass
+    return extra
 
 
 def main():
@@ -285,6 +416,9 @@ def main():
         job["prompt"] = " ".join(str(event.get("prompt") or "").split())[:PROMPT]
     if name == "Stop" and "background_tasks" in event:
         job["tasks"] = running(event.get("background_tasks"))
+        job["background"] = described(event.get("background_tasks"))
+    if name == "Stop" and event.get("transcript_path"):
+        job["transcript"] = event["transcript_path"]
     # Detached: Claude Code does not wait for it, and it outlives this process.
     flags = (0x00000200 | 0x08000000) if os.name == "nt" else 0  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--snap", json.dumps(job)], stdin=subprocess.DEVNULL,
