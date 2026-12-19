@@ -3,7 +3,7 @@
 // space's Review tab and points it at the agent's folder, then closes.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { exec, readTextFile, home, theme, settings, props, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
+import { exec, readTextFile, home, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
@@ -11,17 +11,37 @@ import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quote
 // Reads that write nothing under .git and start no fsmonitor daemon.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const MODES = { branch: "Branch", last: "Last commits", commit: "Commit", local: "Uncommitted", turn: "Last turn" };
-// What the base box takes in each mode; empty means the default in brackets.
-const MODE_TIPS = { branch: "Everything since the branch left its base: type a branch, or leave it empty",
-  last: "The last commits and the uncommitted changes: type how many", commit: "One commit: type its hash or name",
-  local: "Only what is not committed yet, new files included",
-  turn: "What the agent's last turn changed, commands included (saved by the kit's Claude Code hook)" };
+// The scopes, in the order of the scope menu, with the line under each there.
+const MODES = { turn: "Agent's last turn", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit" };
+const MODE_TIPS = { turn: "What its last prompt changed, commands included",
+  local: "What is not committed yet, new files included", branch: "Everything since the branch left its base",
+  last: "The last commits and what is not committed", commit: "One commit, by hash or name" };
+// Test files by their usual folders and names, code by its extension: code that changed with no test is marked.
+const TEST_DIR = /(^|\/)(tests?|__tests__|specs?|e2e)\//i;
+const TEST_NAME = /\.(test|spec)\.[^/]+$|(Test|Tests|IT)\.(java|kt|scala|groovy)$|_test\.(go|py)$|(^|\/)test_[^/]+\.py$/;
+const CODE = /\.(java|kt|kts|scala|groovy|js|mjs|cjs|jsx|ts|tsx|py|go|rb|php|cs|c|cc|cpp|h|hpp|rs|swift|drl)$/i;
 // What an empty base field means, shown in it.
 const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", local: "", turn: "" };
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed", "?": "new, not in git" };
 const zero = sha => /^0+$/.test(sha ?? "");
 const clock = ms => new Date(ms).toTimeString().slice(0, 5);
+// A time today as 14:02, on another day with its date.
+const when = ms => new Date(ms).toDateString() === new Date().toDateString() ? clock(ms) : `${new Date(ms).toISOString().slice(0, 10)} ${clock(ms)}`;
+
+// The summary's numbers, worked out once per list read and not in a render.
+function statsOf(files) {
+  const s = { files: files.length, add: 0, del: 0, added: 0, changed: 0, deleted: 0, renamed: 0, tests: 0, code: 0 };
+  for (const f of files) {
+    s.add += f.add; s.del += f.del;
+    if (f.status === "A" || f.status === "?") s.added++;
+    else if (f.status === "D") { s.deleted++; continue; }
+    else if (f.status === "R" || f.status === "C") s.renamed++;
+    else s.changed++;
+    if (TEST_DIR.test(f.path) || TEST_NAME.test(f.path)) s.tests++;
+    else if (CODE.test(f.path)) s.code++;
+  }
+  return s;
+}
 
 // The home folder of a machine (this computer's, or a space's machine through herdr-core), found once.
 const HOMES = new Map();
@@ -37,12 +57,13 @@ async function homeOf(on) {
 // The last finished turn the kit's hook (herdr-turn.py) saved for a repository: { before, after, from, at }, or null.
 // Whose turn the saved one is: the hook keeps one per repository, so with two agents in a checkout it is the one that
 // ended last. Named by the agent's space and tab, while it is open.
-function turnOf(terminal) {
+function whose(terminal) {
   const a = terminal ? agents().find(a => a.address === terminal || a.address.endsWith(`/${terminal}`)) : null;
   // The tab only when it has a name of its own: Herdr numbers unnamed tabs, and "kit-test / 1" says nothing.
   const tab = a?.tab_name && !/^\d+$/.test(a.tab_name) ? ` / ${a.tab_name}` : "";
-  return a ? `the last turn of the agent in ${a.space_name}${tab}` : "the last turn";
+  return a ? `the agent in ${a.space_name}${tab}` : null;
 }
+const turnOf = terminal => whose(terminal) ? `the last turn of ${whose(terminal)}` : "the last turn";
 
 async function lastTurn(root, on) {
   const where = await homeOf(on);
@@ -68,6 +89,8 @@ const untrackedIn = out => {
 
 export default class Review extends View {
   init(_props, cx) {
+    // A copy opened as the scope or the View menu is only that (menuView); it asks the tab through shared state.
+    if (props()?.menu) { this.asMenu = true; return; }
     // Opened as a dialog: find or make the space's Review tab, then close.
     if (props()?.overlay) { this.launcher = true; if (!checking()) this.launch(); closeOverlay(props().overlay); return; }
     this.handle = cx.focus_handle();
@@ -75,6 +98,9 @@ export default class Review extends View {
     this.store.base ??= {}; this.store.viewed ??= {};
     this.where = null; this.seen = 0; this.root = null; this.branch = ""; this.on = null; this.label = ""; this.range = null;
     this.files = []; this.rows = []; this.error = null; this.loading = false; this.say = "";
+    // `scope`: what the list shows, for the summary's sentence; `stats`: its numbers; `defaults`: the scope of a
+    // repository none was picked for; `id`: this copy, for the answers of its menus.
+    this.scope = null; this.stats = null; this.defaults = {}; this.id = `${Date.now()}:${Math.random()}`;
     this.current = null; this.view = null; this.diffNote = ""; this.sel = null; this.shift = false;
     this.notes = []; this.notesAt = 0; this.editing = null; this.noting = false; this.typing = false;
     this.listScroll = VirtualListScrollHandle.new(); this.diffScroll = VirtualListScrollHandle.new();
@@ -103,6 +129,7 @@ export default class Review extends View {
     // of this space stops working: what it changed shows without waiting for the 15 seconds.
     let seen = this.shown() && window()?.active !== false, working = new Set();
     cx.timer.every(1000, cx => {
+      this.answer(cx);
       const now = this.shown() && window()?.active !== false;
       const busy = new Set(agents().filter(a => a.space === this.space && a.status === "working").map(a => a.pane));
       const stopped = [...working].some(pane => !busy.has(pane));
@@ -148,7 +175,7 @@ export default class Review extends View {
 
   save() { try { localStorage.setItem("state", JSON.stringify(this.store)); } catch { /* not kept */ } }
   // A commit handed over by History is shown without being kept: the mode chosen here stays for the next opening.
-  pref() { return (this.root && this.override?.root === this.root && this.override) || (this.root && this.store.base[this.root]) || { mode: "branch", arg: "" }; }
+  pref() { return (this.root && this.override?.root === this.root && this.override) || (this.root && this.store.base[this.root]) || { mode: this.defaults[this.root] ?? "branch", arg: "" }; }
   mode() { return this.pref().mode; }
   key() { return this.root ? notesKey(this.root, this.branch) : null; }
   git(args, timeout = 30000) {
@@ -167,7 +194,7 @@ export default class Review extends View {
     this.wantBase = where?.mode ? { mode: where.mode, arg: where.arg ?? "" } : null;
     this.override = null;
     this.wantPath = where?.path ?? null; // and a file of it to open
-    this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = []; this.listed = null;
+    this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = []; this.listed = null; this.scope = null; this.stats = null;
     this.refresh(cx);
   }
 
@@ -203,6 +230,8 @@ export default class Review extends View {
           this.override = { root, mode: m, arg: a, args: { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [m]: a } };
           this.baseInputs[m].set_value(a); this.wantBase = null;
         }
+        // A repository with no scope picked yet: the agent's last turn when the hook saved one, else the branch.
+        if (!this.store.base[root] && this.override?.root !== root && !(root in this.defaults)) this.defaults[root] = await lastTurn(root, this.on) ? "turn" : "branch";
         const { mode, arg } = this.pref();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
@@ -224,7 +253,7 @@ export default class Review extends View {
           if (this.current) this.load(this.current, cx, { keep: true });
           return;
         }
-        let base = null, tip = null, label = "";
+        let base = null, tip = null, label = "", scope = { mode };
         const verify = async ref => { const r = await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); return r.code === 0 ? r.stdout.trim() : null; };
         if (mode === "turn") {
           // Two trees the hook saved: the work tree when the person's last prompt went in, and when the turn ended.
@@ -233,6 +262,7 @@ export default class Review extends View {
           if (ok.code !== 0 || ok2.code !== 0) throw new Error("The saved turn is gone from git (cleaned up): it shows again after the next turn");
           base = turn.before; tip = turn.after;
           label = `${turnOf(turn.terminal)}, ${clock(turn.from)}–${clock(turn.at)}`;
+          scope = { mode, who: whose(turn.terminal), from: turn.from, at: turn.at };
         } else if (mode === "local") {
           // The work tree against HEAD (nothing committed yet: against nothing).
           base = await verify("HEAD") ?? EMPTY_TREE;
@@ -241,12 +271,15 @@ export default class Review extends View {
           const n = Math.max(1, parseInt(arg, 10) || 1);
           base = await verify(`HEAD~${n}`) ?? EMPTY_TREE;
           label = `the last ${n} commit${n > 1 ? "s" : ""} and uncommitted changes`;
+          scope = { mode, n };
         } else if (mode === "commit") {
           const ref = arg || "HEAD";
           tip = await verify(ref);
           if (!tip) throw new Error(`No commit ${ref}`);
           base = await verify(`${tip}^`) ?? EMPTY_TREE;
           label = `commit ${tip.slice(0, 9)}`;
+          const subject = await this.git(["log", "-1", "--format=%s", tip]);
+          scope = { mode, tip, subject: subject.code === 0 ? subject.stdout.trim() : "" };
         } else {
           let ref = arg;
           if (!ref) {
@@ -263,6 +296,7 @@ export default class Review extends View {
           if (mb.code !== 0) throw new Error(`${ref} and HEAD have no commit in common`);
           base = mb.stdout.trim();
           label = `changes against ${ref} (merge base ${base.slice(0, 9)})`;
+          scope = { mode, ref, base };
         }
         const range = tip ? [base, tip] : [base];
         // New files come from the git status read above: no second walk of the work tree.
@@ -291,9 +325,12 @@ export default class Review extends View {
         if (others) {
           for (const path of others) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
         }
-        files.sort((a, b) => a.path.localeCompare(b.path));
+        // By folder, then name: each folder heads the list once (by path, a root file after docs/ made a second one).
+        const folder = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+        files.sort((a, b) => folder(a.path).localeCompare(folder(b.path)) || a.path.localeCompare(b.path));
         await this.checkViewed(files);
         this.files = files; this.range = range; this.base = base; this.label = label; this.error = null;
+        this.scope = scope; this.stats = statsOf(files);
         this.listed = seen && num.code === 0 ? { root, range, seen, counts: num.stdout } : null;
         this.group();
         // The diff on show follows the file; a file that is gone from the list closes.
@@ -301,9 +338,11 @@ export default class Review extends View {
         if (still) { this.current = still; this.load(still, cx, { keep: true }); }
         else if (this.current) { this.current = null; this.view = null; }
         if (this.wantPath) { const want = files.find(f => f.path === this.wantPath); this.wantPath = null; if (want) this.load(want, cx); }
+        // Nothing on show: the first file, so that the diff side is not empty.
+        if (!this.current && this.rows.some(r => r.file)) this.load(this.rows.find(r => r.file).file, cx);
         if (this.notesAt === 0 || this.notesFor !== this.key()) await this.reloadNotes();
         if (this.notes.length) await this.followLines();
-      } catch (e) { this.error = String(e?.message ?? e); this.files = []; this.group(); }
+      } catch (e) { this.error = String(e?.message ?? e); this.files = []; this.scope = null; this.stats = null; this.group(); }
       finally { this.loading = false; if (this.again) this.refresh(cx); cx.notify(); }
     });
   }
@@ -614,9 +653,10 @@ export default class Review extends View {
   }
 
   // The title is the button's tooltip: what it does and its key.
-  button(id, label, t, onClick, on = false, title = null) {
-    return h_flex().id(id).px(8).h(24).flex_none().rounded(6).cursor_pointer().text_size(12).text_color(on ? t.foreground : t.muted)
-      .items_center().when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+  // `primary`: the one action that stands out (Send review with notes waiting).
+  button(id, label, t, onClick, on = false, title = null, primary = false) {
+    return h_flex().id(id).px(8).h(24).flex_none().rounded(6).cursor_pointer().text_size(12).text_color(primary ? t.background : on ? t.foreground : t.muted)
+      .items_center().when(on && !primary, el => el.bg(t.selected)).when(primary, el => el.bg(t.accent).font_medium()).hover(s => primary ? s.opacity(0.85) : s.bg(t.hover))
       .when(Boolean(title), el => el.tooltip(title).accessibility_label(title))
       .on_click((e, cx) => { onClick(e, cx); cx.notify(); }).child(label);
   }
@@ -634,24 +674,20 @@ export default class Review extends View {
   }
 
   listPanel(t) {
-    const rows = this.rows, shownFiles = rows.filter(r => r.file).length;
-    const add = this.files.reduce((n, f) => n + f.add, 0), del = this.files.reduce((n, f) => n + f.del, 0);
+    // The totals are in the summary; here only how many the filter leaves.
+    const rows = this.rows, shownFiles = rows.filter(r => r.file).length, filtering = Boolean((this.filter?.value() ?? "").trim());
+    const empty = { turn: "Its last turn changed no files", local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files" };
     return v_flex().w(LIST).flex_none().min_h(0).border_r(1).border_color(t.border)
       .child(h_flex().h(34).flex_none().px(10).gap(8).items_center().border_b(1).border_color(t.border)
         .child(Input.new(this.filter).flex_1().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
-      .child(h_flex().h(24).flex_none().px(10).gap(8).items_center().text_size(11.5).text_color(t.dim)
-        .child(div().flex_1().child(`${shownFiles} of ${this.files.length} files · ${this.files.filter(f => f.viewed).length} viewed`))
-        .child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`)))
-      // What the files are compared with: here and not in the header, where a narrow window cut it off first.
-      .when(Boolean(this.label), el => el.child(div().h(20).flex_none().px(10).truncate().text_size(11.5).text_color(t.dim)
-        .tooltip(`Showing ${this.label}`).child(this.label)))
-      .child(div().flex_1().min_h(0).relative().px(4)
+      .when(filtering, el => el.child(div().h(22).flex_none().px(10).text_size(11.5).text_color(t.dim).child(`${shownFiles} of ${this.files.length} files match`)))
+      .child(div().flex_1().min_h(0).relative().px(4).pt(4)
         .child(rows.length
           ? v_virtual_list("review-files", rows.length, FILE_ROW, i => rows[i].file ? `f:${rows[i].file.path}` : `d:${rows[i].dir}`,
               range => rows.slice(range.start, range.end).map(r => this.fileRow(r, t, r.file && r.file === this.current)))
               .track_scroll(this.listScroll).size_full()
               .on_item_click((key, cx) => { if (key.startsWith("f:")) this.pick(key.slice(2), cx); })
-          : div().p(10).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? (this.loading ? "Reading the changes…" : this.root ? (this.label === "uncommitted changes" ? "No uncommitted changes" : `No changes${this.label ? ` · ${this.label}` : ""}`) : "No repository")))
+          : div().p(10).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? (this.loading ? "Reading the changes…" : !this.root ? "No repository" : filtering ? "No file matches the filter" : empty[this.scope?.mode] ?? "No changes")))
         .child(Scrollbar.vertical("review-files").viewport_from_layout().absolute().inset_0()))
       .child(this.notesPanel(t));
   }
@@ -660,10 +696,10 @@ export default class Review extends View {
     const notes = [...this.notes].sort((a, b) => a.path.localeCompare(b.path) || a.from - b.from);
     return v_flex().flex_none().max_h(260).border_t(1).border_color(t.border)
       .child(h_flex().h(32).flex_none().px(10).gap(6).items_center()
-        .child(div().flex_1().font_semibold().text_size(12.5).child(`Notes (${notes.length})`))
-        .child(this.button("review-note-add", "Add note", t, (_e, cx) => this.startNote(cx), false, "A note on the selected lines (N)"))
-        .child(!notes.length && this.sentCount ? this.button("review-restore", "Restore sent notes", t, (_e, cx) => this.restoreSent(cx), false, "Bring back the notes sent last")
-          : this.button("review-send", "Send review", t, (_e, cx) => this.sendReview(cx), notes.length > 0, "Put the notes into the agent's prompt, without sending it")))
+        .child(div().flex_1().font_semibold().text_size(12.5).child(notes.length ? `Notes for Claude (${notes.length})` : "Notes for Claude"))
+        .when(Boolean(this.sel), el => el.child(this.button("review-note-add", "Add note", t, (_e, cx) => this.startNote(cx), false, "A note on the selected lines (N)")))
+        .when(!notes.length && this.sentCount > 0, el => el.child(this.button("review-restore", "Restore sent", t, (_e, cx) => this.restoreSent(cx), false, "Bring back the notes sent last")))
+        .when(notes.length > 0, el => el.child(this.button("review-send", "Send review", t, (_e, cx) => this.sendReview(cx), false, "Put the notes into the agent's prompt, without sending it", true))))
       .when(notes.length > 0, el => el.child(v_flex().id("review-notes").flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(6)
         .children(notes.map(n => v_flex().flex_none().px(6).py(4).rounded(5).hover(s => s.bg(t.hover))
           .child(h_flex().gap(4).items_center()
@@ -678,7 +714,7 @@ export default class Review extends View {
             .child(this.button(`review-del-${n.id}`, "✕", t, (_e, cx) => this.removeNote(n.id, cx), false, "Delete this note")))
           .child(div().text_size(12).text_color(t.foreground).child(n.text))))))
       .when(!notes.length, el => el.child(div().px(10).pb(8).text_size(11.5).text_color(t.dim)
-        .child("Click a line in the diff, Shift+click the last, then N to write a note.")));
+        .child("Click a line in the diff (Shift+click the last) and press N. Send review puts all notes into Claude's prompt.")));
   }
 
   diffPanel(t, dark) {
@@ -693,13 +729,13 @@ export default class Review extends View {
       .child(div().flex_1().min_w(160).truncate().text_size(12.5).child(f ? (f.old ? `${f.old} → ${f.path}` : f.path) : "Select a file"))
       .when(Boolean(f), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(STATUS[f.status] ?? f.status)))
       .when(Boolean(lines), el => el.child(div().flex_none().text_size(11.5).text_color(t.accent).child(`line${lines.to > lines.from ? `s ${lines.from}-${lines.to}` : ` ${lines.from}`}`)))
-      .child(this.button("review-split", o.split ? "Side by side" : "Unified", t, (_e, cx) => this.toggleSplit(cx), false, "Side by side or unified (S)"))
-      .child(this.button("review-ws", "Ignore whitespace", t, (_e, cx) => this.toggleSpace(cx), o.ignoreSpace, "Ignore changes in whitespace (W)"))
-      .child(this.button("review-ctx", o.context > 1000 ? "Whole file" : `Context ${o.context}`, t, (_e, cx) => this.moreContext(cx), o.context > 3, "Lines shown around a change: more, then the whole file"))
-      .child(this.button("review-prev", "↑", t, (_e, cx) => this.step(-1, cx), false, "Previous change (Shift+F7)"))
-      .child(this.button("review-next", "↓", t, (_e, cx) => this.step(1, cx), false, "Next change (F7)"))
-      .child(this.button("review-viewed", f?.viewed ? "Viewed ✓" : "Viewed", t, (_e, cx) => this.toggleViewed(this.current, cx), Boolean(f?.viewed), "Mark the file as looked at, until it changes again (V)"))
-      .child(this.button("review-open", "Open", t, () => this.openInViewer(), false, "Open the file in the viewer (Enter or F4)"));
+      // Per file: move between changes, mark it viewed, open it; how the diff looks is in the View menu.
+      .when(Boolean(f), el => el
+        .child(this.button("review-prev", "↑", t, (_e, cx) => this.step(-1, cx), false, "Previous change (Shift+F7)"))
+        .child(this.button("review-next", "↓", t, (_e, cx) => this.step(1, cx), false, "Next change (F7)"))
+        .child(this.button("review-viewed", f?.viewed ? "Viewed ✓" : "Viewed", t, (_e, cx) => this.toggleViewed(this.current, cx), Boolean(f?.viewed), "Mark the file as looked at, until it changes again (V)"))
+        .child(this.button("review-open", "Open", t, () => this.openInViewer(), false, "Open the file in the viewer (Enter or F4)"))
+        .child(this.button("review-view", "View ▾", t, (_e, cx) => this.openMenu("view", cx), o.split || o.ignoreSpace || o.context > 3, "Side by side (S), whitespace (W), lines around a change")));
     const noteBar = h_flex().h(38).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().text_size(12).text_color(t.dim).child(this.editing ? "Edit note" : lines ? `Note on ${f?.path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Note"))
       .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
@@ -721,30 +757,130 @@ export default class Review extends View {
   }
 
   render(cx) {
+    if (this.asMenu) return this.menuView(theme());
     if (this.launcher) return div();
     // Ctrl+Shift+D again in this tab's space, maybe from another folder: follow it.
     const want = shared("review")?.want;
     if (want && want.at > this.seen && want.space === this.space) this.target(want, cx);
     if (this.root && noteChanged() > this.notesAt) { this.notesAt = noteChanged(); cx.spawn(async cx => { await this.reloadNotes(); cx.notify(); }); }
+    this.answer(cx);
     const t = theme(), dark = settings()?.dark !== false, pref = this.pref();
     const repo = this.root ? this.root.split("/").pop() : "";
     return v_flex().id("review").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key_(e, cx))
       .on_modifiers_changed((e, _cx) => { this.shift = Boolean(e.modifiers?.shift); })
-      .child(h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(6).items_center().border_b(1).border_color(t.border)
+      // What is reviewed: the repository, its branch, and one menu for the scope (with its value when it takes one).
+      .child(h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().flex_none().child(repo ? `Review · ${repo}` : "Review"))
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
-        .child(div().flex_none().text_size(12).text_color(t.dim).child("show"))
-        .children(Object.entries(MODES).map(([m, label]) => this.button(`review-mode-${m}`, label, t, (_e, cx) => {
-          if (m !== pref.mode) this.setBase(m, pref.args?.[m] ?? "", cx);
-        }, pref.mode === m, MODE_TIPS[m])))
-        .when(pref.mode !== "local" && pref.mode !== "turn", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+        .child(h_flex().id("review-scope").h(26).px(10).gap(6).flex_none().items_center().rounded(6).border_1().border_color(t.input).cursor_pointer()
+          .text_size(12.5).hover(s => s.bg(t.hover)).tooltip("What to review").on_click((_e, cx) => this.openMenu("scope", cx))
+          .child(MODES[pref.mode] ?? pref.mode).child(div().text_color(t.dim).child("▾")))
+        .when(pref.mode !== "local" && pref.mode !== "turn", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
         .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
-        .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)"))
-        .child(this.button("review-here", "Agent's folder", t, (_e, cx) => this.target(this.here(this.space), cx), false, "Review the folder of this space's agent")))
+        .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)")))
       .when(Boolean(this.error && this.files.length === 0 && this.root), el => el.child(div().px(12).py(6).text_size(12).text_color(t.ansi1).border_b(1).border_color(t.border).child(this.error)))
+      .when(Boolean(this.root && !this.error), el => el.child(this.summary(t)))
       .child(h_flex().flex_1().min_h(0).items_stretch().child(this.listPanel(t)).child(this.diffPanel(t, dark)));
+  }
+
+  // ---- Summary ----
+
+  // What the list shows, in a sentence.
+  sentence() {
+    const s = this.scope;
+    if (!s) return this.loading ? "Reading the changes…" : "";
+    if (s.mode === "turn") return `What ${s.who ?? "the agent"} changed in its last turn, ${when(s.from)}–${clock(s.at)}`;
+    if (s.mode === "local") return "What is not committed yet";
+    if (s.mode === "last") return `The last ${s.n === 1 ? "commit" : `${s.n} commits`} and what is not committed yet`;
+    if (s.mode === "commit") return `Commit ${s.tip.slice(0, 9)}${s.subject ? `: ${s.subject}` : ""}`;
+    return `Everything on ${this.branch || "this branch"} since it left ${s.ref}`;
+  }
+
+  // The space's agent: working first, then one waiting for an answer, else the first.
+  agentNow(t) {
+    const list = agents().filter(a => a.space === this.space);
+    const a = list.find(a => a.status === "working") ?? list.find(a => a.status === "blocked") ?? list[0];
+    if (!a) return null;
+    const what = { working: "working: this updates when it stops", blocked: "waits for your answer", done: "done", idle: "idle" }[a.status] ?? a.status;
+    return { text: `${a.pane_name || a.title || "Agent"} · ${what}`, color: { working: t.working, blocked: t.blocked, done: t.done }[a.status] ?? t.dim };
+  }
+
+  // A sentence and the numbers: files, lines, kinds of change, tests, how many were viewed, notes to send.
+  summary(t) {
+    const s = this.stats, agent = this.agentNow(t);
+    const top = h_flex().gap(12).items_center()
+      .child(div().flex_1().min_w(0).truncate().text_size(13.5).child(this.sentence()))
+      .when(Boolean(agent), el => el.child(h_flex().flex_none().max_w(320).gap(6).items_center().text_size(12).text_color(t.dim)
+        .child(div().w(7).h(7).flex_none().rounded(4).bg(agent.color)).child(div().min_w(0).truncate().child(agent.text))));
+    const box = v_flex().flex_none().px(12).py(8).gap(5).border_b(1).border_color(t.border).child(top);
+    if (!s || !s.files) return box;
+    const dot = () => div().text_color(t.dim).child("·");
+    const kinds = [[s.added, "new"], [s.changed, "changed"], [s.deleted, "deleted"], [s.renamed, "renamed"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(", ");
+    const viewed = this.files.filter(f => f.viewed).length, share = viewed / s.files;
+    const notes = this.notes.length;
+    // Code that changed with no test file beside it is worth a look: in the warning colour.
+    const tests = s.tests ? [`${s.tests} test file${s.tests === 1 ? "" : "s"} changed`, t.ansi2] : s.code ? ["no test changed", t.blocked] : null;
+    return box.child(h_flex().flex_wrap().gap(8).items_center().text_size(12).text_color(t.muted)
+      .child(div().text_color(t.foreground).font_medium().child(`${s.files} file${s.files === 1 ? "" : "s"}`))
+      .when(s.add > 0, el => el.child(div().text_color(t.ansi2).child(`+${s.add}`))).when(s.del > 0, el => el.child(div().text_color(t.ansi1).child(`−${s.del}`)))
+      .child(dot()).child(div().child(kinds))
+      .when(Boolean(tests), el => el.child(dot()).child(div().text_color(tests[1]).child(tests[0])))
+      .child(dot())
+      .child(h_flex().gap(6).items_center()
+        .child(div().w(64).h(5).flex_none().rounded(3).bg(t.border).child(div().h_full().w(Math.round(64 * share)).rounded(3).bg(t.ansi2)))
+        .child(div().child(`${viewed} of ${s.files} viewed`)))
+      .when(notes > 0, el => el.child(dot()).child(div().text_color(t.blocked).child(`${notes} note${notes === 1 ? "" : "s"} to send`))));
+  }
+
+  // ---- Menus ----
+
+  // The scope menu (under the header's button) and the View menu (the diff's look): a copy of this mod at the pointer.
+  openMenu(kind, cx) {
+    const pref = this.pref(), o = this.opts();
+    const rows = kind === "scope"
+      ? [...Object.keys(MODES).map(m => ({ op: `mode:${m}`, label: MODES[m], tip: MODE_TIPS[m], on: pref.mode === m })),
+        { op: "-" }, { op: "here", label: "Back to the agent's folder", tip: "Review the repository this space's agent works in" }]
+      : [{ op: "split", label: "Side by side", key: "S", on: o.split }, { op: "ws", label: "Ignore whitespace", key: "W", on: o.ignoreSpace },
+        { op: "ctx", label: o.context > 1000 ? "Whole file: back to 3 lines" : `${o.context} lines around a change: more`, on: o.context > 3 }];
+    const tall = kind === "scope" ? 42 : 27;
+    const height = rows.reduce((n, r) => n + (r.op === "-" ? 9 : tall), 12);
+    openOverlay({ mod: "review", kind: "popup", width: kind === "scope" ? 320 : 260, height, props: { menu: { kind, rows, from: this.id } } });
+    cx.notify();
+  }
+
+  // The menu copy's view: a click asks the tab (answer) and closes the menu.
+  menuView(t) {
+    const { menu, overlay } = props(), scope = menu.kind === "scope";
+    const go = (op, _cx) => {
+      setShared("review", { ...(shared("review") ?? {}), ask: { id: `${Date.now()}:${Math.random()}`, to: menu.from, op } });
+      closeOverlay(overlay);
+    };
+    return v_flex().id("review-menu").size_full().p(5).gap(1).text_color(t.foreground).text_size(12.5)
+      .children(menu.rows.map((r, i) => r.op === "-"
+        ? h_flex().id(`menu-line-${i}`).h(8).flex_none().px(6).items_center().child(div().flex_1().h(1).bg(t.border))
+        : h_flex().id(`menu-${i}`).h(scope ? 41 : 26).flex_none().px(8).gap(8).rounded(5).items_center().cursor_pointer()
+          .hover(s => s.bg(t.hover)).on_click((_e, cx) => go(r.op, cx))
+          .child(div().w(12).flex_none().text_color(t.accent).child(r.on ? "✓" : ""))
+          .child(scope
+            ? v_flex().flex_1().min_w(0).child(div().truncate().child(r.label)).child(div().truncate().text_size(11).text_color(t.dim).child(r.tip))
+            : div().flex_1().min_w(0).truncate().child(r.label))
+          .when(Boolean(r.key), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(r.key)))));
+  }
+
+  // What a menu of this tab asked for: once, and not an old request.
+  answer(cx) {
+    const ask = shared("review")?.ask;
+    if (!ask || ask.to !== this.id || ask.id === this.answered) return;
+    this.answered = ask.id;
+    if (Date.now() - parseInt(ask.id, 10) > 10000) return;
+    const pref = this.pref();
+    if (ask.op.startsWith("mode:")) { const m = ask.op.slice(5); if (m !== pref.mode) this.setBase(m, pref.args?.[m] ?? "", cx); }
+    else if (ask.op === "here") this.target(this.here(this.space), cx);
+    else if (ask.op === "split") this.toggleSplit(cx);
+    else if (ask.op === "ws") this.toggleSpace(cx);
+    else if (ask.op === "ctx") this.moreContext(cx);
   }
 
   async close() { for (const s of [this.filter, ...Object.values(this.baseInputs ?? {}), this.noteInput]) s?.release(); }
