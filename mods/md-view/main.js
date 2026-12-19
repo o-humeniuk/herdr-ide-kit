@@ -14,6 +14,7 @@ import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 import { gitTools } from "./frames.js";
 import { cannotEdit, startEdit, stopEdit, escapeEdit, save } from "./edit.js";
 import { cells, isSeparator, copyRich } from "./rich.js";
+import { structureOf, codeStructure } from "./structure.js";
 
 // The machine the file is on (a space's `machine`), or null for this computer.
 const machine = () => props()?.on ?? null;
@@ -174,6 +175,15 @@ export default class MdView extends View {
     this.goingTo = false;
     this.lineInput = InputState.new({ placeholder: "Line, or line:column" });
     this.lineInput.on("submit", (_e, cx) => { this.goToLine(this.lineInput.value(), cx); cx.notify(); });
+    // File structure of a code file (structure.js), beside the text; its own setting, apart from the Markdown outline.
+    this.structure = []; this.structureShown = []; this.structureOn = false; this.inStructure = false;
+    try { this.structureOn = localStorage.getItem("structure") === "1"; } catch { /* off */ }
+    this.structureInput = InputState.new({ placeholder: "Filter · Enter goes to the first" });
+    this.structureInput.on("change", (_e, cx) => { this.filterStructure(); cx.notify(); });
+    this.structureInput.on("submit", (_e, cx) => { const h = this.structureShown[0]; if (h) this.goToEntry(h); cx.notify(); });
+    this.structureInput.on("focus", () => { this.inStructure = true; });
+    this.structureInput.on("blur", () => { this.inStructure = false; });
+    this.structureList = VirtualListScrollHandle.new();
     this.findInput = InputState.new({ placeholder: "Find in file" });
     // The editor draws its selection only while it has the keyboard: the counter names the line as you type, and
     // Enter hands the keyboard to the editor at the match (F3 and Shift+F3 go on from there, Esc comes back here).
@@ -277,7 +287,7 @@ export default class MdView extends View {
     this.code?.release(); this.code = null;
     for (const b of this.blocks) b.state?.release();
     this.matches = []; this.at = -1; this.sel = null;
-    this.blocks = []; this.heads = [];
+    this.blocks = []; this.heads = []; this.structure = []; this.structureShown = [];
   }
 
   load(cx, { force = false } = {}) {
@@ -337,6 +347,7 @@ export default class MdView extends View {
           if (m) this.heads.push({ level: m[1].length, title: plain(m[2]), block, line: b.from + 1 });
         });
       }
+      if (this.text !== null && !this.markdown && !this.isLog) this.makeStructure();
       if (this.source) this.editor();
       this.search();
       if (this.showDiff) this.loadDiff(cx);
@@ -388,6 +399,7 @@ export default class MdView extends View {
         const at = this.code.selected_range(), line = this.lineOf(this.text, at.start), col = at.start - (this.text.lastIndexOf("\n", at.start - 1) + 1);
         this.raw = now; this.crlf = now.includes("\r\n"); this.text = plainEnds; this.saved = plainEnds;
         this.code.set_value(plainEnds);
+        this.makeStructure();
         const range = this.lineRange(Math.min(line, plainEnds.split("\n").length));
         // The editor takes the new value on its next frame and moves the caret then: the caret is set after that.
         const put = () => { if (range && this.text === plainEnds) { const c = Math.min(range.start + col, range.end); this.code?.set_selected_range({ start: c, end: c }); } };
@@ -553,9 +565,35 @@ export default class MdView extends View {
   }
 
   toggleOutline() {
+    if (!this.markdown) { this.toggleStructure(); return; }
     this.outline = !this.outline;
     try { localStorage.setItem("outline", this.outline ? "1" : "0"); } catch { /* not kept */ }
   }
+
+  makeStructure() {
+    const lang = structureOf(props()?.file);
+    this.structure = lang && !this.cut ? codeStructure(this.text, lang) : [];
+    this.filterStructure();
+  }
+
+  filterStructure() {
+    const q = (this.structureInput.value() ?? "").trim().toLowerCase();
+    this.structureShown = q ? this.structure.filter(h => h.title.toLowerCase().includes(q)) : this.structure;
+  }
+
+  // Ctrl+F12 opens it with the keyboard in the filter, as IntelliJ's popup; pressed again, it closes.
+  toggleStructure() {
+    this.structureOn = !this.structureOn;
+    try { localStorage.setItem("structure", this.structureOn ? "1" : "0"); } catch { /* not kept */ }
+    if (this.structureOn) { this.showDiff = false; this.structureInput.set_value(""); this.filterStructure(); this.structureInput.focus(); }
+    else this.backToText();
+  }
+
+  goToEntry(h) {
+    this.showDiff = false; this.here(); this.jump(h.line); this.backToText();
+  }
+
+  backToText() { if (this.source && this.code) this.code.focus(); else this.handle.focus(); }
 
   toggleDiff(cx) {
     this.showDiff = !this.showDiff;
@@ -656,6 +694,7 @@ export default class MdView extends View {
     else if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
     else if (k === "escape" && this.noting) { this.noting = null; this.handle.focus(); }
     else if (k === "escape" && this.goingTo) { this.goingTo = false; this.handle.focus(); }
+    else if (k === "escape" && this.inStructure) this.backToText();
     else if (k === "g" && ctrl && !shift && this.text !== null && !this.isLog) { this.goingTo = true; this.lineInput.set_value(""); this.lineInput.focus(); }
     else if (k === "e" && ctrl && !shift && !e.modifiers?.alt) run("mod.open", { name: "recent-files" });
     else if (k === "f4" && ctrl && !shift) { const tab = shared("md-view")?.tabs?.[tabKey(props()?.file ?? "", machine())]; if (tab) run("tab.close", { id: tab }); }
@@ -676,7 +715,7 @@ export default class MdView extends View {
     else if (k === "f5" && !ctrl && !this.editing) this.load(cx);
     else if (k === "enter" && ctrl) this.send(cx);
     else if (k === "d" && ctrl && !shift) this.toggleDiff(cx);
-    else if (k === "f12" && ctrl && this.markdown) this.toggleOutline();
+    else if (k === "f12" && ctrl && (this.markdown || this.structure.length)) this.toggleOutline();
     else return;
     cx.stop_propagation(); cx.notify();
   }
@@ -702,7 +741,7 @@ export default class MdView extends View {
     this.search(); this.go(0);
   }
 
-  async close() { this.release(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
+  async close() { this.release(); this.structureInput?.release(); this.structureList?.release?.(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
 
   dismiss() {
     const id = props()?.overlay;
@@ -803,6 +842,29 @@ export default class MdView extends View {
     });
   }
 
+  // A code file's classes, methods and functions, beside the text: a filter, then only the rows on screen. The entry
+  // the caret is in is marked.
+  structurePanel(t, c) {
+    const rows = this.structureShown, top = rows.reduce((n, h) => Math.min(n, h.level), 9);
+    const caret = this.source && this.code ? this.lineOf(this.text, this.code.selected_range().start) : 0;
+    let here = -1;
+    rows.forEach((h, i) => { if (h.line <= caret) here = i; });
+    const tag = { class: ["C", t.accent], method: ["m", t.working ?? t.accent], function: ["f", t.done ?? t.accent] };
+    return v_flex().w(OUTLINE).flex_none().min_h(0).border_r(1).border_color(t.border)
+      .child(div().flex_none().p(6).child(Input.new(this.structureInput).w_full().h(26).px(8).rounded(6).border_1().border_color(this.inStructure ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .child(rows.length === 0
+        ? div().px(12).py(6).text_size(12).text_color(t.dim).child("Nothing matches")
+        : v_flex().flex_1().min_h(0).relative()
+          .child(v_virtual_list("md-structure", rows.length, 24, i => `s${rows[i].line}:${rows[i].title}`,
+            range => rows.slice(range.start, range.end).map((h, k) => h_flex().h(24).pl(8 + (h.level - top) * 14).pr(8).gap(6).items_center().rounded(6)
+              .when(range.start + k === here, el => el.bg(t.hover))
+              .child(div().w(12).flex_none().text_size(11).text_color(tag[h.kind][1]).child(tag[h.kind][0]))
+              .child(div().min_w(0).truncate().text_size(12.5).text_color(h.kind === "class" ? c.text : t.muted).child(h.title))))
+            .track_scroll(this.structureList).size_full().px(6)
+            .on_item_click((key, cx) => { const h = rows.find(r => `s${r.line}:${r.title}` === key); if (h) this.goToEntry(h); cx.notify(); }))
+          .child(Scrollbar.vertical("md-structure").absolute().inset_0()));
+  }
+
   // The headings of a Markdown file, beside the text; a click shows the section.
   outlinePanel(t, c) {
     const top = this.heads.reduce((n, h) => Math.min(n, h.level), 6);
@@ -893,7 +955,7 @@ export default class MdView extends View {
     const dark = settings()?.dark !== false;
     // In a light theme the surface colour can be the page's own: a code block then takes the hover colour and an edge.
     const c = dark ? IDEA : { text: t.foreground, block: t.surface && t.surface !== t.background ? t.surface : t.hover ?? t.surface, border: t.border, edge: t.border };
-    const outlined = this.outline && this.heads.length > 0 && !this.showDiff;
+    const outlined = !this.showDiff && (this.markdown ? this.outline && this.heads.length > 0 : this.structureOn && this.structure.length > 0);
     const main = this.isLog ? logPanel(this, file, t, dark, MONO) : this.showDiff ? this.diffView(t, dark)
       : this.text === null
         ? div().p(16).text_color(t.dim).child(this.error || "Loading…")
@@ -913,6 +975,8 @@ export default class MdView extends View {
         .when(Boolean(this.said), el => el.child(div().flex_none().max_w(340).truncate().text_size(12).text_color(t.accent).child(this.said)))
         .when(this.markdown && this.heads.length > 0, el => el.child(this.button("md-outline-toggle", "Outline", t, (_e, cx) => { this.toggleOutline(); cx.notify(); }, this.outline,
           "The headings, beside the text · Ctrl+F12")))
+        .when(!this.markdown && this.structure.length > 0, el => el.child(this.button("md-structure-toggle", "Structure", t, (_e, cx) => { this.toggleStructure(); cx.notify(); }, this.structureOn,
+          "Classes, methods and functions, beside the text · Ctrl+F12")))
         .when(this.markdown, el => el.child(this.button("md-toggle", this.source ? "Preview" : "Source", t, (_e, cx) => { this.toggle(); cx.notify(); }, false,
           `${this.source ? "Show the rendered Markdown" : "Show the Markdown source"} · Ctrl+Shift+V`)))
         .when(!this.isLog, el => el.child(this.button("md-diff-toggle", "Diff", t, (_e, cx) => { this.toggleDiff(cx); cx.notify(); }, this.showDiff,
@@ -968,7 +1032,7 @@ export default class MdView extends View {
         .child(this.button("md-find-close", "✕", t, (_e, cx) => { this.closeFind(); cx.notify(); }))))
       // With the outline open the text sits in a column of its own beside it, laid out as it is alone.
       .child(outlined
-        ? h_flex().flex_1().min_h(0).items_stretch().child(this.outlinePanel(t, c)).child(v_flex().flex_1().min_w(0).min_h(0).child(main))
+        ? h_flex().flex_1().min_h(0).items_stretch().child(this.markdown ? this.outlinePanel(t, c) : this.structurePanel(t, c)).child(v_flex().flex_1().min_w(0).min_h(0).child(main))
         : main);
   }
 }
