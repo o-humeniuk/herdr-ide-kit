@@ -1,7 +1,8 @@
 // Review notes, kept per repository and branch in one file in the Herdr home, so they outlive a restart and the
 // viewer can add to the Review tab's list. The same file is in md-view (the kit's src/sync.py copies it from
 // mods/review): a mod cannot import from another mod. Change it here and run the sync.
-// A note: { id, path (from the repository's root, forward slashes), from, to (new-side lines), text, at }.
+// A note: { id, path (from the repository's root, forward slashes), from, to (new-side lines), text, at, quote (the
+// noted lines as they were, so the note can find them again when an agent's edits move them), lost (they are gone) }.
 import { readTextFile, writeTextFile, appHome, setShared, shared } from "herdr";
 
 const FILE = "herdr-ide-kit-notes.json";
@@ -37,9 +38,62 @@ export async function updateNotes(key, change) {
 export const noteChanged = () => shared("review-notes")?.at ?? 0;
 export const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
-// The block for the agent's prompt.
+const QUOTE_LINES = 40, SENT_LINES = 6;
+
+// The lines `from`..`to` of a text (any line ends), kept with a note; at most QUOTE_LINES of them.
+export function quoteOf(text, from, to) {
+  if (typeof text !== "string") return undefined;
+  const lines = text.replace(/\r\n/g, "\n").split("\n").slice(from - 1, Math.min(to, from - 1 + QUOTE_LINES));
+  return lines.length ? lines.join("\n") : undefined;
+}
+
+// Where a note's lines are now in `text`: the quoted block where it was, else the occurrence nearest to it, else its
+// first non-blank line alone. { from, to, lost } (lost: nothing found, the lines stay as they were).
+export function relocate(note, text) {
+  if (!note.quote || typeof text !== "string") return { from: note.from, to: note.to, lost: false };
+  const lines = text.replace(/\r\n/g, "\n").split("\n"), want = note.quote.split("\n"), span = note.to - note.from;
+  const at = (i, block) => block.every((l, k) => lines[i + k]?.trimEnd() === l.trimEnd());
+  if (at(note.from - 1, want)) return { from: note.from, to: note.to, lost: false };
+  const nearest = (block) => {
+    let best = -1;
+    for (let i = 0; i + block.length <= lines.length; i++) if (at(i, block) && (best < 0 || Math.abs(i - (note.from - 1)) < Math.abs(best - (note.from - 1)))) best = i;
+    return best;
+  };
+  let i = nearest(want);
+  if (i >= 0) return { from: i + 1, to: i + 1 + span, lost: false };
+  const first = want.findIndex(l => l.trim()), line = first >= 0 ? [want[first]] : null;
+  if (line && (i = nearest(line)) >= 0) return { from: i + 1 - first, to: i + 1 - first + span, lost: false };
+  return { from: note.from, to: note.to, lost: true };
+}
+
+// The notes with their lines found again in the files as they are now (`read(path)` gives a file's text or null).
+// Each file is read once. Returns { notes, changed }.
+export async function followNotes(notes, read) {
+  const texts = new Map();
+  let changed = false;
+  const out = [];
+  for (const n of notes) {
+    if (!n.quote) { out.push(n); continue; }
+    if (!texts.has(n.path)) texts.set(n.path, await read(n.path).catch(() => null));
+    const text = texts.get(n.path), where = text === null ? { from: n.from, to: n.to, lost: true } : relocate(n, text);
+    const next = { ...n, from: where.from, to: where.to, lost: where.lost || undefined };
+    if (next.from !== n.from || next.to !== n.to || Boolean(next.lost) !== Boolean(n.lost)) changed = true;
+    out.push(next);
+  }
+  return { notes: out, changed };
+}
+
+// The block for the agent's prompt: each note with the lines it is on, quoted (at most SENT_LINES of them).
 export function notesBlock(notes, branch, base) {
   const sorted = [...notes].sort((a, b) => a.path.localeCompare(b.path) || a.from - b.from);
   const head = `Review notes for ${branch || "this checkout"}${base ? ` against ${base}` : ""}:`;
-  return [head, ...sorted.map(n => `- ${n.path}:${n.from}${n.to > n.from ? `-${n.to}` : ""} — ${n.text.replace(/\s*\n\s*/g, " ")}`)].join("\n") + "\n";
+  const quote = n => {
+    if (!n.quote) return [];
+    const lines = n.quote.split("\n"), shown = lines.slice(0, SENT_LINES).map(l => `    > ${l}`);
+    if (lines.length > SENT_LINES) shown.push(`    > … (${lines.length - SENT_LINES} more lines)`);
+    return shown;
+  };
+  return [head, ...sorted.flatMap(n => [
+    `- ${n.path}:${n.from}${n.to > n.from ? `-${n.to}` : ""}${n.lost ? " (these lines have changed since the note)" : ""} — ${n.text.replace(/\s*\n\s*/g, " ")}`,
+    ...quote(n)])].join("\n") + "\n";
 }

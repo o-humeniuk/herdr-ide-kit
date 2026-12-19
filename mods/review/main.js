@@ -6,7 +6,7 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualLi
 import { exec, readTextFile, theme, settings, props, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
-import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock } from "./notes.js";
+import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
 
 // Reads that write nothing under .git and start no fsmonitor daemon.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
@@ -228,6 +228,7 @@ export default class Review extends View {
         if (still) { this.current = still; this.load(still, cx, { keep: true }); }
         else if (this.current) { this.current = null; this.view = null; }
         if (this.notesAt === 0 || this.notesFor !== this.key()) await this.reloadNotes();
+        if (this.notes.length) await this.followLines();
       } catch (e) { this.error = String(e?.message ?? e); this.files = []; this.group(); }
       finally { this.loading = false; if (this.again) this.refresh(cx); cx.notify(); }
     });
@@ -381,6 +382,19 @@ export default class Review extends View {
 
   // ---- Notes ----
 
+  // The notes' lines found again in the files as they are now (an agent's edits move them), and saved when they moved.
+  async followLines() {
+    const key = this.key(), root = this.root, on = this.on;
+    if (!key || !this.notes.length) return;
+    const { notes, changed } = await followNotes(this.notes, path => readTextFile(`${root}/${path}`, { on }));
+    if (!changed) return;
+    const moved = new Map(notes.map(n => [n.id, n]));
+    try {
+      this.notes = await updateNotes(key, list => list.map(n => moved.has(n.id) ? { ...n, from: moved.get(n.id).from, to: moved.get(n.id).to, lost: moved.get(n.id).lost } : n));
+      this.notesAt = noteChanged();
+    } catch { this.notes = notes; }
+  }
+
   async reloadNotes() {
     const key = this.key();
     this.notes = key ? await loadNotes(key) : [];
@@ -406,11 +420,13 @@ export default class Review extends View {
     if (!text) { this.stopNote(cx); return; }
     if (!editing && (!lines || !path)) return;
     this.stopNote(cx);
+    const root = this.root, on = this.on;
     cx.spawn(async cx => {
+      const quote = editing ? undefined : quoteOf(await readTextFile(`${root}/${path}`, { on }).catch(() => null), lines.from, lines.to);
       try {
         this.notes = await updateNotes(key, list => editing
           ? list.map(n => n.id === editing ? { ...n, text } : n)
-          : [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now() }]);
+          : [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now(), quote }]);
         this.notesAt = noteChanged();
         this.note(editing ? "Note changed" : `Note added on ${path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}`, cx);
       } catch (e) { this.note(String(e?.message ?? e), cx); }
@@ -427,7 +443,11 @@ export default class Review extends View {
     });
   }
 
-  goNote(n, cx) {
+  goNote(note, cx) {
+    cx.spawn(async cx => { await this.followLines(); this.showNote(this.notes.find(m => m.id === note.id) ?? note, cx); cx.notify(); });
+  }
+
+  showNote(n, cx) {
     const file = this.files.find(f => f.path === n.path);
     if (!file) { openFile(`${this.root}/${n.path}`, null, n.from); return; }
     const show = () => {
@@ -441,6 +461,12 @@ export default class Review extends View {
 
   sendReview(cx) {
     if (!this.notes.length) { this.note("No notes to send", cx); return; }
+    // The lines are found again first: what Claude reads names the lines as they are now.
+    cx.spawn(async cx => { await this.followLines(); this.sendNow(cx); cx.notify(); });
+  }
+
+  sendNow(cx) {
+    if (!this.notes.length) return;
     const notes = this.notes, root = this.root, key = this.key(), branch = this.branch, label = this.label.replace(/ \(merge base.*$/, "");
     const block = cwd => notesBlock(notes.map(n => ({ ...n, path: reference(`${root}/${n.path}`, cwd) })), branch, label);
     // Several lines pasted into a plain shell would run as commands: only an agent's prompt gets them.
@@ -562,7 +588,8 @@ export default class Review extends View {
             // The file's name and line first, then its folder, dim, which is what gets cut in a narrow list.
             .child(h_flex().id(`review-go-${n.id}`).flex_1().min_w(0).gap(6).items_baseline().text_size(11.5).cursor_pointer()
               .on_click((_e, cx) => this.goNote(n, cx))
-              .child(div().flex_none().text_color(t.accent).child(`${n.path.split("/").pop()}:${n.from}${n.to > n.from ? `-${n.to}` : ""}`))
+              .child(div().flex_none().text_color(n.lost ? t.blocked : t.accent).child(`${n.path.split("/").pop()}:${n.from}${n.to > n.from ? `-${n.to}` : ""}`))
+              .when(Boolean(n.lost), el => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child("lines changed")))
               .when(n.path.includes("/"), el => el.child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim)
                 .child(n.path.slice(0, n.path.lastIndexOf("/"))))))
             .child(this.button(`review-edit-${n.id}`, "Edit", t, (_e, cx) => this.startNote(cx, n), false, "Edit this note"))

@@ -8,7 +8,7 @@ import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Scrol
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared } from "herdr";
 import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
-import { notesKey, updateNotes, newId } from "./notes.js";
+import { notesKey, updateNotes, newId, quoteOf } from "./notes.js";
 import { goToDeclaration, findUsages, wordAt } from "./goto.js";
 import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 import { gitTools } from "./frames.js";
@@ -934,6 +934,7 @@ export default class MdView extends View {
 
   saveNote(cx) {
     const lines = this.noting, text = this.noteInput.value().trim(), file = (props()?.file ?? "").replace(/\\/g, "/");
+    const quote = lines && !this.cut ? quoteOf(this.text, lines.from, lines.to) : undefined;
     this.noting = null; this.handle.focus();
     if (!lines || !text) return;
     const dir = file.slice(0, file.lastIndexOf("/"));
@@ -944,7 +945,7 @@ export default class MdView extends View {
       const root = top.stdout.trim().replace(/\\/g, "/"), branch = (await git(["branch", "--show-current"]))?.stdout?.trim() ?? "";
       const path = file.toLowerCase().startsWith(root.toLowerCase() + "/") ? file.slice(root.length + 1) : file;
       try {
-        const list = await updateNotes(notesKey(root, branch), list => [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now() }]);
+        const list = await updateNotes(notesKey(root, branch), list => [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now(), quote }]);
         this.say(`Note added: ${list.length} for ${branch || "this checkout"} (Ctrl+Shift+D shows them)`, cx);
       } catch (e) { this.say(String(e?.message ?? e), cx); }
     });
