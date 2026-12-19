@@ -3,7 +3,7 @@
 // in viewer tabs, and on a right-click offers to copy a path or send it to the agent.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand, layout } from "herdr";
 import { openFile, reference, sendToAgent, paneName } from "./open.js";
 import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
 
@@ -49,6 +49,29 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
     return scan;
   }
   return null;
+}
+
+// Whether a Files panel is on screen: a hidden panel keeps its copy and its timers, which need not read anything until
+// it shows again. From the layout with the person's clicks (a hidden column, the other child of a stack); a panel
+// opened in a tab counts when its tab is the one shown. A layout without the panel counts as shown.
+function panelShown() {
+  const walk = (node, shown) => {
+    if (!node || typeof node !== "object") return null;
+    if (node.hidden) shown = false;
+    if (node.content?.mod === "claude-files") return shown;
+    let found = null;
+    for (const child of Array.isArray(node.children) ? node.children : []) {
+      const at = walk(child, shown && (node.type !== "stack" || !node.active || node.active === child.id));
+      if (at) return true;
+      if (at === false) found = false;
+    }
+    return found;
+  };
+  let inLayout = null;
+  try { inLayout = walk(layout(), true); } catch { return true; }
+  if (inLayout !== false) return true;
+  const tab = focused()?.tab;
+  return Boolean(tab && panes().some(p => p.tab === tab && p.mod === "claude-files"));
 }
 
 // The folder of the terminal looked at last in each space: kept while an md-view tab is shown. Before any was looked
@@ -159,7 +182,24 @@ const rootsOf = () => {
 };
 // An added folder as a tree. `changes` counts what its watch saw since the tree was read last.
 // `tops` holds its folders whose listing has a .git: the tops of repositories.
-const added = (root, folders) => ({ root, entries: new Map(), folders: new Set(folders), pending: new Set(), marks: {}, tops: new Set(), dueAt: 0, watchAt: 0, changes: 0, extra: true });
+// The rows are worked out again only after the tree changed (at 5,000 rows that took up to 33 ms of the 50 ms a render
+// has): each map and set they come from counts its changes here. Shared by the panel's copies, which costs a copy no
+// more than a needless recount.
+let treeVersion = 0;
+class TreeMap extends Map {
+  constructor(items) { super(items); treeVersion++; }
+  set(k, v) { treeVersion++; return super.set(k, v); }
+  delete(k) { treeVersion++; return super.delete(k); }
+  clear() { treeVersion++; super.clear(); }
+}
+class TreeSet extends Set {
+  constructor(items) { super(items); treeVersion++; }
+  add(v) { treeVersion++; return super.add(v); }
+  delete(v) { treeVersion++; return super.delete(v); }
+  clear() { treeVersion++; super.clear(); }
+}
+
+const added = (root, folders) => ({ root, entries: new TreeMap(), folders: new TreeSet(folders), pending: new Set(), marks: {}, tops: new Set(), dueAt: 0, watchAt: 0, changes: 0, extra: true });
 // Herdr keeps 64 folder watches for all mods together: the first added folders get one, the rest wait for the timer.
 const WATCHED = 8;
 // An added folder that only holds repositories: so many of the open ones are asked for their git status.
@@ -293,14 +333,14 @@ export default class Files extends View {
       }
     });
     this.saved = new Map();
-    this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
+    this.entries = new TreeMap(); this.folders = new TreeSet(); this.pending = new Set(); this.marks = {};
     this.recent = new Map(); this.dismissed = new Set(); this.revealKey = null; this.revealIndex = -1; this.needScroll = false;
     this.lastReveal = Date.now(); this.scroll = VirtualListScrollHandle.new();
     // `picked`: the row clicked last, shown selected; `lastClick` tells a double-click; `panelId` names this copy to
     // the menu it opens.
     this.picked = null; this.lastClick = null; this.panelId = `${Date.now()}:${Math.random()}`;
     // Folders added beside the terminal's own, each a tree of its own; `shut` holds the roots folded away.
-    this.extras = []; this.extrasFor = null; this.extrasAt = 0; this.opened = new Map(); allRoots(); this.shut = new Set(stored("shut") ?? []);
+    this.extras = []; this.extrasFor = null; this.extrasAt = 0; this.opened = new Map(); allRoots(); this.shut = new TreeSet(stored("shut") ?? []);
     this.refresh(cx);
     cx.timer.every(500, cx => { this.answer(cx); this.refreshIfDue(cx); });
     if (checking()) return;
@@ -464,13 +504,14 @@ export default class Files extends View {
           // No repository around the folder: the open folders that are one are asked, each for itself.
           else await Promise.all(this.reposIn(tree).map(path => read(under(tree.root, path))));
           tree.marks = marks; tree.error = null;
-        } catch { tree.error = "Cannot open this folder"; tree.entries = new Map(); tree.marks = {}; }
+        } catch { tree.error = "Cannot open this folder"; tree.entries = new TreeMap(); tree.marks = {}; }
         finally {
           const done = Date.now(), took = done - started;
           tree.loading = false; tree.loaded = true; tree.doneAt = done;
           // What the watch saw while the tree was read is read once more.
           if (tree.changes === seen) tree.changes = 0; else tree.changedAt = done;
-          tree.dueAt = done + Math.max(10000, Math.min(60000, 5 * took));
+          // A watched folder shows its changes through the watch: the timer is only a safety check then.
+          tree.dueAt = done + (tree.watch ? 60000 : Math.max(10000, Math.min(60000, 5 * took)));
           // A slow git status is not asked for again at once, as for the terminal's own folder.
           tree.watchAt = done + Math.max(500 << tree.hurry, spent < 500 ? 0 : Math.min(60000, 5 * spent));
           cx.notify();
@@ -527,7 +568,10 @@ export default class Files extends View {
   }
 
   refreshIfDue(cx) {
-    const active = window()?.active !== false, context = this.context;
+    // Reading the layout costs a little: asked once a second at most.
+    const now0 = Date.now();
+    if (!(now0 < this.shownUntil)) { this.panelShown = panelShown(); this.shownUntil = now0 + 1000; }
+    const active = window()?.active !== false && this.panelShown, context = this.context;
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
@@ -582,7 +626,7 @@ export default class Files extends View {
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
-      this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
+      this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new TreeMap(); this.folders = new TreeSet(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.repo = undefined; this.show(null); this.error = null; this.limited = false;
       this.loading = false;
       if (this.extrasFor !== project()) this.syncExtras();
@@ -605,7 +649,8 @@ export default class Files extends View {
       allowInactive: visiting,
     };
     context.catchUp = false;
-    context.pollAt = context.watchAt = now + 10000;
+    // With a live watch the timer is only a safety check.
+    context.watchAt = now + 10000; context.pollAt = now + (context.watch ? 60000 : 10000);
     this.loading = true;
     this.limited = false;
     cx.spawn(async cx => {
@@ -630,7 +675,8 @@ export default class Files extends View {
           if (!scan || !this.current(context)) return;
           const { status, started, pollAt, watchAt } = scan;
           context.lastStatus = started;
-          context.pollAt = pollAt;
+          // The shared scan is good for 10 seconds; with a live watch this panel's own safety check is a minute.
+          context.pollAt = context.watch ? Math.max(pollAt, started + 60000) : pollAt;
           context.watchAt = watchAt;
           covered = Math.min(dirtyAtListing, started);
           if (request.urgent && request.after > started) context.catchUp = true;
@@ -729,6 +775,16 @@ export default class Files extends View {
   // The tree as plain rows, top to bottom. Elements are made later and only for the rows on screen (see render):
   // Herdr stops a render that runs longer than about 50 ms, and a few hundred rows of elements already do.
   flatten() {
+    const trees = [this.main(), ...(this.on ? [] : this.extras)];
+    const key = [treeVersion, this.revealKey, this.error, this.loading, this.root, this.on, this.recent.size,
+      ...trees.flatMap(t => [t.root, t.entries, t.folders, t.repo === undefined ? 0 : t.repo?.branch ?? null, t.error, t.loaded])];
+    if (this.flat && this.flat.key.length === key.length && this.flat.key.every((v, i) => v === key[i])) { this.revealIndex = this.flat.revealIndex; return this.flat.rows; }
+    const rows = this.flattenNow();
+    this.flat = { key, rows, revealIndex: this.revealIndex };
+    return rows;
+  }
+
+  flattenNow() {
     const out = [], reveal = this.revealKey;
     this.revealIndex = -1;
     const walk = (tree, base, prefix, depth) => {

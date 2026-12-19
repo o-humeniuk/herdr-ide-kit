@@ -109,15 +109,17 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 - The viewer shows text files up to Herdr's 1 MiB read limit. Its own keys work while it has the keyboard, not while
   a terminal has it.
 - Added folders in the Files panel are kept per space, on this computer. The first eight are watched, so a change
-  on disk shows at once; a drive root and any further folders are read again every 10 seconds. Nothing is read while
-  Herdr is not the window in front.
+  on disk shows at once; a drive root and any further folders are read again every 10 seconds. A watched folder is
+  also checked once a minute. Nothing is read while Herdr is not the window in front or the Files panel is hidden;
+  showing it again catches up.
 - An added folder that holds several repositories gets git marks for the open ones (up to eight).
 - Go to declaration finds files by name and `git grep`, not by compiling: a type in a file of another name, or a
   class an ExtJS file makes without `Ext.define`, is not found. It works in the source view, not in rendered Markdown.
 - Quick edit covers files up to the viewer's size limit (400,000 characters) and not logs. Closing the tab drops
   unsaved edits without asking: Herdr gives a closing tab no way to stop.
 - A log is read with `tail` and `wc` (Git for Windows has both; it is what the Files panel lists folders with), once
-  a second while its tab is in front and every ten seconds while not. It keeps the last 50,000 lines.
+  a second while its tab is in front (every 3 seconds once it has been quiet for half a minute) and every ten seconds
+  while not. It keeps the last 50,000 lines.
 - Review: there is one Review tab per space, opened on the agent's folder. Send review goes only to an agent's prompt;
   a space without one gets the list on the clipboard. Its file list is read again every 15 seconds while the tab is in
   front, or with Refresh (F5).
