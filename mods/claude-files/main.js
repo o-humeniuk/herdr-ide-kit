@@ -166,6 +166,24 @@ async function repoOf(top, on) {
 // A root row with its branch line under the path.
 const ROOT_H = 54;
 // The letters of Herdr's own Changes panel: U a conflict, D deleted, A new (untracked too), else M.
+// A root's branch line: the branch, and how many files under the root git sees changed.
+function rootChanges(repo, tree, base) {
+  const n = changedIn(tree.marks ?? {}).get(base) ?? 0;
+  return `${repo.branch || "git"}${n ? ` · ${n} changed` : ""}`;
+}
+// How many changed files each folder holds, at any depth: worked out once per git status read (a tree's marks are a
+// new object each time), not in a render, which has 50 ms.
+const counted = new WeakMap();
+function changedIn(marks) {
+  let out = counted.get(marks);
+  if (out) return out;
+  out = new Map();
+  for (const key of Object.keys(marks)) {
+    for (let i = key.lastIndexOf("/"); i > 0; i = key.lastIndexOf("/", i - 1)) { const dir = key.slice(0, i); out.set(dir, (out.get(dir) ?? 0) + 1); }
+  }
+  counted.set(marks, out);
+  return out;
+}
 const markOf = xy => xy.includes("U") || xy === "AA" || xy === "DD" ? "U" : xy.includes("D") ? "D" : xy === "??" || xy.includes("A") ? "A" : "M";
 // The folders added to the panel belong to the space and are kept under its id. Up to 1.2.2 they were kept under the
 // space's start folder, which several spaces can have: such a list is what the space's own list starts from.
@@ -839,7 +857,7 @@ export default class Files extends View {
           .child(div().truncate().text_size(10.5).text_color(t.dim).child(`${tree.main && this.on ? `${this.on}: ` : ""}${slashes(root)}`))
           .when(Boolean(repo), el => el.child(h_flex().min_w(0).gap(3).items_center().text_size(10.5).text_color(t.ansi2)
             .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none().text_color(t.ansi2))
-            .child(div().flex_1().min_w(0).truncate().child(repo.branch || "git"))))
+            .child(div().flex_1().min_w(0).truncate().child(rootChanges(repo, tree, base)))))
           .when(repo === null, el => el.child(div().truncate().text_size(10.5).text_color(t.dim).child("no git"))))
         .when(Boolean(dot), el => el.child(div().flex_none().text_size(9).text_color(dot).child("●"))));
     }
@@ -848,11 +866,14 @@ export default class Files extends View {
     const touched = this.recent.get(abs), fresh = !!touched && !touched.edit, edited = !!touched && touched.edit;
     const inside = entry.dir && !open ? [...this.recent].filter(([k]) => k.startsWith(abs + "/")).map(([, v]) => v) : [];
     const dot = fresh || inside.some(v => !v.edit) ? t.accent : edited || inside.length ? t.ansi4 : null;
+    // A folder holding git changes is named in the changed colour; a closed one also says how many files.
+    const changed = entry.dir ? changedIn(tree.marks).get(abs) ?? 0 : 0;
     return div().h(28).px(6).child(h_flex().id(`file-${item.key}`).size_full().pl(8 + item.depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(fresh || abs === this.selectedKey || picked, el => el.bg(t.selected))
       .child(entry.dir ? svg(`mods/claude-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(this.icon(entry, path, t))
-      .child(div().flex_1().min_w(0).truncate().when(fresh, el => el.text_color(t.accent).font_semibold()).when(edited, el => el.text_color(t.ansi4)).child(entry.name))
+      .child(div().flex_1().min_w(0).truncate().when(changed > 0, el => el.text_color(t.blocked)).when(fresh, el => el.text_color(t.accent).font_semibold()).when(edited, el => el.text_color(t.ansi4)).child(entry.name))
       .when(Boolean(dot), el => el.child(div().text_size(9).text_color(dot).child("●")))
+      .when(changed > 0 && !open, el => el.child(div().text_size(11).text_color(t.blocked).child(String(changed))))
       .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
   }
 
