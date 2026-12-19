@@ -204,14 +204,15 @@ export default class MdView extends View {
     }
     this.load(cx);
     this.handle.focus();
-    // A theme change, seen within a second: the editors are made again in its colours.
-    if (!checking()) {
-      let colours = JSON.stringify(this.syntax());
-      cx.timer.every(1000, cx => {
-        const now = JSON.stringify(this.syntax());
-        if (now === colours || this.editing) return;
-        colours = now; this.restyle(); cx.notify();
-      });
+    // A theme change: the editors are made again in its colours (an overlay here; a tab in its own timer, below).
+    let colours = JSON.stringify(this.syntax());
+    const restyled = cx => {
+      const now = JSON.stringify(this.syntax());
+      if (now === colours || this.editing) return;
+      colours = now; this.restyle(); cx.notify();
+    };
+    if (!checking() && props()?.overlay) {
+      cx.timer.every(1000, restyled);
     }
     if (checking() || props()?.overlay) return;
     const file = props()?.file;
@@ -220,10 +221,21 @@ export default class MdView extends View {
       for (let i = 0; i < 30 && !register(file, machine()); i++) await cx.sleep(100);
       this.takeKeyboard();
     });
-    cx.timer.every(2000, () => nameTabs(file));
-    // The file in front follows changes on disk (an agent's edit): checked every 1.5 seconds here, 5 on another machine.
-    let tick = 0;
-    cx.timer.every(1500, cx => { this.here(file, cx); this.flagEditing(); if (!machine() || ++tick % 3 === 0) this.followFile(file, cx); });
+    // One timer, and it works only while this tab is in front: then the theme, the tab names, the place for Back,
+    // the edit flag for the tab cap, and the file on disk (every 1.5 seconds here, 4.5 on another machine). When
+    // the tab comes to the front or leaves it, the time is noted for the tab cap: shared state is written then only.
+    let tick = 0, front = false;
+    cx.timer.every(1500, cx => {
+      const tab = shared("md-view")?.tabs?.[tabKey(file ?? "", machine())], now = Boolean(tab) && focused()?.tab === tab;
+      if (tab && now !== front) setShared("md-view.seen", { ...(shared("md-view.seen") ?? {}), [tab]: Date.now() });
+      front = now;
+      if (!now) return;
+      restyled(cx);
+      nameTabs(file);
+      this.here(file, cx, true);
+      this.flagEditing();
+      if (!machine() || ++tick % 3 === 0) this.followFile(file, cx);
+    });
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
     cx.timer.after(300, () => this.takeKeyboard());
     cx.timer.after(900, () => this.takeKeyboard());
@@ -366,7 +378,7 @@ export default class MdView extends View {
 
   // The place this viewer shows, for Back and Forward (open.js): its file and the caret's line, while its tab is in
   // front. Said every 1.5 seconds, and at once before a jump from here.
-  here(file = props()?.file, cx = null) {
+  here(file = props()?.file, cx = null, timer = false) {
     // A log has no text of its own (log.js keeps its lines) but is a place and a tab all the same.
     if (!file || props()?.overlay || (this.text === null && !this.isLog)) return;
     const tab = shared("md-view")?.tabs?.[tabKey(file, machine())];
@@ -376,11 +388,13 @@ export default class MdView extends View {
       setShared("md-view.capped", null);
       this.say(`Closed ${capped.names.join(", ")}: ${TAB_CAP_SHOWN} viewer tabs at most in a space`, cx);
     }
-    const seen = shared("md-view.seen") ?? {}; // to 10 seconds: enough to tell the oldest tab
-    if (!(seen[tab] > Date.now() - 10000)) setShared("md-view.seen", { ...seen, [tab]: Date.now() });
-    const line = this.isLog ? null : this.source && this.code ? this.lineOf(this.text, this.code.selected_range().start) : this.placeLine ?? null;
+    const line = this.isLog ? null : this.source && this.code ? this.caretLine() : this.placeLine ?? null;
     const was = shared("md-view.here"), path = file.replace(/\\/g, "/"), on = machine();
-    if (was?.path !== path || was?.on !== on || was?.line !== line) setShared("md-view.here", { path, on, line });
+    if (was?.path === path && was?.on === on && was?.line === line) return;
+    // From the timer, only a new file or a move of 3 lines or more (what Back tells apart), in an active window:
+    // every write re-renders every copy. Before a jump it is said exactly.
+    if (timer && (window()?.active === false || (was?.path === path && was?.on === on && line !== null && was?.line != null && Math.abs(line - was.line) < 3))) return;
+    setShared("md-view.here", { path, on, line });
   }
 
   // Tells open.js that this tab must stay (being edited, or a log following its end), so that the tab cap leaves it.
@@ -421,6 +435,17 @@ export default class MdView extends View {
       if (this.source && this.code && !this.showDiff) this.wantLine = this.lineOf(this.text, this.code.selected_range().start);
       this.load(cx);
     } finally { this.following = false; }
+  }
+
+  // How many lines the text has, and the caret's line: counted again only when the text or the caret changed.
+  lineCount() {
+    if (this.counted?.text !== this.text) this.counted = { text: this.text, n: this.text === null ? 1 : this.text.split("\n").length };
+    return this.counted.n;
+  }
+  caretLine() {
+    const at = this.code?.selected_range().start ?? 0;
+    if (this.caretAt?.text !== this.text || this.caretAt.at !== at) this.caretAt = { text: this.text, at, line: this.text === null ? 1 : this.lineOf(this.text, at) };
+    return this.caretAt.line;
   }
 
   // Where a line of the text starts and ends. `line` counts from 1.
@@ -684,7 +709,7 @@ export default class MdView extends View {
   goToLine(value, cx) {
     const m = /^\s*(\d+)(?:\s*[:,]\s*(\d+))?\s*$/.exec(value ?? "");
     if (!m) { this.say("Type a line number, or line:column", cx); return; }
-    const lines = this.text.split("\n").length, line = Math.max(1, Math.min(lines, +m[1]));
+    const lines = this.lineCount(), line = Math.max(1, Math.min(lines, +m[1]));
     this.goingTo = false; this.showDiff = false;
     this.here(); this.jump(line);
     if (m[2] && this.source && this.code) {
@@ -860,7 +885,7 @@ export default class MdView extends View {
   // the caret is in is marked.
   structurePanel(t, c) {
     const rows = this.structureShown, top = rows.reduce((n, h) => Math.min(n, h.level), 9);
-    const caret = this.source && this.code ? this.lineOf(this.text, this.code.selected_range().start) : 0;
+    const caret = this.source && this.code ? this.caretLine() : 0;
     let here = -1;
     rows.forEach((h, i) => { if (h.line <= caret) here = i; });
     const tag = { class: ["C", t.accent], method: ["m", t.working ?? t.accent], function: ["f", t.done ?? t.accent] };
@@ -1035,7 +1060,7 @@ export default class MdView extends View {
         .child(this.button("md-note-save", "Save", t, (_e, cx) => { this.saveNote(cx); cx.notify(); }, true))
         .child(this.button("md-note-cancel", "✕", t, (_e, cx) => { this.noting = null; this.handle.focus(); cx.notify(); }))))
       .when(this.goingTo, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
-        .child(div().flex_none().text_size(12).text_color(t.dim).child(`Go to line (1–${this.text?.split("\n").length ?? 1})`))
+        .child(div().flex_none().text_size(12).text_color(t.dim).child(`Go to line (1–${this.lineCount()})`))
         .child(Input.new(this.lineInput).w(160).h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
         .child(this.button("md-line-go", "Go", t, (_e, cx) => { this.goToLine(this.lineInput.value(), cx); cx.notify(); }, true))
         .child(this.button("md-line-cancel", "✕", t, (_e, cx) => { this.goingTo = false; this.handle.focus(); cx.notify(); }))))
