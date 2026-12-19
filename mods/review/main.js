@@ -15,6 +15,10 @@ const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288f
 const BAR = 46, VIEWED_W = 86, MORE_W = 30, BAR_PAD = 10, REPO_BAR = 50;
 // The most diff lines a fresh reviewer gets; the files left over are named only.
 const REVIEW_LINES = 3000;
+// The models a review can run on (claude --model), as the Reviewer's view offers them.
+const REVIEWERS = { sonnet: { name: "Sonnet", tip: "Claude Sonnet: quick, and spares your plan's limits" },
+  opus: { name: "Opus", tip: "Claude Opus: looks deeper, uses more of your plan" }, fable: { name: "Fable", tip: "Claude Fable" } };
+const reviewer = m => REVIEWERS[m]?.name ?? m;
 const LEVEL_COLOR = (t, level) => level === "high" ? t.ansi1 : level === "medium" ? t.blocked : t.dim;
 const slash = p => p.replace(/\\/g, "/");
 // Files by folder, then name: each folder heads a list once.
@@ -990,7 +994,7 @@ export default class Review extends View {
   askReview(cx) {
     const got = this.session, sv = this.sessionView;
     if (!got || !sv || this.reviewing || this.on) return;
-    const [id, s] = got, model = this.store.reviewModel ?? "sonnet";
+    const [id, s] = got, model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet";
     this.reviewing = { at: Date.now(), model }; this.reviewError = null; cx.notify();
     cx.spawn(async cx => {
       try {
@@ -1420,7 +1424,7 @@ export default class Review extends View {
     const roots = [root, ...this.others.map(o => o.root)].filter(Boolean).map(r => r.toLowerCase() + "/");
     const outside = (s.edits ?? []).filter(p => !roots.some(r => p.toLowerCase().startsWith(r))).reverse();
     const groups = (sv?.groups ?? []).filter(g => g.files.length);
-    const ai = this.aiReview?.session === id ? this.aiReview : null, model = this.store.reviewModel ?? "sonnet";
+    const ai = this.aiReview?.session === id ? this.aiReview : null, model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet";
     const reviewing = Boolean(this.reviewing) || Boolean(ai?.running && Date.now() - ai.at < 600000), since = ai ? turns.length - (ai.turns ?? turns.length) : 0;
     const risky = svFiles.filter(x => (x.risk?.level ?? 0) > 0)
       .sort((a, b) => b.risk.level - a.risk.level || (b.add + b.del) - (a.add + a.del)).slice(0, 6);
@@ -1456,13 +1460,14 @@ export default class Review extends View {
       .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
         .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
       // A fresh Claude's review, on request.
-      .child(section("Reviewer's view", h_flex().gap(6).items_center()
-        .child(this.button("review-ai-model", model === "opus" ? "Opus" : "Sonnet", t, (_e, _cx) => { this.store.reviewModel = model === "opus" ? "sonnet" : "opus"; this.save(); }, false,
-          "The model the review runs on: Sonnet spares your plan's limits, Opus looks deeper"))
+      .child(section("Reviewer's view", h_flex().gap(4).items_center()
+        // The model it runs on.
+        .children(Object.entries(REVIEWERS).map(([m, r]) => this.button(`review-ai-model-${m}`, r.name, t, (_e, _cx) => { this.store.reviewModel = m; this.save(); }, model === m, r.tip)))
+        .child(div().w(6))
         .child(this.button("review-ai-ask", reviewing ? "Reviewing…" : ai ? "Ask again" : "Ask for a review", t, (_e, cx) => this.askReview(cx), false,
           "A fresh Claude reads the session's changes, goal and prompts and says what is risky. Uses your plan.", !reviewing && !this.on))))
       .child(v_flex().id("review-ai").p(10).gap(8).rounded(8).border_1().border_color(t.border).text_size(12.5)
-        .when(reviewing, el => el.child(div().text_color(t.muted).child(`Reviewing with ${(this.reviewing?.model ?? ai?.model) === "opus" ? "Opus" : "Sonnet"}, started ${when(this.reviewing?.at ?? ai.at)}: a minute or so.`)))
+        .when(reviewing, el => el.child(div().text_color(t.muted).child(`Reviewing with ${reviewer(this.reviewing?.model ?? ai?.model)}, started ${when(this.reviewing?.at ?? ai.at)}: a minute or so.`)))
         .when(!reviewing && Boolean(this.reviewError || ai?.error), el => el.child(div().text_color(t.ansi1).child(`No review: ${this.reviewError || ai.error}`)))
         .when(!reviewing && !ai && !this.reviewError, el => el.child(div().text_color(t.dim)
           .child(this.on ? "On this computer only for now." : "A fresh Claude, not the agent, reads what the session changed, its goal and its prompts, and says what is risky and what to check. It runs only when asked and uses your plan.")))
@@ -1475,7 +1480,7 @@ export default class Review extends View {
           .when(Boolean(x.why), el => el.child(div().text_color(t.muted).child(x.why)))
           .when(Boolean(x.check), el => el.child(div().text_color(t.dim).child(`Check: ${x.check}`))))))
         .when(!reviewing && Boolean(ai?.done), el => el.child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim)
-          .child(div().flex_1().child(`Asked ${when(ai.at)} with ${ai.model === "opus" ? "Opus" : "Sonnet"}${since > 0 ? ` · ${since} turn${since === 1 ? "" : "s"} since` : ""}`))
+          .child(div().flex_1().child(`Asked ${when(ai.at)} with ${reviewer(ai.model)}${since > 0 ? ` · ${since} turn${since === 1 ? "" : "s"} since` : ""}`))
           .when((ai?.files?.length ?? 0) > 0, el => el.child(this.button("review-ai-notes", "Add as notes", t, (_e, cx) => this.aiNotes(cx), false, "Make review notes of its points, for Send review"))))))
       // The riskiest of the session's files, with why: where to look first.
       .when(risky.length > 0, el => el.child(section("Where to look first", div().text_size(11.5).text_color(t.dim).child("from the paths and sizes alone")))
