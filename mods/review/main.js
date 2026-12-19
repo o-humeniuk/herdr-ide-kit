@@ -35,6 +35,42 @@ const clock = ms => new Date(ms).toTimeString().slice(0, 5);
 const when = ms => new Date(ms).toDateString() === new Date().toDateString() ? clock(ms) : `${new Date(ms).toISOString().slice(0, 10)} ${clock(ms)}`;
 
 // The summary's numbers, worked out once per list read and not in a render.
+// How risky a change looks from its path and size alone, a guide for where to look first: { level, why }, level 2 high,
+// 1 medium, 0 low. A file's words come from its folders and name, split at / . _ - and camel case.
+const SECURITY = new Set(["auth", "authn", "authz", "authentication", "authorization", "login", "logon", "security", "permission",
+  "permissions", "crypto", "cipher", "password", "passwords", "token", "tokens", "secret", "secrets", "credential", "credentials",
+  "oauth", "oauth2", "jwt", "acl", "acls", "saml", "sso", "certificate", "keystore"]);
+const SHARED = new Set(["service", "repository", "dao", "util", "utils", "helper", "helpers", "common", "shared"]);
+const RISKY = [
+  [2, "migration", /(^|\/)(migrations?|changelogs?|liquibase|flyway)\/|\.sql$/i],
+  [2, "dependencies", /(^|\/)(pom\.xml|build\.gradle(\.kts)?|settings\.gradle(\.kts)?|package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|requirements[\w-]*\.txt|pyproject\.toml|go\.(mod|sum)|Cargo\.(toml|lock)|[^/]+\.csproj)$/i],
+  [2, "build and deploy", /(^|\/)(Jenkinsfile|\.gitlab-ci\.yml|bitbucket-pipelines\.yml|Dockerfile[^/]*|docker-compose[^/]*\.ya?ml)$|(^|\/)(\.github\/workflows|helm|k8s|kubernetes)\/|\.tf$/i],
+  [1, "configuration", /(^|\/)(application[^/]*\.(properties|ya?ml)|\.env[^/]*|settings\.json|[^/]+\.(env|conf|ini|properties))$/i],
+];
+function riskOf(f, testsChanged) {
+  const p = f.rel ?? f.path, why = [];
+  const raise = (l, w) => why.push([l, w]);
+  // Tests and docs are not where a change breaks something, however large.
+  const test = TEST_DIR.test(p) || TEST_NAME.test(p), doc = /\.(md|markdown|txt|adoc|rst)$|(^|\/)docs?\//i.test(p);
+  if (!test && !doc) {
+    for (const [l, w, re] of RISKY) if (re.test(p)) raise(l, w);
+    const words = p.split(/[\/._-]+|(?<=[a-z0-9])(?=[A-Z])/).map(x => x.toLowerCase());
+    if (words.some(x => SECURITY.has(x))) raise(2, "security");
+    else if (CODE.test(p) && words.some(x => SHARED.has(x))) raise(1, "shared code");
+    if (f.status === "D") raise(2, "deleted");
+    const lines = f.add + f.del;
+    if (lines > 300) raise(2, `${lines} lines`);
+    else if (lines > 100) raise(1, `${lines} lines`);
+    if (!testsChanged && CODE.test(p)) raise(1, "no test changed");
+  }
+  // The weightiest reason first: it is the one a file's bar shows.
+  why.sort((a, b) => b[0] - a[0]);
+  return { level: why[0]?.[0] ?? 0, why: why.map(x => x[1]) };
+}
+// The risk of each file of a list, with whether any test changed in it.
+const withRisk = files => { const tests = files.some(f => TEST_DIR.test(f.rel ?? f.path) || TEST_NAME.test(f.rel ?? f.path)); for (const f of files) f.risk = riskOf(f, tests); return files; };
+const riskFirst = (a, b) => (a.repo ?? 0) - (b.repo ?? 0) || (b.risk?.level ?? 0) - (a.risk?.level ?? 0) || byFolder(a, b);
+
 function statsOf(files) {
   const s = { files: files.length, add: 0, del: 0, added: 0, changed: 0, deleted: 0, renamed: 0, tests: 0, code: 0 };
   for (const f of files) {
@@ -390,7 +426,8 @@ export default class Review extends View {
           }
         }
         // By repository, folder, then name (by path, a root file after docs/ made its folder's heading come twice).
-        files.sort((a, b) => (a.repo ?? 0) - (b.repo ?? 0) || byFolder(a, b));
+        withRisk(files);
+        files.sort(this.store.riskSort ? riskFirst : (a, b) => (a.repo ?? 0) - (b.repo ?? 0) || byFolder(a, b));
         this.multi = files.some(x => x.repo);
         await this.checkViewed(files);
         this.files = files; this.range = range; this.base = base; this.label = label; this.error = null;
@@ -458,6 +495,7 @@ export default class Review extends View {
     for (const f of this.files) {
       if (q && !f.path.toLowerCase().includes(q)) continue;
       const cut = f.path.lastIndexOf("/"), d = cut < 0 ? "" : f.path.slice(0, cut);
+      if (this.store.riskSort) { rows.push({ file: f, name: f.path }); continue; }
       if (d !== dir) { rows.push({ dir: d }); dir = d; }
       rows.push({ file: f, name: f.path.slice(cut + 1) });
     }
@@ -744,6 +782,7 @@ export default class Review extends View {
       .child(div().w(12).flex_none().text_color(t.ansi2).child(f.viewed ? "✓" : ""))
       .child(div().w(12).flex_none().text_size(11).text_color(color).child(f.status === "?" ? "A" : f.status))
       .child(div().flex_1().min_w(0).truncate().text_color(f.viewed ? t.dim : t.foreground).child(r.name))
+      .when((f.risk?.level ?? 0) > 0, el => el.child(div().flex_none().text_size(11).text_color(f.risk.level > 1 ? t.ansi1 : t.blocked).child(f.risk.level > 1 ? "⚠" : "•")))
       .when(f.add > 0, el => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
       .when(f.del > 0, el => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
   }
@@ -924,7 +963,7 @@ export default class Review extends View {
     try { await read(this.root, got[1], (this.root ?? "").split("/").pop(), this.branch, 0); } catch { gone = true; }
     for (const o of this.others) { try { await read(o.root, o.s, o.name, o.branch, o.i); } catch { /* its trees are gone */ } }
     const all = groups.flatMap(g => g.files);
-    this.sessionView = { key, files: all, stats: statsOf(all), groups, gone: gone && !all.length };
+    this.sessionView = { key, files: withRisk(all), stats: statsOf(all), groups, gone: gone && !all.length };
   }
 
   // ---- Which session the pages are about, and what Changes compares ----
@@ -1189,6 +1228,9 @@ export default class Review extends View {
         .child(div().flex_none().text_color(f.viewed ? t.muted : t.foreground).child(name)))
       .when(f.add > 0, el => el.child(div().flex_none().text_color(t.ansi2).child(`+${f.add}`)))
       .when(f.del > 0, el => el.child(div().flex_none().text_color(t.ansi1).child(`−${f.del}`)))
+      .when((f.risk?.level ?? 0) > 0, el => el.child(div().flex_none().px(6).py(1).rounded(4).text_size(11.5)
+        .text_color(f.risk.level > 1 ? t.ansi1 : t.blocked).border_1().border_color(f.risk.level > 1 ? t.ansi1 : t.blocked)
+        .child(`${f.risk.level > 1 ? "⚠ " : ""}${f.risk.why[0]}${f.risk.why.length > 1 ? ` +${f.risk.why.length - 1}` : ""}`)))
       .when(Boolean(word), el => el.child(div().flex_none().text_size(12).text_color(t.muted).child(word)))
       .child(h_flex().w(VIEWED_W).flex_none().gap(7).items_center().text_size(12.5)
         .child(h_flex().w(16).h(16).flex_none().rounded(4).border_1().items_center().justify_center()
@@ -1296,6 +1338,8 @@ export default class Review extends View {
     const roots = [root, ...this.others.map(o => o.root)].filter(Boolean).map(r => r.toLowerCase() + "/");
     const outside = (s.edits ?? []).filter(p => !roots.some(r => p.toLowerCase().startsWith(r))).reverse();
     const groups = (sv?.groups ?? []).filter(g => g.files.length);
+    const risky = svFiles.filter(x => (x.risk?.level ?? 0) > 0)
+      .sort((a, b) => b.risk.level - a.risk.level || (b.add + b.del) - (a.add + a.del)).slice(0, 6);
     const goalLines = (goal?.text ?? "").split("\n"), goalShort = !this.goalOpen && goalLines.length > 8;
     const running = tasks.filter(x => x.status === "running" || x.status === "pending").length;
     const box = v_flex().w_full().max_w(980).gap(8)
@@ -1327,6 +1371,10 @@ export default class Review extends View {
           cx => { this.setPage("changes", cx); this.compareSession(cx); }, t.accent))))
       .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
         .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
+      // The riskiest of the session's files, with why: where to look first.
+      .when(risky.length > 0, el => el.child(section("Where to look first", div().text_size(11.5).text_color(t.dim).child("from the paths and sizes alone")))
+        .child(card().children(risky.map((x, i) => line(`ov-risk-${i}`, x.risk.level > 1 ? "⚠" : "•", x.path, x.risk.why.join(", "),
+          cx => this.openFromOverview(x.path, cx), x.risk.level > 1 ? t.ansi1 : t.blocked)))))
       // The turns, newest first: one opens in Changes.
       .child(section(`Turns · ${turns.length}`))
       .child(card().children(turns.map((_, i) => turns.length - 1 - i).map(i => line(`ov-turn-${i}`, `#${i + 1}`,
@@ -1442,11 +1490,15 @@ export default class Review extends View {
     const notes = this.notes.length;
     // Code that changed with no test file beside it is worth a look: in the warning colour.
     const tests = s.tests ? [`${s.tests} test file${s.tests === 1 ? "" : "s"} changed`, t.ansi2] : s.code ? ["no test changed", t.blocked] : null;
+    const high = this.files.filter(f => f.risk?.level === 2).length, medium = this.files.filter(f => f.risk?.level === 1).length;
     return box.child(h_flex().flex_wrap().gap(8).items_center().text_size(12).text_color(t.muted)
       .child(div().text_color(t.foreground).font_medium().child(`${s.files} file${s.files === 1 ? "" : "s"}`))
       .when(s.add > 0, el => el.child(div().text_color(t.ansi2).child(`+${s.add}`))).when(s.del > 0, el => el.child(div().text_color(t.ansi1).child(`−${s.del}`)))
       .child(dot()).child(div().child(kinds))
       .when(Boolean(tests), el => el.child(dot()).child(div().text_color(tests[1]).child(tests[0])))
+      .when(high + medium > 0, el => el.child(dot()).child(h_flex().gap(6)
+        .when(high > 0, el => el.child(div().text_color(t.ansi1).child(`⚠ ${high} high risk`)))
+        .when(medium > 0, el => el.child(div().text_color(t.blocked).child(`${medium} medium`)))))
       .when(!this.stream(), el => el.child(dot())
         .child(h_flex().gap(6).items_center()
           .child(div().w(64).h(5).flex_none().rounded(3).bg(t.border).child(div().h_full().w(Math.round(64 * share)).rounded(3).bg(t.ansi2)))
@@ -1476,6 +1528,7 @@ export default class Review extends View {
           { op: "-" }] : [{ op: "#", label: "No agent session here yet" }]),
         ...["local", "branch", "last", "commit"].map(m => ({ op: `cmp:${m}`, label: MODES[m], tip: MODE_TIPS[m], on: mode === m }))];
     } else rows = [{ op: "stream", label: "One scroll: every file", on: this.stream() }, { op: "single", label: "One file at a time", on: !this.stream() }, { op: "-" },
+      { op: "risk", label: "Riskiest files first", on: this.store.riskSort === true }, { op: "-" },
       { op: "split", label: "Side by side", key: "S", on: o.split }, { op: "ws", label: "Ignore whitespace", key: "W", on: o.ignoreSpace },
       { op: "ctx", label: o.context > 1000 ? "Whole file: back to 3 lines" : `${o.context} lines around a change: more`, on: o.context > 3 }];
     const two = kind !== "view";
@@ -1522,6 +1575,11 @@ export default class Review extends View {
     else if (ask.op === "split") this.toggleSplit(cx);
     else if (ask.op === "ws") this.toggleSpace(cx);
     else if (ask.op === "ctx") this.moreContext(cx);
+    else if (ask.op === "risk") {
+      this.store.riskSort = !this.store.riskSort; this.save();
+      this.files.sort(this.store.riskSort ? riskFirst : (a, b) => (a.repo ?? 0) - (b.repo ?? 0) || byFolder(a, b));
+      this.group();
+    }
     else if (ask.op === "stream" || ask.op === "single") {
       this.store.stream = ask.op === "stream"; this.save(); this.streamVer++;
       if (!this.stream()) { const f = this.current ?? this.rows.find(r => r.file)?.file; if (f) this.load(f, cx); }
