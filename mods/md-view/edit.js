@@ -51,7 +51,8 @@ export function escapeEdit(view, cx) {
 }
 
 // Ctrl+S. `anyway`: over what is on disk now, after a refused save.
-export function save(view, cx, anyway = false) {
+// `then` runs once the file is written (Save and close).
+export function save(view, cx, anyway = false, then = null) {
   if (!view.editing || !view.code) return;
   const file = props()?.file ?? "", text = view.code.value(), out = onDisk(view, text);
   cx.spawn(async cx => {
@@ -60,6 +61,7 @@ export function save(view, cx, anyway = false) {
       await writeTextFile(file, out, expected);
       view.raw = out; view.saved = text; view.dirty = view.code?.value() !== text; view.conflict = false;
       view.say(`Saved ${file.split(/[\\/]/).pop()}`, cx);
+      then?.();
     } catch (e) {
       const now = await readTextFile(file).catch(() => null);
       if (now !== null && now !== view.raw) { view.conflict = true; view.say("Not saved: the file changed on disk since it was read", cx); }

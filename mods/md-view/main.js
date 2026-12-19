@@ -410,7 +410,7 @@ export default class MdView extends View {
     const capped = shared("md-view.capped");
     if (capped && Date.now() - capped.at < 5000 && cx) {
       setShared("md-view.capped", null);
-      this.say(`Closed ${capped.names.join(", ")}: ${TAB_CAP_SHOWN} viewer tabs at most in a space`, cx);
+      this.say(`Closed ${capped.names.join(", ")}: ${TAB_CAP_SHOWN} viewer tabs at most in a space · Ctrl+Alt+← reopens it`, cx, 6000);
     }
     const line = this.isLog ? null : this.source && this.code ? this.caretLine() : this.placeLine ?? null;
     const was = shared("md-view.here"), path = file.replace(/\\/g, "/"), on = machine(), space = focused()?.space ?? null;
@@ -566,9 +566,9 @@ export default class MdView extends View {
   }
 
   // A short note beside the buttons, gone after a moment.
-  say(text, cx) {
+  say(text, cx, ms = 2600) {
     this.said = text;
-    cx.spawn(async cx => { await cx.sleep(2600); if (this.said === text) { this.said = ""; cx.notify(); } });
+    cx.spawn(async cx => { await cx.sleep(ms); if (this.said === text) { this.said = ""; cx.notify(); } });
     cx.notify();
   }
 
@@ -640,6 +640,14 @@ export default class MdView extends View {
 
   // Ctrl+F12 opens it with the keyboard in the filter, as IntelliJ's popup; pressed again, it closes.
   toggleStructure(byKey = false) {
+    // The key on a docked panel whose filter does not have the keyboard gives it the keyboard; pressed there, it closes.
+    if (byKey && this.structureOn && !this.inStructure) {
+      const caret = this.source && this.code ? this.caretLine() : 0;
+      this.structPick = Math.max(0, this.structureShown.findLastIndex(h => h.line <= caret));
+      this.structureList.scroll_to_item(this.structPick);
+      this.structureInput.focus();
+      return;
+    }
     this.structureOn = !this.structureOn;
     // A popup from the key is not remembered for the next code file; the button's choice is.
     this.structureByKey = byKey && this.structureOn;
@@ -1092,12 +1100,12 @@ export default class MdView extends View {
         .when(!this.isLog && !this.cut && this.text !== null && !machine(), el => el.child(this.button("md-edit", this.editing ? "Done" : "Edit", t,
           (_e, cx) => { if (this.editing) escapeEdit(this, cx); else startEdit(this, cx); cx.notify(); }, this.editing,
           this.editing ? "Stop editing · Esc" : "Edit the file here · F4, save with Ctrl+S")))
-        .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx), false, "The file, with the selected lines, into the agent's prompt · Ctrl+Enter"))
+        .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx), false, "The file, with the selected lines, into the agent's prompt (Ctrl+Enter)"))
         .child(Popover.new("md-more").anchor("top_right").open(this.more)
           .on_open_change((open, cx) => { this.more = open; cx.notify(); })
           .trigger(this.button("md-more-button", "More ▾", t, null, this.more, "Copy, note, go to line, Back and Forward, recent files, close"))
           .content(this.moreMenu(t)))
-        .child(this.button("md-close", "✕", t, (_e, cx) => { this.closeTab(); cx.notify(); }, false, "Close · Ctrl+F4")))
+        .child(this.button("md-close", "✕", t, (_e, cx) => { this.closeTab(); cx.notify(); }, false, "Close (Ctrl+F4)")))
       // While editing: what Ctrl+S and Esc do, and the questions a refused save or Esc with edits ask.
       .when(this.editing && !this.showDiff, el => el.child(h_flex().h(34).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .bg(this.conflict || this.asking ? t.blocked + "22" : t.accent + "14")
@@ -1111,6 +1119,7 @@ export default class MdView extends View {
           .child(this.button("md-save-anyway", "Save anyway", t, (_e, cx) => save(this, cx, true)))
           .child(this.button("md-drop-reload", "Reload, drop my edits", t, (_e, cx) => stopEdit(this, cx))))
         .when(this.asking, el => el
+          .when(this.asking === "close", el => el.child(this.button("md-save-close", "Save and close", t, (_e, cx) => save(this, cx, false, () => { this.asking = false; this.dismiss(); }), true)))
           .child(this.button("md-drop", "Drop edits", t, (_e, cx) => { const closing = this.asking === "close"; stopEdit(this, cx); if (closing) this.dismiss(); }))
           .child(this.button("md-keep", "Keep editing", t, (_e, cx) => { this.asking = false; this.code?.focus(); cx.notify(); }, true)))))
       // The diff's own switches, under the buttons while it shows.
