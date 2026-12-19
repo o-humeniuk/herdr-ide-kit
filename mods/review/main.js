@@ -112,11 +112,27 @@ export default class Review extends View {
           .catch(e => ({ code: -1, stderr: String(e) }));
         if (top.code !== 0) { this.root = null; this.files = []; this.group(); this.error = `Not a git repository: ${this.where.cwd}`; return; }
         const root = top.stdout.trim();
-        if (root !== this.root) { this.root = root; this.baseInput.set_value(this.pref().arg); }
-        const branch = (await this.git(["branch", "--show-current"])).stdout?.trim() ?? "";
-        const head = (await this.git(["rev-parse", "--short", "HEAD"])).stdout?.trim() ?? "";
-        this.branch = branch || (head ? `detached at ${head}` : "");
+        if (root !== this.root) { this.root = root; this.baseInput.set_value(this.pref().arg); this.seen = null; }
         const { mode, arg } = this.pref();
+        // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
+        // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
+        // the base ref stay where they were. When none of it moved, the list stands and only the diff on show is read
+        // again. The base branch's name is the one found last time for this base.
+        const ref = mode === "commit" ? arg || "HEAD" : mode === "branch" ? (arg || (this.refFor === root ? this.refName : null)) : null;
+        const last = this.listed?.root === root ? this.listed : null;
+        const [branchRun, headRun, refRun, status, counts] = await Promise.all([
+          this.git(["branch", "--show-current"]), this.git(["rev-parse", "HEAD"]),
+          ref ? this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) : null,
+          this.git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 60000),
+          last ? this.git(["diff", "-z", "--numstat", "-M", ...last.range], 60000) : null]);
+        const branch = branchRun.stdout?.trim() ?? "", head = headRun.stdout?.trim().slice(0, 9) ?? "";
+        this.branch = branch || (head ? `detached at ${head}` : "");
+        const known = mode === "last" || ref !== null;
+        const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout].join("\n") : null;
+        if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
+          if (this.current) this.load(this.current, cx, { keep: true });
+          return;
+        }
         let base = null, tip = null, label = "";
         const verify = async ref => { const r = await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); return r.code === 0 ? r.stdout.trim() : null; };
         if (mode === "last") {
@@ -138,6 +154,7 @@ export default class Review extends View {
               if (ref) break;
               if (await verify(name)) ref = name;
             }
+            this.refFor = root; this.refName = ref;
           }
           if (!ref || !(await verify(ref))) throw new Error(ref ? `No branch ${ref}: type another base and press Enter` : "No default branch found: type a base and press Enter");
           const mb = await this.git(["merge-base", "HEAD", ref]);
@@ -146,8 +163,9 @@ export default class Review extends View {
           label = `${ref} (merge base ${base.slice(0, 9)})`;
         }
         const range = tip ? [base, tip] : [base];
-        const raw = await this.git(["diff", "-z", "--raw", "--no-abbrev", "-M", ...range], 60000);
-        const num = await this.git(["diff", "-z", "--numstat", "-M", ...range], 60000);
+        const [raw, num, others] = await Promise.all([
+          this.git(["diff", "-z", "--raw", "--no-abbrev", "-M", ...range], 60000), this.git(["diff", "-z", "--numstat", "-M", ...range], 60000),
+          tip ? null : this.git(["ls-files", "-z", "--others", "--exclude-standard"])]);
         if (raw.code !== 0) throw new Error(raw.stderr || "git diff failed");
         const stats = {}, p = num.stdout.split("\0");
         for (let i = 0; i < p.length;) {
@@ -167,13 +185,13 @@ export default class Review extends View {
           if (status === "R" || status === "C") { old = path; path = parts[i++]; }
           files.push({ path, old, status, sig: status === "D" ? "D" : f[3], ...(stats[path] ?? { add: 0, del: 0 }) });
         }
-        if (!tip) {
-          const others = await this.git(["ls-files", "-z", "--others", "--exclude-standard"]);
+        if (others) {
           for (const path of others.stdout.split("\0").filter(Boolean)) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
         }
         files.sort((a, b) => a.path.localeCompare(b.path));
         await this.checkViewed(files);
         this.files = files; this.range = range; this.base = base; this.label = label; this.error = null;
+        this.listed = seen && num.code === 0 ? { root, range, seen, counts: num.stdout } : null;
         this.group();
         // The diff on show follows the file; a file that is gone from the list closes.
         const still = this.current && files.find(f => f.path === this.current.path);
