@@ -57,6 +57,9 @@ VERSION_FILE = "herdr-ide-kit.json"
 HOOK = "herdr-recent-file.py"
 # The Claude Code tools after which the hook runs: a new file is highlighted, a changed one marked.
 MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
+# Saves the work tree before and after each turn, for Review's "Last turn".
+TURN_HOOK = "herdr-turn.py"
+TURN_EVENTS = ("UserPromptSubmit", "Stop")
 MD_START, MD_END = "<!-- herdr-ide-kit:start -->", "<!-- herdr-ide-kit:end -->"
 MD_HEADING = "## Markdown file paths"
 MD_RULE = """%s
@@ -429,6 +432,33 @@ class Kit:
             entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": self.hook_command(), "timeout": 10}]})
             self.write_json(path, settings)
 
+    def install_turn_hook(self):
+        script = os.path.join(self.claude, "hooks", TURN_HOOK)
+        text = self.payload()["hooks/%s" % TURN_HOOK]
+        try:
+            with open(script, encoding="utf-8") as f:
+                same = f.read().replace("\r\n", "\n") == text
+        except OSError:
+            same = False
+        if same:
+            self.say("ok", "turn hook script is up to date")
+        elif self.act("write %s" % script):
+            self.backup(script, self.claude, "claude")
+            self.write_text(script, text)
+        path = os.path.join(self.claude, "settings.json")
+        settings = self.read_json(path, {}) or {}
+        hooks = settings.setdefault("hooks", {})
+        missing = [e for e in TURN_EVENTS if not any(isinstance(x, dict) and any(TURN_HOOK in (h.get("command") or "") for h in x.get("hooks") or [])
+                                                    for x in hooks.get(e) or [])]
+        if not missing:
+            self.say("ok", "settings.json saves the work tree before and after each turn")
+        elif self.act("add %s hooks that save the work tree for Review's Last turn to %s" % (" and ".join(missing), path)):
+            self.backup(path, self.claude, "claude")
+            command = self.hook_command().replace(HOOK, TURN_HOOK)
+            for event in missing:
+                hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": command, "timeout": 30}]})
+            self.write_json(path, settings)
+
     def statusline_command(self, then=None):
         script = os.path.join(self.claude, "hooks", STATUSLINE).replace("\\", "/")
         return '%s -I "%s"%s' % ("python" if os.name == "nt" else "python3", script, ' --then "%s"' % then.replace("\\", "/") if then else "")
@@ -533,6 +563,7 @@ class Kit:
             self.install_keys()
         if not self.args.no_hook:
             self.install_hook()
+            self.install_turn_hook()
         if not self.args.no_usage:
             self.install_statusline()
         if not self.args.no_claude_md:
@@ -602,6 +633,22 @@ class Kit:
         if os.path.isfile(script) and self.act("delete %s" % script):
             os.remove(script)
         settings = self.read_json(path)
+        hooks = (settings or {}).get("hooks") or {}
+        mine = lambda x: isinstance(x, dict) and any(TURN_HOOK in (h.get("command") or "") for h in x.get("hooks") or [])
+        if any(mine(x) for e in TURN_EVENTS for x in hooks.get(e) or []) and self.act("remove the turn hooks from %s" % path):
+            self.backup(path, self.claude, "claude")
+            for event in TURN_EVENTS:
+                if event in hooks:
+                    hooks[event] = [x for x in hooks[event] if not mine(x)]
+                    if not hooks[event]:
+                        del hooks[event]
+            if not hooks:
+                settings.pop("hooks", None)
+            self.write_json(path, settings)
+        script = os.path.join(self.claude, "hooks", TURN_HOOK)
+        if os.path.isfile(script) and self.act("delete %s" % script):
+            os.remove(script)
+        settings = self.read_json(path)
         line = (settings or {}).get("statusLine")
         before = os.path.join(self.claude, "hooks", "herdr-usage-statusline.before.json")
         if isinstance(line, dict) and STATUSLINE in (line.get("command") or ""):
@@ -662,6 +709,7 @@ class Kit:
                                      else "not set up: the chip has no data"))
         settings = json.dumps(self.read_json(os.path.join(self.claude, "settings.json")) or {})
         print("  hook       : %s" % ("off" if HOOK not in settings else "on" if MATCHER in settings else "on, for new files only (older version)"))
+        print("  turn hook  : %s" % ("on (Review's Last turn)" if TURN_HOOK in settings else "off"))
         try:
             with open(os.path.join(self.claude, "CLAUDE.md"), encoding="utf-8") as f:
                 rule = MD_HEADING in f.read()
@@ -679,7 +727,7 @@ def main():
     parser.add_argument("command", choices=["install", "uninstall", "status"])
     parser.add_argument("--dry-run", action="store_true", help="show what would change and change nothing")
     parser.add_argument("--no-keys", action="store_true", help="leave keys.json alone (the dialogs then open from the command palette only)")
-    parser.add_argument("--no-hook", action="store_true", help="leave Claude Code's settings alone (no marks on new and changed files)")
+    parser.add_argument("--no-hook", action="store_true", help="leave Claude Code's settings alone (no marks on new and changed files, no Last turn in Review)")
     parser.add_argument("--no-claude-md", action="store_true", help="leave the user's CLAUDE.md alone")
     parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
     parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")

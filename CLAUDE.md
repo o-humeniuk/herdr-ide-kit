@@ -9,7 +9,7 @@ them.
 | Path | What |
 |---|---|
 | `mods/<name>/` | A mod as installed: `mod.json`, `main.js` (default export, a class extending `View`), helpers |
-| `hooks/` | `herdr-recent-file.py` (PostToolUse hook) and `herdr-usage-statusline.py` (status line) |
+| `hooks/` | `herdr-recent-file.py` (PostToolUse hook), `herdr-turn.py` (UserPromptSubmit and Stop: the work tree per turn) and `herdr-usage-statusline.py` (status line) |
 | `src/kit.py` | The installer's code: install, status, uninstall, layout and settings changes |
 | `src/sync.py`, `pull.py`, `build.py`, `prompt.py`, `page.py` | Build scripts, see "Build and release" |
 | `dist/` | Built: `herdr-ide-kit.py`, `manifest.json`, `INSTALL-PROMPT.txt`. Never edit by hand |

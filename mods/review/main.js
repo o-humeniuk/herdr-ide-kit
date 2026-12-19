@@ -3,7 +3,7 @@
 // space's Review tab and points it at the agent's folder, then closes.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { exec, readTextFile, theme, settings, props, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
+import { exec, readTextFile, home, theme, settings, props, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
@@ -11,15 +11,39 @@ import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quote
 // Reads that write nothing under .git and start no fsmonitor daemon.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const MODES = { branch: "Branch", last: "Last commits", commit: "Commit", local: "Uncommitted" };
+const MODES = { branch: "Branch", last: "Last commits", commit: "Commit", local: "Uncommitted", turn: "Last turn" };
 // What the base box takes in each mode; empty means the default in brackets.
 const MODE_TIPS = { branch: "Everything since the branch left its base: type a branch, or leave it empty",
   last: "The last commits and the uncommitted changes: type how many", commit: "One commit: type its hash or name",
-  local: "Only what is not committed yet, new files included" };
+  local: "Only what is not committed yet, new files included",
+  turn: "What the agent's last turn changed, commands included (saved by the kit's Claude Code hook)" };
 // What an empty base field means, shown in it.
-const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", local: "" };
+const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", local: "", turn: "" };
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed", "?": "new, not in git" };
 const zero = sha => /^0+$/.test(sha ?? "");
+const clock = ms => new Date(ms).toTimeString().slice(0, 5);
+
+// The home folder of a machine (this computer's, or a space's machine through herdr-core), found once.
+const HOMES = new Map();
+async function homeOf(on) {
+  if (!on) return home().replace(/\\/g, "/");
+  if (HOMES.has(on)) return HOMES.get(on);
+  const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 15000 }).catch(() => null);
+  const found = r && r.code === 0 && r.stdout ? r.stdout.replace(/\\/g, "/") : null;
+  if (found) HOMES.set(on, found);
+  return found;
+}
+
+// The last finished turn the kit's hook (herdr-turn.py) saved for a repository: { before, after, from, at }, or null.
+async function lastTurn(root, on) {
+  const where = await homeOf(on);
+  if (!where) return null;
+  try {
+    const all = JSON.parse(await readTextFile(`${where}/.claude/run/herdr-recent/turns.json`, { on }) ?? "{}");
+    const key = Object.keys(all).find(k => k.toLowerCase() === root.replace(/\\/g, "/").toLowerCase());
+    return key ? all[key]?.last ?? null : null;
+  } catch { return null; }
+}
 
 export default class Review extends View {
   init(_props, cx) {
@@ -146,6 +170,7 @@ export default class Review extends View {
         // again. The base branch's name is the one found last time for this base.
         const ref = mode === "commit" ? arg || "HEAD" : mode === "branch" ? (arg || (this.refFor === root ? this.refName : null)) : null;
         const last = this.listed?.root === root ? this.listed : null;
+        const turn = mode === "turn" ? await lastTurn(root, this.on) : null;
         const [branchRun, headRun, refRun, status, counts] = await Promise.all([
           this.git(["branch", "--show-current"]), this.git(["rev-parse", "HEAD"]),
           ref ? this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) : null,
@@ -153,15 +178,22 @@ export default class Review extends View {
           last ? this.git(["diff", "-z", "--numstat", "-M", ...last.range], 60000) : null]);
         const branch = branchRun.stdout?.trim() ?? "", head = headRun.stdout?.trim().slice(0, 9) ?? "";
         this.branch = branch || (head ? `detached at ${head}` : "");
-        const known = mode === "last" || mode === "local" || ref !== null;
-        const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout].join("\n") : null;
+        const known = mode === "last" || mode === "local" || mode === "turn" || ref !== null;
+        const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout, turn?.after].join("\n") : null;
         if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
           if (this.current) this.load(this.current, cx, { keep: true });
           return;
         }
         let base = null, tip = null, label = "";
         const verify = async ref => { const r = await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); return r.code === 0 ? r.stdout.trim() : null; };
-        if (mode === "local") {
+        if (mode === "turn") {
+          // Two trees the hook saved: the work tree when the person's last prompt went in, and when the turn ended.
+          if (!turn) throw new Error("No turn saved for this repository yet: the kit's Claude Code hook saves one when an agent's turn ends here");
+          const ok = await this.git(["cat-file", "-e", `${turn.before}^{tree}`]), ok2 = await this.git(["cat-file", "-e", `${turn.after}^{tree}`]);
+          if (ok.code !== 0 || ok2.code !== 0) throw new Error("The saved turn is gone from git (cleaned up): it shows again after the next turn");
+          base = turn.before; tip = turn.after;
+          label = `the last turn, ${clock(turn.from)}–${clock(turn.at)}`;
+        } else if (mode === "local") {
           // The work tree against HEAD (nothing committed yet: against nothing).
           base = await verify("HEAD") ?? EMPTY_TREE;
           label = "uncommitted changes";
@@ -656,7 +688,7 @@ export default class Review extends View {
         .children(Object.entries(MODES).map(([m, label]) => this.button(`review-mode-${m}`, label, t, (_e, cx) => {
           if (m !== pref.mode) this.setBase(m, "", cx);
         }, pref.mode === m, MODE_TIPS[m])))
-        .when(pref.mode !== "local", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+        .when(pref.mode !== "local" && pref.mode !== "turn", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
         .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
         .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)"))
