@@ -3,7 +3,9 @@ the "Last turn" of Herdr's Review tab. Nothing in the repository changes: a copy
 (`git add -A` on the copy) and `git write-tree` stores them as a tree object. The tree has no ref, so git's gc
 removes it after some weeks. Ignored files are left out, as git leaves them out.
 The hook answers Claude Code at once and takes the snapshot in a detached copy of itself (about 0.3 s on a large
-repository), so a prompt is not held up; the agent takes longer than that before its first edit."""
+repository), so a prompt is not held up; the agent takes longer than that before its first edit.
+At a turn's end it also keeps what the session left running (Claude Code's `background_tasks`: shells, subagents),
+per terminal, in background.json, for the kit's Agents overview. A Claude Code without that field records nothing."""
 import json
 import os
 import shutil
@@ -127,12 +129,48 @@ def record(target, root, tree, event, session, now):
     write_json(target, dict(kept))
 
 
+FINISHED = {"completed", "complete", "done", "failed", "error", "killed", "stopped", "cancelled", "canceled", "exited"}
+
+
+def running(tasks):
+    """The tasks still running, each as {type, what}: at most 20, their text cut to 120 characters."""
+    out = []
+    for t in tasks if isinstance(tasks, list) else []:
+        if not isinstance(t, dict) or str(t.get("status", "")).lower() in FINISHED:
+            continue
+        what = t.get("description") or t.get("command") or t.get("agent_type") or ""
+        out.append({"type": str(t.get("type") or "task"), "what": str(what)[:120]})
+    return out[:20]
+
+
+def keep_background(folder, job):
+    """background.json: terminal -> {at, session, tasks}, written at each turn's end; old terminals are dropped."""
+    target = os.path.join(folder, "background.json")
+
+    def change():
+        try:
+            with open(target, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            data = {}
+        data[job["terminal"]] = {"at": job["at"], "session": job["session"], "tasks": job["tasks"]}
+        data = dict(sorted(data.items(), key=lambda kv: kv[1].get("at", 0))[-KEEP:])
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, target)
+    locked(target, change)
+
+
 def snap(job):
-    """The detached part: the snapshot, then the record."""
+    """The detached part: what is left running, the snapshot, then the record."""
+    folder = os.path.join(os.path.expanduser("~"), ".claude", "run", "herdr-recent")
+    if job.get("terminal") and "tasks" in job:
+        os.makedirs(folder, exist_ok=True)
+        keep_background(folder, job)
     found = snapshot(job["cwd"])
     if not found:
         return
-    folder = os.path.join(os.path.expanduser("~"), ".claude", "run", "herdr-recent")
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, "turns.json")
     locked(target, lambda: record(target, found[0], found[1], job["event"], job["session"], job["at"]))
@@ -149,7 +187,10 @@ def main():
     name = event.get("hook_event_name")
     if name not in ("UserPromptSubmit", "Stop"):
         return
-    job = {"event": name, "cwd": event.get("cwd") or os.getcwd(), "session": event.get("session_id") or "?", "at": int(time.time() * 1000)}
+    job = {"event": name, "cwd": event.get("cwd") or os.getcwd(), "session": event.get("session_id") or "?", "at": int(time.time() * 1000),
+           "terminal": os.environ.get("HC_TERMINAL_ID")}
+    if name == "Stop" and "background_tasks" in event:
+        job["tasks"] = running(event.get("background_tasks"))
     # Detached: Claude Code does not wait for it, and it outlives this process.
     flags = (0x00000200 | 0x08000000) if os.name == "nt" else 0  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--snap", json.dumps(job)], stdin=subprocess.DEVNULL,

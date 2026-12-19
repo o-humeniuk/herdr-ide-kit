@@ -3,7 +3,7 @@
 // sent yet. A click shows the agent and opens Review there. Agents in one repository share its numbers.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, panes, spaces, exec, readTextFile, home, run, props, closeOverlay, checking, theme } from "herdr";
+import { agents, panes, spaces, terminals, exec, readTextFile, home, run, props, closeOverlay, checking, theme } from "herdr";
 import { paneName } from "./open.js";
 import { notesKey, loadNotes } from "./notes.js";
 
@@ -38,6 +38,24 @@ const untrackedIn = out => {
 // Whether the saved turn is this agent's: the hook records the terminal (HC_TERMINAL_ID); a turn saved without it
 // is shown on every row of the repository, as before.
 const mine = (agent, by) => !by || agent.address === by || agent.address.endsWith(`/${by}`);
+
+// What an agent left running: the shells and subagents its session had going at its last turn's end (the turn hook's
+// background.json, from Claude Code's Stop event), and its helper terminals now (`hc run`: their parent is the agent).
+// { text, tip, any } for the Running column.
+function runningOf(agent, background) {
+  const entry = Object.entries(background ?? {}).find(([terminal]) => mine(agent, terminal))?.[1];
+  const tasks = entry?.tasks ?? [], helpers = terminals().filter(t => t.parent === agent.address && t.state !== "exited");
+  const kinds = new Map();
+  for (const t of tasks) kinds.set(t.type, (kinds.get(t.type) ?? 0) + 1);
+  if (helpers.length) kinds.set("terminal", helpers.length);
+  const n = tasks.length + helpers.length;
+  if (!n) return { text: "–", tip: entry ? `Nothing left running at ${clock(entry.at)}` : "No record: the turn hook keeps one at each turn's end", any: false };
+  const word = (k, c) => `${c} ${k === "subagent" ? "agent" : k}${c === 1 ? "" : "s"}`;
+  const text = kinds.size > 2 ? `${n} running` : [...kinds].map(([k, c]) => word(k, c)).join(" · ");
+  const tip = [...tasks.map(t => `${t.type}: ${t.what || "(no description)"}`), ...helpers.map(t => `terminal: ${t.name || t.address}`)].join("\n")
+    + (entry ? `\nAs of ${clock(entry.at)}, the end of its last turn` : "");
+  return { text, tip, any: true };
+}
 
 // What one repository holds: { root, branch, base, changed, turn: { files, at } | null, notes }, or null outside git.
 async function repoFacts(cwd, on) {
@@ -79,6 +97,14 @@ export default class AgentsOverview extends View {
     });
     if (!this.rows.length) { this.note = "No agents are running"; return; }
     this.note = "";
+    // What each machine's turn hook recorded as left running.
+    this.background = new Map();
+    for (const on of new Set(this.rows.map(r => r.on))) cx.spawn(async cx => {
+      const where = await homeOf(on);
+      const text = where ? await readTextFile(`${where}/.claude/run/herdr-recent/background.json`, { on }).catch(() => null) : null;
+      try { this.background.set(on, JSON.parse(text ?? "{}")); } catch { this.background.set(on, {}); }
+      cx.notify();
+    });
     // One read per repository folder; each row fills in as its repository is read.
     const byFolder = new Map();
     for (const r of this.rows) if (r.cwd) { const k = `${r.on ?? ""}|${r.cwd}`; if (!byFolder.has(k)) byFolder.set(k, []); byFolder.get(k).push(r); }
@@ -108,9 +134,12 @@ export default class AgentsOverview extends View {
     const cell = (w, text, color = t.muted) => div().w(w).flex_none().truncate().text_color(color).child(text);
     const head = h_flex().h(26).px(12).gap(10).items_center().text_size(11.5).text_color(t.dim).border_b(1).border_color(t.border)
       .child(cell(150, "Agent", t.dim)).child(cell(110, "Space", t.dim)).child(cell(110, "Branch", t.dim))
-      .child(cell(160, "Changed", t.dim)).child(cell(110, "Last turn", t.dim)).child(div().flex_1().child("Notes"));
+      .child(cell(150, "Changed", t.dim)).child(cell(110, "Last turn", t.dim)).child(cell(120, "Running", t.dim)).child(div().flex_1().child("Notes"));
     const rows = this.rows.map((r, i) => {
       const f = r.facts, wait = f === undefined;
+      // Something still running after the agent stopped is the one case that needs a look: it gets the blocked colour.
+      const going = this.background?.has(r.on) ? runningOf(r.agent, this.background.get(r.on)) : null;
+      const left = going?.any && (r.agent.status === "idle" || r.agent.status === "done");
       return h_flex().id(`agent-${i}`).h(30).px(12).gap(10).items_center().text_size(12.5).rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => this.open(r, cx))
         .child(h_flex().w(150).flex_none().gap(6).items_center()
@@ -118,9 +147,11 @@ export default class AgentsOverview extends View {
           .child(div().min_w(0).truncate().text_color(t.foreground).child(r.name)))
         .child(cell(110, r.agent.space_name))
         .child(cell(110, wait ? "…" : f ? (f.branch || "detached") : "not in git", f ? t.accent : t.dim))
-        .child(cell(160, wait || !f ? "" : f.changed === null ? "no base found" : `${f.changed} file${f.changed === 1 ? "" : "s"}${f.base ? ` vs ${f.base}` : ""}`))
+        .child(cell(150, wait || !f ? "" : f.changed === null ? "no base found" : `${f.changed} file${f.changed === 1 ? "" : "s"}${f.base ? ` vs ${f.base}` : ""}`))
         // The hook keeps one turn per repository: it shows on the row of the agent that had it, "–" on the others.
         .child(cell(110, wait || !f ? "" : !f.turn ? "none saved" : !mine(r.agent, f.turn.by) ? "–" : `${f.turn.files} file${f.turn.files === 1 ? "" : "s"} · ${clock(f.turn.at)}`))
+        .child(div().id(`running-${i}`).w(120).flex_none().truncate().text_color(left ? t.blocked : going?.any ? t.muted : t.dim)
+          .when(Boolean(going), el => el.tooltip(going.tip)).child(going ? going.text : "…"))
         .child(div().flex_1().truncate().text_color(f?.notes ? t.blocked : t.dim).child(wait || !f ? "" : f.notes === null ? "" : f.notes ? `${f.notes} not sent` : "none"));
     });
     return v_flex().size_full().bg(t.background).text_color(t.foreground)

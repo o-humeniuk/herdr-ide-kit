@@ -3,7 +3,7 @@
   "title": "Agents overview",
   "overlay": {
     "kind": "dialog",
-    "width": 760,
+    "width": 880,
     "height": 360
   },
   "palette": [
@@ -13,7 +13,7 @@
       "args": {
         "name": "agents-overview"
       },
-      "words": "agents overview status changes branch review notes last turn claude"
+      "words": "agents overview status changes branch review notes last turn claude running background shells subagents"
     }
   ]
 }
