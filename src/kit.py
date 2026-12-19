@@ -30,8 +30,11 @@ TABS_PATCHES = [
     ('    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n  }\n',
      '    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n    usageStart(cx);\n  }\n'),
     ('    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;\n',
-     '    // The usage chip gets what the active tab and the panel buttons leave.\n'
-     '    const usageW = usageWidth(rowWidth - left - right - restore - captionWidth - 28 - 260);\n'
+     '    // The usage chip gets what the tabs and the panel buttons leave: it steps down (no model, then no bars, then\n'
+     '    // none) before a tab has to be hidden. The tabs as measured last; one not measured yet counts 120 px.\n'
+     '    const tabsNeed = shown.reduce((n, tab) => n + (this.widths.get(tab.id) ?? 120), 0) + 24\n'
+     '      + (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0);\n'
+     '    const usageW = usageWidth(rowWidth - left - right - restore - captionWidth - 28 - Math.max(260, tabsNeed));\n'
      '    const tabRoom = rowWidth - left - right - restore - captionWidth - 28 - usageW;\n'),
     ('        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files",',
      '        .when(usageW > 0, el => el.child(usageChip(usageW, t, stop)))\n'
