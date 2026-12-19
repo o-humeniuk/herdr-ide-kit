@@ -179,9 +179,12 @@ export default class MdView extends View {
     // File structure of a code file (structure.js), beside the text; its own setting, apart from the Markdown outline.
     this.structure = []; this.structureShown = []; this.structureOn = false; this.inStructure = false;
     try { this.structureOn = localStorage.getItem("structure") === "1"; } catch { /* off */ }
-    this.structureInput = InputState.new({ placeholder: "Filter · Enter goes to the first" });
-    this.structureInput.on("change", (_e, cx) => { this.filterStructure(); cx.notify(); });
-    this.structureInput.on("submit", (_e, cx) => { const h = this.structureShown[0]; if (h) this.goToEntry(h); cx.notify(); });
+    // ↑↓ in the filter move the picked row, Enter goes there. Opened with Ctrl+F12 it is a popup, as in IntelliJ: it
+    // closes after the jump or on Esc; opened with its button it stays.
+    this.structPick = 0; this.structureByKey = false;
+    this.structureInput = InputState.new({ placeholder: "Filter · ↑↓ and Enter" });
+    this.structureInput.on("change", (_e, cx) => { this.filterStructure(); this.structPick = 0; this.structureList.scroll_to_item(0); cx.notify(); });
+    this.structureInput.on("submit", (_e, cx) => { const h = this.structureShown[this.structPick] ?? this.structureShown[0]; if (h) this.goToEntry(h); cx.notify(); });
     this.structureInput.on("focus", () => { this.inStructure = true; });
     this.structureInput.on("blur", () => { this.inStructure = false; });
     this.structureList = VirtualListScrollHandle.new();
@@ -618,8 +621,8 @@ export default class MdView extends View {
       : `Sent ${sent.text.trim()} to ${paneName(sent.pane)}`, cx);
   }
 
-  toggleOutline() {
-    if (!this.markdown) { this.toggleStructure(); return; }
+  toggleOutline(byKey = false) {
+    if (!this.markdown) { this.toggleStructure(byKey); return; }
     this.outline = !this.outline;
     try { localStorage.setItem("outline", this.outline ? "1" : "0"); } catch { /* not kept */ }
   }
@@ -636,15 +639,32 @@ export default class MdView extends View {
   }
 
   // Ctrl+F12 opens it with the keyboard in the filter, as IntelliJ's popup; pressed again, it closes.
-  toggleStructure() {
+  toggleStructure(byKey = false) {
     this.structureOn = !this.structureOn;
-    try { localStorage.setItem("structure", this.structureOn ? "1" : "0"); } catch { /* not kept */ }
-    if (this.structureOn) { this.showDiff = false; this.structureInput.set_value(""); this.filterStructure(); this.structureInput.focus(); }
-    else this.backToText();
+    // A popup from the key is not remembered for the next code file; the button's choice is.
+    this.structureByKey = byKey && this.structureOn;
+    if (!this.structureByKey) try { localStorage.setItem("structure", this.structureOn ? "1" : "0"); } catch { /* not kept */ }
+    if (this.structureOn) {
+      this.showDiff = false; this.structureInput.set_value(""); this.filterStructure();
+      // The picked row starts at the caret's entry.
+      const caret = this.source && this.code ? this.caretLine() : 0;
+      this.structPick = Math.max(0, this.structureShown.findLastIndex(h => h.line <= caret));
+      this.structureList.scroll_to_item(this.structPick);
+      this.structureInput.focus();
+    } else this.backToText();
   }
 
   goToEntry(h) {
-    this.showDiff = false; this.here(); this.jump(h.line); this.backToText();
+    this.showDiff = false; this.here(); this.jump(h.line);
+    if (this.structureByKey) { this.structureOn = false; this.structureByKey = false; }
+    this.backToText();
+  }
+
+  pickStructure(step) {
+    const n = this.structureShown.length;
+    if (!n) return;
+    this.structPick = Math.max(0, Math.min(n - 1, this.structPick + step));
+    this.structureList.scroll_to_item(this.structPick);
   }
 
   backToText() { if (this.source && this.code) this.code.focus(); else this.handle.focus(); }
@@ -764,7 +784,8 @@ export default class MdView extends View {
     else if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
     else if (k === "escape" && this.noting) { this.noting = null; this.handle.focus(); }
     else if (k === "escape" && this.goingTo) { this.goingTo = false; this.handle.focus(); }
-    else if (k === "escape" && this.inStructure) this.backToText();
+    else if (k === "escape" && this.inStructure) { if (this.structureByKey) { this.structureOn = false; this.structureByKey = false; } this.backToText(); }
+    else if ((k === "down" || k === "up") && this.inStructure) this.pickStructure(k === "down" ? 1 : -1);
     else if (k === "g" && ctrl && !shift && this.text !== null && !this.isLog) { this.goingTo = true; this.lineInput.set_value(""); this.lineInput.focus(); }
     else if (k === "e" && ctrl && !shift && !e.modifiers?.alt) run("mod.open", { name: "recent-files" });
     else if (k === "f4" && ctrl && !shift) this.closeTab();
@@ -785,7 +806,7 @@ export default class MdView extends View {
     else if (k === "f5" && !ctrl && !this.editing) this.load(cx);
     else if (k === "enter" && ctrl) this.send(cx);
     else if (k === "d" && ctrl && !shift) this.toggleDiff(cx);
-    else if (k === "f12" && ctrl && (this.markdown || this.structure.length)) this.toggleOutline();
+    else if (k === "f12" && ctrl && (this.markdown || this.structure.length)) this.toggleOutline(true);
     else return;
     cx.stop_propagation(); cx.notify();
   }
@@ -934,6 +955,8 @@ export default class MdView extends View {
           .child(v_virtual_list("md-structure", rows.length, 24, i => `s${rows[i].line}:${rows[i].title}`,
             range => rows.slice(range.start, range.end).map((h, k) => h_flex().h(24).pl(8 + (h.level - top) * 14).pr(8).gap(6).items_center().rounded(6)
               .when(range.start + k === here, el => el.bg(t.hover))
+              // The row ↑↓ picked, while the filter has the keyboard: Enter goes there.
+              .when(this.inStructure && range.start + k === this.structPick, el => el.bg(t.selected).border_1().border_color(t.accent))
               .child(div().w(12).flex_none().text_size(11).text_color(tag[h.kind][1]).child(tag[h.kind][0]))
               .child(div().min_w(0).truncate().text_size(12.5).text_color(h.kind === "class" ? c.text : t.muted).child(h.title))))
             .track_scroll(this.structureList).size_full().px(6)
