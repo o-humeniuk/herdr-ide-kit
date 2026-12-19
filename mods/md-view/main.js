@@ -674,12 +674,15 @@ export default class MdView extends View {
   block(b, index, c) {
     if (b.kind === "table") return this.table(b, index, c);
     // A block whose editor is not made yet takes its place at the same height.
-    if (b.kind === "code") return div().my(8).p(12).rounded(4).bg(c.block)
+    if (b.kind === "code") return div().my(8).p(12).rounded(4).bg(c.block).when(Boolean(c.edge), el => el.border_1().border_color(c.edge))
       .child(b.state ? Editor.new(b.state).font_family(MONO).text_size(13).w_full().h(b.lines * CODE_LINE + 6) : div().w_full().h(b.lines * CODE_LINE + 6));
     // What is selected in the prose is remembered, so its lines can be copied or sent.
     const view = TextView.markdown(`md-p${index}`, b.md).text_color(c.text).selectable(true).on_link_click((url, cx) => this.follow(url, cx))
       .on_selection_change(s => { if (s) this.sel = { block: index, range: s.range }; else if (this.sel?.block === index) this.sel = null; });
-    return this.marked(view, m => m.block === index && m.row === undefined && !m.code);
+    const shown = this.marked(view, m => m.block === index && m.row === undefined && !m.code);
+    // A section's heading gets room above it, so that it does not sit against the paragraph before.
+    const level = index > 0 ? /^(#{1,6})\s/.exec(b.md.trimStart())?.[1].length : 0;
+    return level ? div().pt(level <= 2 ? 18 : 12).child(shown) : shown;
   }
 
   // A link in the preview. A web or mail link goes to the system; a path opens in the viewer, from this file's folder,
@@ -787,7 +790,8 @@ export default class MdView extends View {
   render() {
     const t = theme(), file = props()?.file ?? "", name = file.split(/[\\/]/).pop();
     const dark = settings()?.dark !== false;
-    const c = dark ? IDEA : { text: t.foreground, block: t.surface, border: t.border };
+    // In a light theme the surface colour can be the page's own: a code block then takes the hover colour and an edge.
+    const c = dark ? IDEA : { text: t.foreground, block: t.surface && t.surface !== t.background ? t.surface : t.hover ?? t.surface, border: t.border, edge: t.border };
     const outlined = this.outline && this.heads.length > 0 && !this.showDiff;
     const main = this.isLog ? logPanel(this, file, t, dark, MONO) : this.showDiff ? this.diffView(t, dark)
       : this.text === null
