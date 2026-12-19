@@ -53,6 +53,13 @@ export default class Review extends View {
     this.space = props()?.space ?? focused()?.space ?? null;
     this.target(want && want.space === this.space ? want : this.here(this.space), cx);
     cx.timer.every(15000, cx => { if (window()?.active !== false && this.shown()) this.refresh(cx); });
+    // The pane is headed "Review" rather than the mod's name (there is one Review tab per space).
+    const named = () => {
+      const tabs = new Set(spaces().find(s => s.id === this.space)?.tabs.map(t => t.id) ?? []);
+      const pane = panes().find(p => p.mod === "review" && tabs.has(p.tab));
+      if (pane && pane.name === null) run("pane.rename", { pane: pane.pane, name: "Review" });
+    };
+    named(); cx.timer.every(5000, named);
   }
 
   // The agent's folder in a space (the shown one by default), else a terminal's there, else the space's.

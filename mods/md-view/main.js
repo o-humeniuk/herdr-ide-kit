@@ -5,7 +5,7 @@
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
-import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared, setShared } from "herdr";
+import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, run, nextCommand, checking, shared, setShared } from "herdr";
 import { register, tabKey, reference, sendToAgent, paneName, openFile } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
@@ -17,6 +17,29 @@ import { cells, isSeparator, copyRich } from "./rich.js";
 
 // The machine the file is on (a space's `machine`), or null for this computer.
 const machine = () => props()?.on ?? null;
+
+// The pane is headed "Viewer" rather than the mod's name. Viewer tabs of one space whose files have the same name get
+// the nearest folder that tells them apart ("main.js · review"). Every copy works out the same names for its space,
+// so copies never undo each other; a name the person gave a tab (not the file's name) is left alone.
+function nameTabs(file) {
+  const state = shared("md-view") ?? {}, tab = state.tabs?.[tabKey(file, machine())];
+  if (!tab) return;
+  const pane = panes().find(p => p.tab === tab && p.mod === "md-view");
+  if (pane && pane.name === null) run("pane.rename", { pane: pane.pane, name: "Viewer" });
+  const space = spaces().find(s => s.tabs.some(t => t.id === tab));
+  if (!space) return;
+  const parts = path => String(path).replace(/\\/g, "/").split("/").filter(Boolean);
+  const viewers = space.tabs.filter(t => state.files?.[t.id]).map(t => ({ tab: t, parts: parts(state.files[t.id]) }));
+  for (const v of viewers) {
+    const base = v.parts.at(-1), key = v.parts.join("/").toLowerCase();
+    const twins = viewers.filter(o => o !== v && o.parts.at(-1) === base && o.parts.join("/").toLowerCase() !== key);
+    let k = 2;
+    while (k < v.parts.length && twins.some(o => o.parts.at(-k) === v.parts.at(-k))) k++;
+    const want = twins.length && v.parts.length >= 2 ? `${base} · ${v.parts.at(-k)}` : base;
+    const auto = v.tab.name === base || v.tab.name.startsWith(`${base} · `);
+    if (auto && v.tab.name !== want) run("tab.rename", { id: v.tab.id, name: want });
+  }
+}
 // What works on this computer's files only, for now (issue #47).
 const hereOnly = what => `${what} works on this computer's files; this one is on ${machine()}`;
 
@@ -182,6 +205,7 @@ export default class MdView extends View {
       for (let i = 0; i < 30 && !register(file, machine()); i++) await cx.sleep(100);
       this.takeKeyboard();
     });
+    cx.timer.every(2000, () => nameTabs(file));
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
     cx.timer.after(300, () => this.takeKeyboard());
     cx.timer.after(900, () => this.takeKeyboard());
