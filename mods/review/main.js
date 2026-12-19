@@ -102,7 +102,9 @@ export default class Review extends View {
   here(id = focused()?.space) {
     const space = spaces().find(s => s.id === id) ?? spaces().find(s => s.active);
     const tabs = new Set((space?.tabs ?? []).map(t => t.id)), inSpace = panes().filter(p => p.terminal && tabs.has(p.tab));
-    const pane = (space?.id === focused()?.space ? agentPane() : null) ?? inSpace.find(p => p.app) ?? inSpace[0];
+    // The agent the person is in (or just clicked in the agents overview) first; else the one agentPane() picks.
+    const f = focused(), mine = space?.id === f?.space ? inSpace.find(p => p.pane === f?.pane && p.app) : null;
+    const pane = mine ?? (space?.id === f?.space ? agentPane() : null) ?? inSpace.find(p => p.app) ?? inSpace[0];
     return { cwd: pane?.cwd ?? space?.folder ?? null, on: space?.machine ?? null, space: space?.id ?? null, at: Date.now() };
   }
 

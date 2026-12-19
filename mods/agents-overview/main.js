@@ -76,7 +76,7 @@ export default class AgentsOverview extends View {
     }
   }
 
-  // Shows the agent, then opens Review in its space (Review reads the focused terminal's folder).
+  // Shows the agent, then opens Review in its space: Review takes the focused agent's folder.
   open(row, cx) {
     run("space.select", { id: row.agent.space });
     run("tab.select", { id: row.agent.tab });
