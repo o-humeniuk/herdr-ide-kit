@@ -697,7 +697,7 @@ export default class MdView extends View {
     else if (k === "escape" && this.inStructure) this.backToText();
     else if (k === "g" && ctrl && !shift && this.text !== null && !this.isLog) { this.goingTo = true; this.lineInput.set_value(""); this.lineInput.focus(); }
     else if (k === "e" && ctrl && !shift && !e.modifiers?.alt) run("mod.open", { name: "recent-files" });
-    else if (k === "f4" && ctrl && !shift) { const tab = shared("md-view")?.tabs?.[tabKey(props()?.file ?? "", machine())]; if (tab) run("tab.close", { id: tab }); }
+    else if (k === "f4" && ctrl && !shift) this.closeTab();
     else if (k === "s" && ctrl && !shift && this.editing) save(this, cx);
     else if (k === "escape" && this.editing && !this.finding) escapeEdit(this, cx);
     else if (k === "d" && ctrl && this.editing) return; // the editor's own
@@ -742,6 +742,12 @@ export default class MdView extends View {
   }
 
   async close() { this.release(); this.structureInput?.release(); this.structureList?.release?.(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
+
+  // Ctrl+F4 and ✕: unsaved edits are asked about first, as Esc does.
+  closeTab() {
+    if (this.editing && this.dirty) { this.asking = "close"; this.showDiff = false; return; }
+    this.dismiss();
+  }
 
   dismiss() {
     const id = props()?.overlay;
@@ -992,12 +998,13 @@ export default class MdView extends View {
           .on_open_change((open, cx) => { this.more = open; cx.notify(); })
           .trigger(this.button("md-more-button", "More ▾", t, null, this.more, "Copy as rich text, copy path, note, reload"))
           .content(this.moreMenu(t)))
-        .child(this.button("md-close", "✕", t, () => this.dismiss(), false, "Close")))
+        .child(this.button("md-close", "✕", t, (_e, cx) => { this.closeTab(); cx.notify(); }, false, "Close · Ctrl+F4")))
       // While editing: what Ctrl+S and Esc do, and the questions a refused save or Esc with edits ask.
       .when(this.editing && !this.showDiff, el => el.child(h_flex().h(34).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .bg(this.conflict || this.asking ? t.blocked + "22" : t.accent + "14")
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(this.conflict || this.asking ? t.foreground : t.dim).child(
           this.conflict ? "The file changed on disk since it was read: saving would overwrite that change."
+            : this.asking === "close" ? "Close the tab and drop the unsaved edits?"
             : this.asking ? "Stop editing and drop the unsaved edits?"
               : `Editing${this.dirty ? " · unsaved edits" : ""} · Ctrl+S saves · Esc stops`))
         .when(!this.conflict && !this.asking, el => el.child(this.button("md-save", "Save", t, (_e, cx) => save(this, cx), this.dirty)))
@@ -1005,7 +1012,7 @@ export default class MdView extends View {
           .child(this.button("md-save-anyway", "Save anyway", t, (_e, cx) => save(this, cx, true)))
           .child(this.button("md-drop-reload", "Reload, drop my edits", t, (_e, cx) => stopEdit(this, cx))))
         .when(this.asking, el => el
-          .child(this.button("md-drop", "Drop edits", t, (_e, cx) => stopEdit(this, cx)))
+          .child(this.button("md-drop", "Drop edits", t, (_e, cx) => { const closing = this.asking === "close"; stopEdit(this, cx); if (closing) this.dismiss(); }))
           .child(this.button("md-keep", "Keep editing", t, (_e, cx) => { this.asking = false; this.code?.focus(); cx.notify(); }, true)))))
       // The diff's own switches, under the buttons while it shows.
       .when(this.showDiff, el => { const o = this.diffOptions(); return el.child(h_flex().h(32).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
