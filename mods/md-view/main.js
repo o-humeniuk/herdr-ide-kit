@@ -5,7 +5,7 @@
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
-import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, run, nextCommand, checking, shared, setShared } from "herdr";
+import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared } from "herdr";
 import { register, tabKey, reference, sendToAgent, paneName, openFile } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
@@ -206,6 +206,9 @@ export default class MdView extends View {
       this.takeKeyboard();
     });
     cx.timer.every(2000, () => nameTabs(file));
+    // The file in front follows changes on disk (an agent's edit): checked every 1.5 seconds here, 5 on another machine.
+    let tick = 0;
+    cx.timer.every(1500, cx => { if (!machine() || ++tick % 3 === 0) this.followFile(file, cx); });
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
     cx.timer.after(300, () => this.takeKeyboard());
     cx.timer.after(900, () => this.takeKeyboard());
@@ -343,6 +346,38 @@ export default class MdView extends View {
       }
       cx.notify();
     });
+  }
+
+  // Shows the file again when it changed on disk, at the same place: only for the tab in front of an active window,
+  // and never over unsaved edits or while editing. A log follows itself (log.js); a file cut at LIMIT is not read.
+  async followFile(file, cx) {
+    if (this.following || this.isLog || this.editing || this.dirty || this.cut || this.raw === null || this.text === null) return;
+    const tab = shared("md-view")?.tabs?.[tabKey(file, machine())];
+    if (!tab || focused()?.tab !== tab || window()?.active === false) return;
+    this.following = true;
+    try {
+      const now = await readTextFile(file, { on: machine() }).catch(() => null);
+      if (now === null || now === this.raw || this.editing || this.dirty || now.includes("\0")) return;
+      const plainEnds = now.replace(/\r\n/g, "\n");
+      if (plainEnds.length > LIMIT) { this.load(cx); return; }
+      if (this.source && this.code && !this.markdown) {
+        // Code: the editor takes the new text in place, so its scroll stays; the caret keeps its line and column.
+        const at = this.code.selected_range(), line = this.lineOf(this.text, at.start), col = at.start - (this.text.lastIndexOf("\n", at.start - 1) + 1);
+        this.raw = now; this.crlf = now.includes("\r\n"); this.text = plainEnds; this.saved = plainEnds;
+        this.code.set_value(plainEnds);
+        const range = this.lineRange(Math.min(line, plainEnds.split("\n").length));
+        // The editor takes the new value on its next frame and moves the caret then: the caret is set after that.
+        const put = () => { if (range && this.text === plainEnds) { const c = Math.min(range.start + col, range.end); this.code?.set_selected_range({ start: c, end: c }); } };
+        put(); await cx.sleep(50); put();
+        this.search();
+        if (this.showDiff) this.loadDiff(cx);
+        cx.notify();
+        return;
+      }
+      // Markdown: read again; the preview keeps its scroll handle, the source puts the caret back on its line.
+      if (this.source && this.code && !this.showDiff) this.wantLine = this.lineOf(this.text, this.code.selected_range().start);
+      this.load(cx);
+    } finally { this.following = false; }
   }
 
   // Where a line of the text starts and ends. `line` counts from 1.
