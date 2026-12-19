@@ -1,7 +1,7 @@
 {
-  "version": "1.8.1",
-  "sha256": "924a6b79f32ab1786a5c011e83fd20ff2d472bcde71aead78ea4ba2a35d7a63d",
-  "bytes": 518748,
+  "version": "1.8.2",
+  "sha256": "5dc23f5b2df56a75d81f7c90ccf307abd72e514e08800b0a4a16fb5ae4e676e8",
+  "bytes": 521580,
   "files": {
     "mods/md-view/diff.js": 18802,
     "mods/md-view/edit.js": 3220,
@@ -20,7 +20,7 @@
     "mods/claude-files/chevron-right.svg": 275,
     "mods/claude-files/file.svg": 302,
     "mods/claude-files/folder.svg": 373,
-    "mods/claude-files/main.js": 66213,
+    "mods/claude-files/main.js": 68970,
     "mods/claude-files/mod.json": 296,
     "mods/claude-files/open.js": 10375,
     "mods/file-find/main.js": 58062,

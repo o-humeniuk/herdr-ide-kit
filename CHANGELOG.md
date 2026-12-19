@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.2
+
+Files panel:
+
+- Remove folder is on the terminal's own folder too: the space's panel then shows only the other folders, and does not
+  read that one. "Show … again" under the tree, or adding the folder again, brings it back.
+- A git worktree's root shows its branch. It said "git".
+
 ## 1.8.1
 
 New:
