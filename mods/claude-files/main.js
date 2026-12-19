@@ -364,12 +364,17 @@ export default class Files extends View {
     // Folders added beside the terminal's own, each a tree of its own; `shut` holds the roots folded away.
     this.extras = []; this.extrasFor = null; this.extrasAt = 0; this.opened = new Map(); allRoots(); this.shut = new TreeSet(stored("shut") ?? []);
     this.refresh(cx);
-    cx.timer.every(500, cx => { this.answer(cx); this.refreshIfDue(cx); });
+    cx.timer.every(500, cx => { this.answer(cx); this.refreshIfDue(cx); this.publishPick(); });
     if (checking()) return;
     cx.spawn(async cx => {
-      for (;;) {
-        await this.loadRecent(cx);
-        try { await watchFolder(RECENT_DIR()); } catch { await cx.sleep(5000); }
+      // The turn hook writes beside recent.json (turns, background, its index copies): only a change of recent.json
+      // itself, or a batch too large to list (the folder), reads it again.
+      for (let read = true; ;) {
+        if (read) await this.loadRecent(cx);
+        try {
+          const paths = await watchFolder(RECENT_DIR());
+          read = !paths.length || paths.some(p => /recent\.json$/i.test(p) || /herdr-recent[\\/]?$/i.test(p));
+        } catch { await cx.sleep(5000); read = true; }
       }
     });
   }
@@ -892,7 +897,7 @@ export default class Files extends View {
     const go = i => {
       const next = rows[Math.max(0, Math.min(rows.length - 1, i))];
       if (!next) return;
-      this.pick(next.key, next); this.scroll.scroll_to_item(items.indexOf(next)); cx.notify();
+      this.pick(next.key, next, true); this.scroll.scroll_to_item(items.indexOf(next)); cx.notify();
     };
     const up = () => {
       if (!item || item.root) return;
@@ -957,10 +962,22 @@ export default class Files extends View {
 
   // The row clicked last, shown selected. Find in files starts from it (file-find reads "claude-files.picked"): the
   // folder it is in, or a root as it is.
-  pick(key, item) {
+  // A shared write draws every copy of every mod again, so the keyboard's row is published once it has stood still
+  // for 300 ms (publishPick, from the timer); a click at once.
+  pick(key, item, moving = false) {
     this.picked = key;
     const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
-    setShared("claude-files.picked", { space: project(), on: tree.main ? this.on ?? null : null, path: abs, root: slashes(tree.root), isRoot: !path, dir: Boolean(item.root || item.entry?.dir), at: Date.now() });
+    const value = { space: project(), on: tree.main ? this.on ?? null : null, path: abs, root: slashes(tree.root), isRoot: !path, dir: Boolean(item.root || item.entry?.dir), at: Date.now() };
+    if (moving) { this.pendingPick = value; return; }
+    this.pendingPick = null;
+    setShared("claude-files.picked", value);
+  }
+
+  publishPick() {
+    const value = this.pendingPick;
+    if (!value || Date.now() - value.at < 300) return;
+    this.pendingPick = null;
+    setShared("claude-files.picked", { ...value, at: Date.now() });
   }
 
   // A right-click opens a small menu at the pointer: a copy of this mod (see menuView). It copies paths itself and
