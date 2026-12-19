@@ -11,12 +11,13 @@ import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock } from
 // Reads that write nothing under .git and start no fsmonitor daemon.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const MODES = { branch: "Branch", last: "Last commits", commit: "Commit" };
+const MODES = { branch: "Branch", last: "Last commits", commit: "Commit", local: "Uncommitted" };
 // What the base box takes in each mode; empty means the default in brackets.
 const MODE_TIPS = { branch: "Everything since the branch left its base: type a branch, or leave it empty",
-  last: "The last commits and the uncommitted changes: type how many", commit: "One commit: type its hash or name" };
+  last: "The last commits and the uncommitted changes: type how many", commit: "One commit: type its hash or name",
+  local: "Only what is not committed yet, new files included" };
 // What an empty base field means, shown in it.
-const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD" };
+const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", local: "" };
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed", "?": "new, not in git" };
 const zero = sha => /^0+$/.test(sha ?? "");
 
@@ -152,7 +153,7 @@ export default class Review extends View {
           last ? this.git(["diff", "-z", "--numstat", "-M", ...last.range], 60000) : null]);
         const branch = branchRun.stdout?.trim() ?? "", head = headRun.stdout?.trim().slice(0, 9) ?? "";
         this.branch = branch || (head ? `detached at ${head}` : "");
-        const known = mode === "last" || ref !== null;
+        const known = mode === "last" || mode === "local" || ref !== null;
         const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout].join("\n") : null;
         if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
           if (this.current) this.load(this.current, cx, { keep: true });
@@ -160,7 +161,11 @@ export default class Review extends View {
         }
         let base = null, tip = null, label = "";
         const verify = async ref => { const r = await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); return r.code === 0 ? r.stdout.trim() : null; };
-        if (mode === "last") {
+        if (mode === "local") {
+          // The work tree against HEAD (nothing committed yet: against nothing).
+          base = await verify("HEAD") ?? EMPTY_TREE;
+          label = "uncommitted changes";
+        } else if (mode === "last") {
           const n = Math.max(1, parseInt(arg, 10) || 1);
           base = await verify(`HEAD~${n}`) ?? EMPTY_TREE;
           label = `the last ${n} commit${n > 1 ? "s" : ""} and uncommitted changes`;
@@ -622,7 +627,7 @@ export default class Review extends View {
         .children(Object.entries(MODES).map(([m, label]) => this.button(`review-mode-${m}`, label, t, (_e, cx) => {
           if (m !== pref.mode) this.setBase(m, "", cx);
         }, pref.mode === m, MODE_TIPS[m])))
-        .child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
+        .when(pref.mode !== "local", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
         .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
         .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)"))
