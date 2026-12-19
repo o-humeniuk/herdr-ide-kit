@@ -3,7 +3,7 @@
 // space's Review tab and points it at the agent's folder, then closes.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, Editor, EditorState, TextView } from "gpui-base";
-import { exec, readTextFile, home, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
+import { exec, readTextFile, writeTextFile, appHome, home, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
@@ -13,6 +13,10 @@ const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.q
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 // A file's bar in the one scroll (with the gap above it), and its Viewed box and ⋯ from the right edge.
 const BAR = 46, VIEWED_W = 86, MORE_W = 30, BAR_PAD = 10, REPO_BAR = 50;
+// The most diff lines a fresh reviewer gets; the files left over are named only.
+const REVIEW_LINES = 3000;
+const LEVEL_COLOR = (t, level) => level === "high" ? t.ansi1 : level === "medium" ? t.blocked : t.dim;
+const slash = p => p.replace(/\\/g, "/");
 // Files by folder, then name: each folder heads a list once.
 const folderOf = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
 const byFolder = (a, b) => folderOf(a.path).localeCompare(folderOf(b.path)) || a.path.localeCompare(b.path);
@@ -169,6 +173,8 @@ export default class Review extends View {
     this.sessions = {}; this.sessionsFor = null; this.turnPick = null;
     // The session's other repositories (session-repos.json): [{ root, name, branch, s, i }], i from 1.
     this.others = []; this.othersKey = null; this.multi = false;
+    // A fresh Claude's review of the session (reviewer.py keeps it per session), and the one under way.
+    this.aiReview = null; this.reviewing = null; this.reviewError = null;
     // One scroll of every file's diff (stream*): the diffs read so far by path, what to read next, the files opened or
     // folded by hand (else a viewed file is folded), and a count of changes that the rows are worked out again for.
     this.streamDiffs = new Map(); this.streamQueue = []; this.folded = new Map(); this.streamVer = 0; this.streamTag = 0;
@@ -333,6 +339,7 @@ export default class Review extends View {
         if (mode === "session" && !this.session) mode = "local";
         await this.readOthers();
         await this.readSessionFiles();
+        await this.readAiReview();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
         // the base ref stay where they were. When none of it moved, the list stands and only the diff on show is read
@@ -966,6 +973,79 @@ export default class Review extends View {
     this.sessionView = { key, files: withRisk(all), stats: statsOf(all), groups, gone: gone && !all.length };
   }
 
+  // ---- A fresh reviewer ----
+
+  // The reviewer's answer kept for the session: shown until asked anew.
+  async readAiReview() {
+    const id = this.session?.[0];
+    if (!id || this.on) { this.aiReview = null; this.aiByPath = new Map(); return; }
+    const text = await readTextFile(`${slash(home())}/.claude/run/herdr-recent/review/${id}.json`).catch(() => null);
+    try { this.aiReview = text ? JSON.parse(text) : null; } catch { this.aiReview = null; }
+    this.aiByPath = new Map((this.aiReview?.files ?? []).map(x => [x.path, x]));
+  }
+
+  // A fresh Claude reads the session's goal, its prompts, the changed files and their diffs (riskiest first, up to
+  // REVIEW_LINES lines) and says what is risky. reviewer.py runs it, as exec takes no stdin and a command line is too
+  // short for a diff; it writes the answer where readAiReview finds it.
+  askReview(cx) {
+    const got = this.session, sv = this.sessionView;
+    if (!got || !sv || this.reviewing || this.on) return;
+    const [id, s] = got, model = this.store.reviewModel ?? "sonnet";
+    this.reviewing = { at: Date.now(), model }; this.reviewError = null; cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const files = [...sv.files].sort((a, b) => (b.risk?.level ?? 0) - (a.risk?.level ?? 0) || (b.add + b.del) - (a.add + a.del));
+        const parts = [], left = [];
+        let budget = REVIEW_LINES;
+        for (const x of files) {
+          if (budget <= 0) { left.push(x.path); continue; }
+          const o = this.others.find(o => o.root === x.root), range = o ? [o.s.start, o.s.end] : [s.start, s.end];
+          const paths = x.old ? [x.oldRel ?? x.old, x.rel ?? x.path] : [x.rel ?? x.path];
+          const r = await this.gitIn(x.root ?? this.root, ["diff", "-U3", "-M", ...range, "--", ...paths], 60000);
+          const body = r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n").filter(l => !/^(diff --git|index |--- |\+\+\+ |similarity |rename )/.test(l)) : [];
+          const take = body.slice(0, budget);
+          budget -= take.length;
+          parts.push(`### File: ${x.path} (${x.status})\n${take.join("\n")}${take.length < body.length ? "\n… (cut)" : ""}`);
+        }
+        const turns = s.turns ?? [];
+        const prompt = [
+          "You review the changes an AI coding agent made in one working session, as a careful senior reviewer.",
+          "Say which changes are risky: they could break something, lose data, weaken security, or need a closer look. Use short sentences, under 25 words each.",
+          s.goal?.text ? `The session's goal:\n${s.goal.text}` : "",
+          turns.length ? `The person's prompts, in order (each cut to its start):\n${turns.map((x, i) => `${i + 1}. ${x.prompt || "(not saved)"}`).join("\n")}` : "",
+          `The changed files (path, status, +added -deleted):\n${files.map(x => `${x.path} ${x.status} +${x.add} -${x.del}`).join("\n")}`,
+          `The diffs, riskiest first${left.length ? `; left out for lack of room: ${left.join(", ")}` : ""}:\n\n${parts.join("\n\n")}`,
+          'Answer with JSON only, no other text: {"summary": "two or three sentences on the overall risk", "files": [{"path": "a path from the list above, exactly", "level": "high" or "medium" or "low", "why": "one sentence", "check": "what to verify, one sentence", "lines": [first, last]}]}. List only the files worth a look, the riskiest first, at most 12. "lines" are line numbers in the new version of the file; leave them out when they do not apply.',
+        ].filter(Boolean).join("\n\n");
+        const req = `${slash(appHome())}/herdr-ide-kit-review.json`, was = await readTextFile(req).catch(() => null);
+        await writeTextFile(req, JSON.stringify({ prompt, model, session: id, turns: turns.length, out: `${slash(home())}/.claude/run/herdr-recent/review/${id}.json` }), was);
+        const python = window()?.platform === "windows" ? "python" : "python3";
+        await exec(python, ["-I", `${slash(appHome())}/mods/review/reviewer.py`, req], { timeout: 600000 });
+      } catch (e) { this.reviewError = String(e?.message ?? e); }
+      finally { this.reviewing = null; await this.readAiReview(); cx.notify(); }
+    });
+  }
+
+  // The reviewer's points as review notes, for Send review.
+  aiNotes(cx) {
+    const ai = this.aiReview, key = this.key();
+    if (!ai?.files?.length || !key) return;
+    cx.spawn(async cx => {
+      const fresh = [];
+      for (const x of ai.files) {
+        if (!(this.sessionView?.files ?? []).some(f => f.path === x.path)) continue;
+        const [from, to] = x.lines ?? [1, 1];
+        const quote = quoteOf(await readTextFile(this.absOfPath(x.path), { on: this.on }).catch(() => null), from, to);
+        fresh.push({ id: newId(), path: x.path, from, to, text: `${x.why}${x.check ? ` Check: ${x.check}` : ""}`, at: Date.now(), quote });
+      }
+      if (!fresh.length) { this.note("None of its files is among the session's changes", cx); return; }
+      try { this.notes = await updateNotes(key, list => [...list, ...fresh]); this.notesAt = noteChanged(); }
+      catch (e) { this.note(String(e?.message ?? e), cx); return; }
+      this.note(`${fresh.length} note${fresh.length > 1 ? "s" : ""} added: Send review puts them into the agent's prompt`, cx);
+      cx.notify();
+    });
+  }
+
   // ---- Which session the pages are about, and what Changes compares ----
 
   pickSession(id, cx) {
@@ -1228,6 +1308,8 @@ export default class Review extends View {
         .child(div().flex_none().text_color(f.viewed ? t.muted : t.foreground).child(name)))
       .when(f.add > 0, el => el.child(div().flex_none().text_color(t.ansi2).child(`+${f.add}`)))
       .when(f.del > 0, el => el.child(div().flex_none().text_color(t.ansi1).child(`−${f.del}`)))
+      .when(Boolean(this.aiByPath?.get(f.path)), el => el.child(div().flex_none().text_size(11.5)
+        .text_color(LEVEL_COLOR(t, this.aiByPath.get(f.path).level)).child(`✦ ${this.aiByPath.get(f.path).level}`)))
       .when((f.risk?.level ?? 0) > 0, el => el.child(div().flex_none().px(6).py(1).rounded(4).text_size(11.5)
         .text_color(f.risk.level > 1 ? t.ansi1 : t.blocked).border_1().border_color(f.risk.level > 1 ? t.ansi1 : t.blocked)
         .child(`${f.risk.level > 1 ? "⚠ " : ""}${f.risk.why[0]}${f.risk.why.length > 1 ? ` +${f.risk.why.length - 1}` : ""}`)))
@@ -1338,6 +1420,8 @@ export default class Review extends View {
     const roots = [root, ...this.others.map(o => o.root)].filter(Boolean).map(r => r.toLowerCase() + "/");
     const outside = (s.edits ?? []).filter(p => !roots.some(r => p.toLowerCase().startsWith(r))).reverse();
     const groups = (sv?.groups ?? []).filter(g => g.files.length);
+    const ai = this.aiReview?.session === id ? this.aiReview : null, model = this.store.reviewModel ?? "sonnet";
+    const reviewing = Boolean(this.reviewing) || Boolean(ai?.running && Date.now() - ai.at < 600000), since = ai ? turns.length - (ai.turns ?? turns.length) : 0;
     const risky = svFiles.filter(x => (x.risk?.level ?? 0) > 0)
       .sort((a, b) => b.risk.level - a.risk.level || (b.add + b.del) - (a.add + a.del)).slice(0, 6);
     const goalLines = (goal?.text ?? "").split("\n"), goalShort = !this.goalOpen && goalLines.length > 8;
@@ -1371,6 +1455,28 @@ export default class Review extends View {
           cx => { this.setPage("changes", cx); this.compareSession(cx); }, t.accent))))
       .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
         .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
+      // A fresh Claude's review, on request.
+      .child(section("Reviewer's view", h_flex().gap(6).items_center()
+        .child(this.button("review-ai-model", model === "opus" ? "Opus" : "Sonnet", t, (_e, _cx) => { this.store.reviewModel = model === "opus" ? "sonnet" : "opus"; this.save(); }, false,
+          "The model the review runs on: Sonnet spares your plan's limits, Opus looks deeper"))
+        .child(this.button("review-ai-ask", reviewing ? "Reviewing…" : ai ? "Ask again" : "Ask for a review", t, (_e, cx) => this.askReview(cx), false,
+          "A fresh Claude reads the session's changes, goal and prompts and says what is risky. Uses your plan.", !reviewing && !this.on))))
+      .child(v_flex().id("review-ai").p(10).gap(8).rounded(8).border_1().border_color(t.border).text_size(12.5)
+        .when(reviewing, el => el.child(div().text_color(t.muted).child(`Reviewing with ${(this.reviewing?.model ?? ai?.model) === "opus" ? "Opus" : "Sonnet"}, started ${when(this.reviewing?.at ?? ai.at)}: a minute or so.`)))
+        .when(!reviewing && Boolean(this.reviewError || ai?.error), el => el.child(div().text_color(t.ansi1).child(`No review: ${this.reviewError || ai.error}`)))
+        .when(!reviewing && !ai && !this.reviewError, el => el.child(div().text_color(t.dim)
+          .child(this.on ? "On this computer only for now." : "A fresh Claude, not the agent, reads what the session changed, its goal and its prompts, and says what is risky and what to check. It runs only when asked and uses your plan.")))
+        .when(!reviewing && Boolean(ai?.summary), el => el.child(div().child(ai.summary)))
+        .when(!reviewing && (ai?.files?.length ?? 0) > 0, el => el.children(ai.files.map((x, i) => v_flex().id(`ai-file-${i}`).px(6).py(4).gap(2).rounded(5)
+          .cursor_pointer().hover(h => h.bg(t.hover)).on_click((_e, cx) => this.openFromOverview(x.path, cx))
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_none().text_color(LEVEL_COLOR(t, x.level)).child(`✦ ${x.level}`))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`${x.path}${x.lines ? `:${x.lines[0]}${x.lines[1] > x.lines[0] ? `-${x.lines[1]}` : ""}` : ""}`)))
+          .when(Boolean(x.why), el => el.child(div().text_color(t.muted).child(x.why)))
+          .when(Boolean(x.check), el => el.child(div().text_color(t.dim).child(`Check: ${x.check}`))))))
+        .when(!reviewing && Boolean(ai?.done), el => el.child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim)
+          .child(div().flex_1().child(`Asked ${when(ai.at)} with ${ai.model === "opus" ? "Opus" : "Sonnet"}${since > 0 ? ` · ${since} turn${since === 1 ? "" : "s"} since` : ""}`))
+          .when((ai?.files?.length ?? 0) > 0, el => el.child(this.button("review-ai-notes", "Add as notes", t, (_e, cx) => this.aiNotes(cx), false, "Make review notes of its points, for Send review"))))))
       // The riskiest of the session's files, with why: where to look first.
       .when(risky.length > 0, el => el.child(section("Where to look first", div().text_size(11.5).text_color(t.dim).child("from the paths and sizes alone")))
         .child(card().children(risky.map((x, i) => line(`ov-risk-${i}`, x.risk.level > 1 ? "⚠" : "•", x.path, x.risk.why.join(", "),
