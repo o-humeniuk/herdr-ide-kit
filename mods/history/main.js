@@ -1,9 +1,11 @@
 // The History tab: a repository's commits, newest first, as TortoiseGit's Show Log or IntelliJ's Git log, read only.
 // One tab per space. A commit opens in Review's Commit mode (its diff, notes, Back and Forward); its hash can be copied
 // or put into the agent's prompt. Nothing here writes to the repository: agents work in the same checkout.
-// Cost: pages of PAGE commits from one `git log` each, the next page from the commits not loaded yet whose children
-// are (never --skip, which walks everything above it); a commit's files read when it is picked, kept by hash. While
-// the tab is in front a watch on the git folder reads the refs again when they change; while hidden, nothing runs.
+// Cost: pages of PAGE commits from one `git log` each, the next with --skip (as cheap as the first: measured 90 ms at
+// 4,500 against 77 at 0 on 5,000 commits). Commit-date order, not --date-order, which walks the whole history on each
+// page where there is no commit-graph (410 against 42 ms on 100k commits). A commit's files are read when it is picked,
+// kept by hash. While the tab is in front a watch on the git folder reads the refs again when they change; while
+// hidden, nothing runs.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { exec, theme, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window, watchFolder } from "herdr";
@@ -63,6 +65,7 @@ export default class History extends View {
     this.mode = "branch"; this.rows = []; this.loaded = new Set(); this.done = false; this.loading = false; this.more = false;
     this.search = null; this.start = null; this.branch = ""; this.print = null; this.gitDir = null;
     this.at = -1; this.details = new Map(); this.error = null; this.say = ""; this.typing = false; this.front = false;
+    this.reading = new Set(); this.reloading = false; this.dirty = false;
     try { this.mode = localStorage.getItem("mode") === "all" ? "all" : "branch"; } catch { /* default */ }
     this.list = VirtualListScrollHandle.new(); this.fileList = VirtualListScrollHandle.new();
     this.filter = InputState.new({ placeholder: "Filter · Enter: search all, or go to a hash or branch" });
@@ -80,7 +83,7 @@ export default class History extends View {
     cx.timer.every(1000, cx => {
       const now = this.inFront() && window()?.active !== false;
       if (now && !this.front) this.check(cx);
-      if (!now && this.front) this.watch?.cancel();
+      if (!now && this.front) { this.watch?.cancel(); this.watch = null; }
       this.front = now;
       if (now && !this.done && !this.loading && this.root) {
         const top = Math.abs(this.list.offset?.().y ?? 0) / ROW;
@@ -169,7 +172,7 @@ export default class History extends View {
     const dir = await this.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     if (token !== this.opening) return;
     this.gitDir = dir.code === 0 ? slash(dir.stdout.trim()) : null;
-    this.watch?.cancel();
+    this.watch?.cancel(); this.watch = null;
     await this.reload(cx);
   }
 
@@ -179,47 +182,55 @@ export default class History extends View {
     return { print: refs.code === 0 ? refs.stdout : null, branch: branch.stdout?.trim() ?? "" };
   }
 
+  // A change seen while a page or a reload is being read is checked again when that read ends.
   async check(cx) {
-    if (!this.root || this.loading) return;
-    const { print } = await this.fingerprint();
-    if (print !== null && print !== this.print) await this.reload(cx);
-  }
-
-  async reload(cx) {
     if (!this.root) return;
-    // A read already under way (another repository, a page) is left to end, and what it brings is dropped.
-    const gen = this.gen = (this.gen ?? 0) + 1;
-    for (let i = 0; i < 200 && this.loading; i++) await cx.sleep(25);
-    if (gen !== this.gen) return;
-    const picked = this.shown()[this.at]?.hash;
-    const { print, branch } = await this.fingerprint();
-    this.print = print; this.branch = branch;
-    this.rows = []; this.loaded = new Set(); this.done = false; this.error = null;
-    await this.page(cx, true);
-    const i = picked ? this.shown().findIndex(r => r.hash === picked) : -1;
-    this.at = i >= 0 ? i : this.shown().length ? 0 : -1;
-    this.pickDetails(cx);
-    cx.notify();
+    if (this.loading || this.reloading) { this.dirty = true; return; }
+    this.dirty = false;
+    const fp = await this.fingerprint();
+    if (fp.print !== null && fp.print !== this.print) await this.reload(cx, fp);
   }
 
-  // One page: the first from HEAD (or every ref, or the commit gone to), the next from the parents not loaded yet.
-  // A search pages with --skip: it is asked for, not scrolled through.
-  async page(cx, first) {
-    if (this.loading || (!first && this.done)) return;
+  async reload(cx, fp = null) {
+    if (!this.root) return;
+    // A read already under way (another repository, a page) is left to end, and what it brings is dropped. No next
+    // page starts meanwhile: it would read on from the old rows and land as the new list.
+    const gen = this.gen = (this.gen ?? 0) + 1;
+    this.reloading = true;
+    try {
+      for (let i = 0; i < 200 && this.loading; i++) await cx.sleep(25);
+      if (gen !== this.gen) return;
+      const picked = this.shown()[this.at]?.hash;
+      const { print, branch } = fp ?? await this.fingerprint();
+      if (gen !== this.gen) return;
+      this.print = print; this.branch = branch;
+      this.rows = []; this.loaded = new Set(); this.done = false; this.error = null;
+      await this.page(cx, true, true);
+      if (gen !== this.gen) return;
+      const i = picked ? this.shown().findIndex(r => r.hash === picked) : -1;
+      this.at = i >= 0 ? i : this.shown().length ? 0 : -1;
+      this.pickDetails(cx);
+    } finally {
+      if (gen === this.gen) { this.reloading = false; if (this.dirty) this.check(cx); }
+      cx.notify();
+    }
+  }
+
+  // One page from HEAD (or every ref, or the commit gone to), or of a search: the next one skips the rows loaded.
+  async page(cx, first, fromReload = false) {
+    if (this.loading || (!first && this.done) || (this.reloading && !fromReload)) return;
     this.loading = true; cx.notify();
     const gen = this.gen;
     try {
       let args;
+      const skip = ["--skip", String(first ? 0 : this.rows.length)];
       if (this.search) {
         // git takes --grep and --author together as both: the message is searched, then the author when nothing matched.
         const q = this.search;
-        args = ["log", "-z", "--date-order", "-n", String(PAGE), "--skip", String(first ? 0 : this.rows.length), FORMAT, "-i", "-F",
+        args = ["log", "-z", "-n", String(PAGE), ...skip, FORMAT, "-i", "-F",
           this.searchBy === "author" ? `--author=${q}` : `--grep=${q}`, ...(this.mode === "all" ? ["--all"] : ["HEAD"]), "--"];
       } else {
-        const from = first ? (this.start ? [this.start] : this.mode === "all" ? ["--all"] : ["HEAD"])
-          : [...new Set(this.rows.flatMap(r => r.parents))].filter(h => !this.loaded.has(h)).slice(0, 400);
-        if (!from.length) { this.done = true; return; }
-        args = ["log", "-z", "--date-order", "-n", String(PAGE), FORMAT, ...from, "--"];
+        args = ["log", "-z", "-n", String(PAGE), ...skip, FORMAT, ...(this.start ? [this.start] : this.mode === "all" ? ["--all"] : ["HEAD"]), "--"];
       }
       const r = await this.git(args, 20000);
       if (gen !== this.gen) return;
@@ -228,12 +239,16 @@ export default class History extends View {
         this.error = /does not have any commits|bad default revision|unknown revision/i.test(r.stderr ?? "") ? "No commits yet" : (r.stderr || "git log failed").trim().split("\n")[0];
         this.done = true; return;
       }
-      const got = parseLog(r.stdout).filter(c => !this.loaded.has(c.hash));
+      // Duplicates only if the refs moved between two pages; the watch then reloads.
+      const all = parseLog(r.stdout), got = all.filter(c => !this.loaded.has(c.hash));
       for (const c of got) this.loaded.add(c.hash);
       this.rows = first ? got : this.rows.concat(got);
-      if (got.length === 0 || this.rows.length >= MAX_ROWS) this.done = true;
-      if (this.search && got.length < PAGE) this.done = true;
-    } finally { this.loading = false; cx.notify(); }
+      if (all.length < PAGE || this.rows.length >= MAX_ROWS) this.done = true;
+    } finally {
+      this.loading = false;
+      if (this.dirty && !this.reloading) this.check(cx);
+      cx.notify();
+    }
   }
 
   // The rows shown: the loaded ones, narrowed by the filter box (subject, hash or author).
@@ -270,11 +285,12 @@ export default class History extends View {
   // The picked commit's message and files, read once and kept by hash; while the arrows move, after they stop.
   pickDetails(cx) {
     const c = this.shown()[this.at];
-    if (!c || this.details.has(c.hash)) return;
+    if (!c || this.details.has(c.hash) || this.reading.has(c.hash)) return;
     const hash = c.hash;
     cx.spawn(async cx => {
       await cx.sleep(150);
-      if (this.shown()[this.at]?.hash !== hash || this.details.has(hash)) return;
+      if (this.shown()[this.at]?.hash !== hash || this.details.has(hash) || this.reading.has(hash)) return;
+      this.reading.add(hash);
       const range = c.parents.length > 1 ? [`${hash}^1`, hash] : [hash];
       const [meta, files] = await Promise.all([
         this.git(["show", "-s", "--format=%an%x00%ae%x00%at%x00%cn%x00%ct%x00%B", hash]),
@@ -287,6 +303,7 @@ export default class History extends View {
         if (letter === "R" || letter === "C") { const old = parts[i++], path = parts[i++]; list.push({ letter, path, old }); }
         else list.push({ letter, path: parts[i++] });
       }
+      this.reading.delete(hash);
       this.details.set(hash, { email: m[1] ?? "", committer: m[3] ?? "", committed: +(m[4] ?? 0) * 1000, body: (m[5] ?? "").trim(), files: list });
       // A few dozen kept: enough to go back and forth.
       if (this.details.size > KEPT) this.details.delete(this.details.keys().next().value);
@@ -342,10 +359,14 @@ export default class History extends View {
       for (;;) {
         if (!this.front || !this.gitDir) { await cx.sleep(1000); continue; }
         if (this.on) { await cx.sleep(15000); if (this.front) await this.check(cx); continue; }
-        this.watch = watchFolder(this.gitDir);
+        // The next watch is armed before the work, so a second change during it (a commit, then a push) is seen.
+        const watch = this.watch ?? watchFolder(this.gitDir);
+        this.watch = watch;
         let paths = [];
-        try { paths = await this.watch; } catch { this.watch = null; await cx.sleep(15000); if (this.front) await this.check(cx); continue; }
+        try { paths = await watch; } catch { this.watch = null; await cx.sleep(15000); if (this.front) await this.check(cx); continue; }
         this.watch = null;
+        if (!this.front || !this.gitDir) continue;
+        try { this.watch = watchFolder(this.gitDir); } catch { this.watch = null; }
         if (paths.some(p => /(^|[\\/])(HEAD|packed-refs)$|[\\/]refs([\\/]|$)/.test(p) || slash(p).replace(/^\/\/\?\//, "").toLowerCase() === this.gitDir.toLowerCase())) {
           await cx.sleep(500);
           await this.check(cx);
@@ -433,7 +454,8 @@ export default class History extends View {
         .child(div().text_size(11.5).text_color(t.muted).child(`${c.author}${d?.email ? ` <${d.email}>` : ""} · ${when(c.at)}`))
         .when(Boolean(d && d.committer && d.committer !== c.author), el => el.child(div().text_size(11.5).text_color(t.dim).child(`Committed by ${d.committer}, ${when(d.committed)}`)))
         .when(c.parents.length > 0, el => el.child(div().text_size(11.5).text_color(t.dim).child(`${c.parents.length > 1 ? "Merge of" : "Parent"} ${c.parents.map(short).join(", ")}`)))
-        .when(c.refs.length > 0, el => el.child(h_flex().flex_wrap().gap(4).children(c.refs.map(r => this.pill(r, t)))))
+        .when(c.refs.length > 0, el => el.child(h_flex().flex_wrap().gap(4).children(c.refs.slice(0, 20).map(r => this.pill(r, t)))
+          .when(c.refs.length > 20, el => el.child(div().text_size(10.5).text_color(t.dim).child(`+${c.refs.length - 20}`)))))
         .child(h_flex().gap(4).pt(4)
           .child(this.button("history-review", "Review", t, () => this.review(c), false, "Its diff in Review's Commit mode, with notes (Enter)"))
           .child(this.button("history-copy", "Copy hash", t, (_e, cx) => this.copy(c, cx), false, "Ctrl+C"))
