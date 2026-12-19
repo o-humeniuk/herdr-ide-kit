@@ -8,12 +8,12 @@
   },
   "palette": [
     {
-      "title": "Find file by name",
+      "title": "Find file",
       "command": "mod.open",
       "args": {
         "name": "file-find"
       },
-      "words": "search open go to file"
+      "words": "search open go to file by name"
     }
   ]
 }

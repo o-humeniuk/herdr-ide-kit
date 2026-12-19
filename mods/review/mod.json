@@ -8,7 +8,7 @@
   },
   "palette": [
     {
-      "title": "Review the branch: changed files, diff and notes",
+      "title": "Review: changed files, diff and notes",
       "command": "mod.open",
       "args": {
         "name": "review"

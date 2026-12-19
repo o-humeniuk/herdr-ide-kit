@@ -888,7 +888,7 @@ export default class Files extends View {
     const here = !(tree.main && this.on), dir = Boolean(item.root || item.entry?.dir);
     const groups = [
       [item.root ? ["fold", item.shut ? "Expand" : "Collapse"] : dir ? ["toggle", item.open ? "Collapse" : "Expand"] : ["open", "Open"]],
-      [["copy", "Copy path"], path && ["copy-relative", "Copy relative path"], here && ["copy-item", dir ? "Copy folder" : "Copy file"]],
+      [["copy", "Copy path"], path && ["copy-relative", "Copy relative path"], here && ["copy-item", dir ? "Copy the folder itself" : "Copy the file itself"]],
       [here && ["send", "Send to Claude"]],
       // The search dialogs, on this folder and what is under it.
       dir ? [["find-file", "Find file here"], ["find-text", "Find in files here"]] : [],

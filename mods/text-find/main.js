@@ -830,7 +830,7 @@ export default class FileFind extends View {
         .child(rows.length
           ? v_flex().id("ff-repo-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.repoScroll).children(rows.map(line))
           : div().flex_1().px(8).text_size(11.5).text_color(t.dim).child(this.choices.length ? "No folder with that name" : "Looking for folders…"))
-        .child(div().flex_none().px(8).text_size(11).text_color(t.dim).child(`${rows.length} folders · Enter chooses · Esc back`)));
+        .child(div().flex_none().px(8).text_size(11).text_color(t.dim).child(`${rows.length} folder${rows.length === 1 ? "" : "s"} · Enter chooses · Esc back`)));
   }
 
   render() {

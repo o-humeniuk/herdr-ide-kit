@@ -13,7 +13,8 @@ const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.q
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MODES = { branch: "Branch", last: "Last commits", commit: "Commit" };
 // What the base box takes in each mode; empty means the default in brackets.
-const HINT = { branch: "branch (origin/HEAD)", last: "how many (1)", commit: "commit (HEAD)" };
+// What an empty base field means, shown in it.
+const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD" };
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed", "?": "new, not in git" };
 const zero = sha => /^0+$/.test(sha ?? "");
 
@@ -31,11 +32,15 @@ export default class Review extends View {
     this.listScroll = VirtualListScrollHandle.new(); this.diffScroll = VirtualListScrollHandle.new();
     this.filter = InputState.new({ placeholder: "Filter paths" });
     this.filter.on("change", (_e, cx) => { this.group(); cx.notify(); });
-    this.baseInput = InputState.new({ placeholder: "Enter: default" });
-    this.baseInput.on("submit", (_e, cx) => this.setBase(this.mode(), this.baseInput.value().trim(), cx));
+    // One field per mode, so that each can say what it takes: a field's placeholder is fixed when it is made.
+    this.baseInputs = {};
+    for (const m of Object.keys(MODES)) {
+      const input = this.baseInputs[m] = InputState.new({ placeholder: EMPTY[m] });
+      input.on("submit", (_e, cx) => this.setBase(m, input.value().trim(), cx));
+    }
     this.noteInput = InputState.new({ placeholder: "Note for Claude, Enter saves" });
     this.noteInput.on("submit", (_e, cx) => this.saveNote(cx));
-    for (const input of [this.filter, this.baseInput, this.noteInput]) {
+    for (const input of [this.filter, ...Object.values(this.baseInputs), this.noteInput]) {
       input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
       input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     }
@@ -95,7 +100,7 @@ export default class Review extends View {
     if (!this.root) return;
     this.store.base[this.root] = { mode, arg };
     this.save();
-    this.baseInput.set_value(arg);
+    this.baseInputs[mode].set_value(arg);
     this.refresh(cx);
     cx.notify();
   }
@@ -112,7 +117,7 @@ export default class Review extends View {
           .catch(e => ({ code: -1, stderr: String(e) }));
         if (top.code !== 0) { this.root = null; this.files = []; this.group(); this.error = `Not a git repository: ${this.where.cwd}`; return; }
         const root = top.stdout.trim();
-        if (root !== this.root) { this.root = root; this.baseInput.set_value(this.pref().arg); this.seen = null; }
+        if (root !== this.root) { this.root = root; this.baseInputs[this.mode()].set_value(this.pref().arg); this.seen = null; }
         const { mode, arg } = this.pref();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
@@ -589,10 +594,9 @@ export default class Review extends View {
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
         .child(div().flex_none().text_size(12).text_color(t.dim).child("against"))
         .children(Object.entries(MODES).map(([m, label]) => this.button(`review-mode-${m}`, label, t, (_e, cx) => {
-          if (m !== pref.mode) { this.baseInput.set_value(""); this.setBase(m, "", cx); }
+          if (m !== pref.mode) this.setBase(m, "", cx);
         }, pref.mode === m)))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(HINT[pref.mode]))
-        .child(Input.new(this.baseInput).w(150).h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
+        .child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(this.label ? `= ${this.label}` : ""))
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
         .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx)))
@@ -601,5 +605,5 @@ export default class Review extends View {
       .child(h_flex().flex_1().min_h(0).items_stretch().child(this.listPanel(t)).child(this.diffPanel(t, dark)));
   }
 
-  async close() { for (const s of [this.filter, this.baseInput, this.noteInput]) s?.release(); }
+  async close() { for (const s of [this.filter, ...Object.values(this.baseInputs ?? {}), this.noteInput]) s?.release(); }
 }
