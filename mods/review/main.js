@@ -166,7 +166,10 @@ export default class Review extends View {
 
   setBase(mode, arg, cx) {
     if (!this.root) return;
-    this.store.base[this.root] = { mode, arg };
+    // What was typed is kept for each mode: a branch typed in Branch is there again after a look at Uncommitted.
+    const was = this.store.base[this.root];
+    const args = { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [mode]: arg };
+    this.store.base[this.root] = { mode, arg, args };
     this.save();
     this.baseInputs[mode].set_value(arg);
     this.refresh(cx);
@@ -718,7 +721,7 @@ export default class Review extends View {
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
         .child(div().flex_none().text_size(12).text_color(t.dim).child("show"))
         .children(Object.entries(MODES).map(([m, label]) => this.button(`review-mode-${m}`, label, t, (_e, cx) => {
-          if (m !== pref.mode) this.setBase(m, "", cx);
+          if (m !== pref.mode) this.setBase(m, pref.args?.[m] ?? "", cx);
         }, pref.mode === m, MODE_TIPS[m])))
         .when(pref.mode !== "local" && pref.mode !== "turn", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
         .child(div().flex_1())
