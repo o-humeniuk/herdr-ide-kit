@@ -275,7 +275,9 @@ export default class MdView extends View {
           this.cut = plainEnds.length > LIMIT; this.raw = text; this.crlf = text.includes("\r\n");
           this.text = this.cut ? plainEnds.slice(0, LIMIT) + "\n\n… (file truncated)" : plainEnds; this.saved = this.text; this.error = null;
         }
-      } catch (e) { this.error = `Cannot read this file: ${e}`; }
+      } catch (e) {
+        this.error = /valid UTF-8/i.test(String(e?.message ?? e)) ? "Not UTF-8 text (another encoding) · this viewer reads UTF-8 only" : `Cannot read this file: ${e?.message ?? e}`;
+      }
       this.release();
       if (this.text !== null) {
         const blocks = this.blocks = this.markdown ? parse(this.text) : [];
