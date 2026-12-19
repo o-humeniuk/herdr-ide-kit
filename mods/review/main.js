@@ -13,6 +13,8 @@ const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.q
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const MODES = { branch: "Branch", last: "Last commits", commit: "Commit" };
 // What the base box takes in each mode; empty means the default in brackets.
+const MODE_TIPS = { branch: "Everything since the branch left its base: type a branch, or leave it empty",
+  last: "The last commits and the uncommitted changes: type how many", commit: "One commit: type its hash or name" };
 // What an empty base field means, shown in it.
 const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD" };
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed", "?": "new, not in git" };
@@ -478,9 +480,11 @@ export default class Review extends View {
     cx.notify();
   }
 
+  // The title is the button's tooltip: what it does and its key.
   button(id, label, t, onClick, on = false, title = null) {
     return h_flex().id(id).px(8).h(24).flex_none().rounded(6).cursor_pointer().text_size(12).text_color(on ? t.foreground : t.muted)
       .items_center().when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+      .when(Boolean(title), el => el.tooltip(title).accessibility_label(title))
       .on_click((e, cx) => { onClick(e, cx); cx.notify(); }).child(label);
   }
 
@@ -505,6 +509,9 @@ export default class Review extends View {
       .child(h_flex().h(24).flex_none().px(10).gap(8).items_center().text_size(11.5).text_color(t.dim)
         .child(div().flex_1().child(`${shownFiles} of ${this.files.length} files · ${this.files.filter(f => f.viewed).length} viewed`))
         .child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`)))
+      // What the files are compared with: here and not in the header, where a narrow window cut it off first.
+      .when(Boolean(this.label), el => el.child(div().h(20).flex_none().px(10).truncate().text_size(11.5).text_color(t.dim)
+        .tooltip(`Against ${this.label}`).child(`against ${this.label}`)))
       .child(div().flex_1().min_h(0).relative().px(4)
         .child(rows.length
           ? v_virtual_list("review-files", rows.length, FILE_ROW, i => rows[i].file ? `f:${rows[i].file.path}` : `d:${rows[i].dir}`,
@@ -521,9 +528,9 @@ export default class Review extends View {
     return v_flex().flex_none().max_h(260).border_t(1).border_color(t.border)
       .child(h_flex().h(32).flex_none().px(10).gap(6).items_center()
         .child(div().flex_1().font_semibold().text_size(12.5).child(`Notes (${notes.length})`))
-        .child(this.button("review-note-add", "Add note", t, (_e, cx) => this.startNote(cx)))
-        .child(!notes.length && this.sentCount ? this.button("review-restore", "Restore sent notes", t, (_e, cx) => this.restoreSent(cx))
-          : this.button("review-send", "Send review", t, (_e, cx) => this.sendReview(cx), notes.length > 0)))
+        .child(this.button("review-note-add", "Add note", t, (_e, cx) => this.startNote(cx), false, "A note on the selected lines (N)"))
+        .child(!notes.length && this.sentCount ? this.button("review-restore", "Restore sent notes", t, (_e, cx) => this.restoreSent(cx), false, "Bring back the notes sent last")
+          : this.button("review-send", "Send review", t, (_e, cx) => this.sendReview(cx), notes.length > 0, "Put the notes into the agent's prompt, without sending it")))
       .when(notes.length > 0, el => el.child(v_flex().id("review-notes").flex_1().min_h(0).overflow_y_scrollbar().px(6).pb(6)
         .children(notes.map(n => v_flex().flex_none().px(6).py(4).rounded(5).hover(s => s.bg(t.hover))
           .child(h_flex().gap(4).items_center()
@@ -533,8 +540,8 @@ export default class Review extends View {
               .child(div().flex_none().text_color(t.accent).child(`${n.path.split("/").pop()}:${n.from}${n.to > n.from ? `-${n.to}` : ""}`))
               .when(n.path.includes("/"), el => el.child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim)
                 .child(n.path.slice(0, n.path.lastIndexOf("/"))))))
-            .child(this.button(`review-edit-${n.id}`, "Edit", t, (_e, cx) => this.startNote(cx, n)))
-            .child(this.button(`review-del-${n.id}`, "✕", t, (_e, cx) => this.removeNote(n.id, cx))))
+            .child(this.button(`review-edit-${n.id}`, "Edit", t, (_e, cx) => this.startNote(cx, n), false, "Edit this note"))
+            .child(this.button(`review-del-${n.id}`, "✕", t, (_e, cx) => this.removeNote(n.id, cx), false, "Delete this note")))
           .child(div().text_size(12).text_color(t.foreground).child(n.text))))))
       .when(!notes.length, el => el.child(div().px(10).pb(8).text_size(11.5).text_color(t.dim)
         .child("Click a line in the diff, Shift+click the last, then N to write a note.")));
@@ -547,17 +554,18 @@ export default class Review extends View {
     const isNoted = r => { const s = r.right ?? r; return s.n != null && s.kind !== "@" && noted.some(n => s.n >= n.from && s.n <= n.to); };
     const digits = this.view?.digits ?? 3, gw = Math.ceil(digits * CHAR) + 10;
     const minW = o.split ? 300 : Math.max(300, (this.view?.wide ?? 0) * CHAR + gw * 2 + 40);
-    const header = h_flex().h(36).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_1().min_w(0).truncate().text_size(12.5).child(f ? (f.old ? `${f.old} → ${f.path}` : f.path) : "Select a file"))
+    // In a narrow window the buttons go to a second line rather than squeezing the file's name away.
+    const header = h_flex().min_h(36).flex_none().flex_wrap().px(10).py(4).gap(6).items_center().border_b(1).border_color(t.border)
+      .child(div().flex_1().min_w(160).truncate().text_size(12.5).child(f ? (f.old ? `${f.old} → ${f.path}` : f.path) : "Select a file"))
       .when(Boolean(f), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(STATUS[f.status] ?? f.status)))
       .when(Boolean(lines), el => el.child(div().flex_none().text_size(11.5).text_color(t.accent).child(`line${lines.to > lines.from ? `s ${lines.from}-${lines.to}` : ` ${lines.from}`}`)))
-      .child(this.button("review-split", o.split ? "Side by side" : "Unified", t, (_e, cx) => this.toggleSplit(cx), false))
-      .child(this.button("review-ws", "Ignore whitespace", t, (_e, cx) => this.toggleSpace(cx), o.ignoreSpace))
-      .child(this.button("review-ctx", o.context > 1000 ? "Whole file" : `Context ${o.context}`, t, (_e, cx) => this.moreContext(cx), o.context > 3))
-      .child(this.button("review-prev", "↑", t, (_e, cx) => this.step(-1, cx)))
-      .child(this.button("review-next", "↓", t, (_e, cx) => this.step(1, cx)))
-      .child(this.button("review-viewed", f?.viewed ? "Viewed ✓" : "Viewed", t, (_e, cx) => this.toggleViewed(this.current, cx), Boolean(f?.viewed)))
-      .child(this.button("review-open", "Open", t, () => this.openInViewer()));
+      .child(this.button("review-split", o.split ? "Side by side" : "Unified", t, (_e, cx) => this.toggleSplit(cx), false, "Side by side or unified (S)"))
+      .child(this.button("review-ws", "Ignore whitespace", t, (_e, cx) => this.toggleSpace(cx), o.ignoreSpace, "Ignore changes in whitespace (W)"))
+      .child(this.button("review-ctx", o.context > 1000 ? "Whole file" : `Context ${o.context}`, t, (_e, cx) => this.moreContext(cx), o.context > 3, "Lines shown around a change: more, then the whole file"))
+      .child(this.button("review-prev", "↑", t, (_e, cx) => this.step(-1, cx), false, "Previous change (Shift+F7)"))
+      .child(this.button("review-next", "↓", t, (_e, cx) => this.step(1, cx), false, "Next change (F7)"))
+      .child(this.button("review-viewed", f?.viewed ? "Viewed ✓" : "Viewed", t, (_e, cx) => this.toggleViewed(this.current, cx), Boolean(f?.viewed), "Mark the file as looked at, until it changes again (V)"))
+      .child(this.button("review-open", "Open", t, () => this.openInViewer(), false, "Open the file in the viewer (Enter)"));
     const noteBar = h_flex().h(38).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().text_size(12).text_color(t.dim).child(this.editing ? "Edit note" : lines ? `Note on ${f?.path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Note"))
       .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
@@ -589,18 +597,18 @@ export default class Review extends View {
     return v_flex().id("review").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key_(e, cx))
       .on_modifiers_changed((e, _cx) => { this.shift = Boolean(e.modifiers?.shift); })
-      .child(h_flex().h(40).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+      .child(h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().flex_none().child(repo ? `Review · ${repo}` : "Review"))
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
         .child(div().flex_none().text_size(12).text_color(t.dim).child("against"))
         .children(Object.entries(MODES).map(([m, label]) => this.button(`review-mode-${m}`, label, t, (_e, cx) => {
           if (m !== pref.mode) this.setBase(m, "", cx);
-        }, pref.mode === m)))
+        }, pref.mode === m, MODE_TIPS[m])))
         .child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(this.label ? `= ${this.label}` : ""))
+        .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
-        .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx)))
-        .child(this.button("review-here", "Agent's folder", t, (_e, cx) => this.target(this.here(this.space), cx))))
+        .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)"))
+        .child(this.button("review-here", "Agent's folder", t, (_e, cx) => this.target(this.here(this.space), cx), false, "Review the folder of this space's agent")))
       .when(Boolean(this.error && this.files.length === 0 && this.root), el => el.child(div().px(12).py(6).text_size(12).text_color(t.ansi1).border_b(1).border_color(t.border).child(this.error)))
       .child(h_flex().flex_1().min_h(0).items_stretch().child(this.listPanel(t)).child(this.diffPanel(t, dark)));
   }
