@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.9.0
+
+Review (Ctrl+Shift+D), what an agent did:
+
+- One menu picks what to review, in place of five buttons: the agent's session, its last turn, an earlier session in
+  the repository, Uncommitted, Branch, Last commits or Commit. A repository opens on the agent's session once the
+  turn hook saved one.
+- A summary says in a sentence what is shown and what the agent is doing, then counts files and lines, new, changed
+  and deleted files, whether a test changed (marked when code changed and no test did), viewed files and notes to send.
+- A session has three pages, as the Claude app shows one. Overview: status, the `/goal` and whether it is met, the
+  changes and what Claude wrote outside the repository, the turns with the start of each prompt, what ran in the
+  background, and the session's details. Changes: the diffs, all turns or one. Plan: the plan files it wrote, read or
+  was pointed at, drawn to read, as Markdown, or in the viewer.
+- The diff's header keeps ↑ ↓, Viewed and Open; side by side, whitespace and context are in a View menu.
+- The file list showed nothing when a file at the top of the repository sorted after a folder: fixed.
+
+The turn hook keeps each session's turns, the first 160 characters of each prompt, and from the session's transcript
+the goal, plan files, the files Claude wrote and the model, in `~/.claude/run/herdr-recent/sessions/`. Run the
+installer again to get the new hook.
+
 ## 1.8.2
 
 Files panel:
