@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.8.0
+
+New:
+
+- History tab ("History: the repository's log" in the palette): the commits newest first, with branches, tags and a ✦
+  on Claude's, This branch or All branches, a filter, a search of messages and authors, and go to a hash, branch or
+  tag. A commit's message and files; Enter or a file opens it in Review's Commit mode. Several repositories of a
+  space (its folder, the agent's, the Files panel's added folders) through the title. Read only.
+- Review's Last turn: what the agent's last turn changed, commands included, saved by a Claude Code hook the installer
+  adds (it runs in the background; a prompt waits about 0.1 s). Review's Uncommitted mode: only what is not committed.
+- Agents overview ("Agents: what each one changed"): one row per running agent with its branch, files changed, last
+  turn, what it left running (shells, subagents, helper terminals) and review notes not sent.
+- Send a terminal's output to Claude from the palette; Review notes follow the lines they were made on.
+- Viewer: file structure for code (Ctrl+F12), Back and Forward per space (Ctrl+Alt+← / →), Go to line (Ctrl+G),
+  Recent files (Ctrl+E), close the tab (Ctrl+F4, asking before dropping edits, with Save and close), at most 10 viewer
+  tabs in a space, and it follows the file when it changes on disk.
+- Find in files keeps the last search, takes the selection, and has Match case, Words and Regex; Find file opens
+  `Foo.java:120` at its line; links take `path:12-30` and Maven's `path:[12,5]`; Markdown links open in the viewer.
+- Files panel: works from the keyboard, shows changes inside closed folders.
+- Search covers the space's folders, all of them by default; Find file, Find in files, Recent files, the viewer and
+  Ctrl+click also on another machine.
+
+Fixed:
+
+- Send to Claude and Send review go to the agent working on the file and never answer its question.
+- The hooks keep every update when agents write at once; F7 no longer stops at a file's last change; Find usages
+  searches the file's repository; a large diff or Markdown file shows; a file that is not UTF-8 says so.
+- Uninstall removes a CLAUDE.md the install made, instead of leaving it empty.
+
+Faster:
+
+- Find in files on Windows 4 to 7 times; Find file's first result about twice; Review's refresh, the Files panel and
+  the viewer start far fewer processes, and hidden tabs and panels rest. The turn hook reads only what changed since
+  its last snapshot.
+
 ## 1.7.0
 
 - Quick edit in the viewer: Edit makes the code view writable, Ctrl+S saves and keeps the file's line ends. When the
