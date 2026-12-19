@@ -866,6 +866,12 @@ export default class MdView extends View {
       code && ["md-decl", "Go to declaration", "Ctrl+B", cx => this.declaration(cx)],
       code && ["md-usages", "Find usages", "Alt+F7", cx => this.usages(cx)],
       !this.editing && ["md-reload", "Reload", "F5", cx => this.load(cx)],
+      // The keys that have no button of their own, so that they can be found here.
+      this.text !== null && !this.isLog && ["md-goto", "Go to line", "Ctrl+G", () => { this.goingTo = true; this.lineInput.set_value(""); this.lineInput.focus(); }],
+      ["md-back", "Back", "Ctrl+Alt+←", cx => { this.here(); if (!navGo(-1)) this.say("No place to go back to", cx); }],
+      ["md-forward", "Forward", "Ctrl+Alt+→", cx => { if (!navGo(1)) this.say("No place to go forward to", cx); }],
+      ["md-recent", "Recent files", "Ctrl+E", () => run("mod.open", { name: "recent-files" })],
+      ["md-close", "Close the tab", "Ctrl+F4", () => this.closeTab()],
     ].filter(Boolean);
     return v_flex().w(260).p(4).rounded(8).border_1().border_color(t.border).bg(t.surface ?? t.background).shadow_md()
       .children(items.map(([id, label, key, act]) => h_flex().id(id).h(28).px(8).gap(12).items_center().rounded(6).cursor_pointer()
@@ -1089,7 +1095,7 @@ export default class MdView extends View {
         .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx), false, "The file, with the selected lines, into the agent's prompt · Ctrl+Enter"))
         .child(Popover.new("md-more").anchor("top_right").open(this.more)
           .on_open_change((open, cx) => { this.more = open; cx.notify(); })
-          .trigger(this.button("md-more-button", "More ▾", t, null, this.more, "Copy as rich text, copy path, note, reload"))
+          .trigger(this.button("md-more-button", "More ▾", t, null, this.more, "Copy, note, go to line, Back and Forward, recent files, close"))
           .content(this.moreMenu(t)))
         .child(this.button("md-close", "✕", t, (_e, cx) => { this.closeTab(); cx.notify(); }, false, "Close · Ctrl+F4")))
       // While editing: what Ctrl+S and Esc do, and the questions a refused save or Esc with edits ask.

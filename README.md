@@ -1,8 +1,8 @@
 # Herdr IDE kit
 
 Open, browse and search files in the [Herdr](https://github.com/herdrdev/herdr) desktop app the way you do in an IDE,
-next to your Claude Code sessions, and review what Claude changed on a branch. Eight mods, two small Claude Code
-scripts, one installer.
+next to your Claude Code sessions, and review what Claude changed on a branch. Ten mods, a tab row made from Herdr's own,
+three small Claude Code scripts, one installer.
 
 Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 
@@ -13,7 +13,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Part | What it does | How |
 |---|---|---|
 | File viewer | A file opens as a tab; two tabs of files with the same name also show their folder (`main.js · review`). The tab in front follows the file when it changes on disk (an agent's edit), at the same place, never over unsaved edits: at once on this computer, within 5 seconds on another machine. A space keeps at most 10 viewer tabs: opening another closes the one shown longest ago, never one being edited or a log following its end, and the new tab names the one it closed. Markdown is rendered with tables and highlighted code (a table over 150 rows scrolls in a box of its own, one line a row); other text opens as highlighted code with line numbers. A link in the preview to a file beside it opens in the viewer, at `#L40` or at a `#heading`; `#heading` alone goes to that section; web links open in the browser. A large file shows its first 391 KB, read-only, with its size; a program or other binary file says so, also on another machine. A folder opens in the system's file manager. | Ctrl+click a path in a terminal; `path:12`, `path:12-30`, `path#L12` and Maven's `path:[12,5]` open at that line |
-| In the viewer | Find, Markdown outline, the structure of a Java, JavaScript, TypeScript or Python file (classes, methods and functions, with a filter: ↑↓ pick, Enter goes there; Ctrl+F12 opens it as a popup that closes after the jump, its button keeps it open), source or preview, diff against the last commit, send the selected lines to Claude's prompt. Under More: copy as rich text, copy path, a review note on the selected lines, reload. Each button's tooltip names its key. In a code file Find names the match's line; Enter puts the cursor on the match, F3 and Shift+F3 go on, Esc returns to the find box. Back and Forward go through the places jumped to in this space (declarations, usages, search results, links, stack frames, the Files panel); each space has its own history. Go to line takes `120` or `120:5`. | Ctrl+F, Ctrl+G go to line, Ctrl+F12, Ctrl+Shift+V, Ctrl+D, Ctrl+Enter, Ctrl+Alt+← / →, Ctrl+E recent files, Ctrl+F4 closes the tab; Ctrl+Alt+C, Ctrl+Shift+C, Alt+N, F5 |
+| In the viewer | Find, Markdown outline, the structure of a Java, JavaScript, TypeScript or Python file (classes, methods and functions, with a filter: ↑↓ pick, Enter goes there; Ctrl+F12 opens it as a popup that closes after the jump, its button keeps it open), source or preview, diff against the last commit, send the selected lines to Claude's prompt. Under More, each with its key: copy as rich text, copy path, a review note on the selected lines, reload, go to line, Back, Forward, recent files, close the tab. Each button's tooltip names its key. In a code file Find names the match's line; Enter puts the cursor on the match, F3 and Shift+F3 go on, Esc returns to the find box. Back and Forward go through the places jumped to in this space (declarations, usages, search results, links, stack frames, the Files panel); each space has its own history. Go to line takes `120` or `120:5`. | Ctrl+F, Ctrl+G go to line, Ctrl+F12, Ctrl+Shift+V, Ctrl+D, Ctrl+Enter, Ctrl+Alt+← / →, Ctrl+E recent files, Ctrl+F4 closes the tab; Ctrl+Alt+C, Ctrl+Shift+C, Alt+N, F5 |
 | Copy as rich text | The selection, or the whole file when nothing is selected, as formatted text: headings, lists, tables, code and links paste into Jira, Confluence or a mail as they look in the preview. A selection in a table copies the table. | Ctrl+Alt+C, or More |
 | Go to declaration | In the viewer, on a name: a method, field, function, variable or nested type declared in the same file goes to that line first (Java, Kotlin, JavaScript, TypeScript, Python, by pattern). A Java type opens its file (the package of the `import` decides between files of the same name), an ExtJS class name its `Ext.define`, an `xtype` the file with its `widget.` alias, each at the declaring line. A name the repository does not have opens Find file on all the space's folders; a JDK type just says so. | Ctrl+B or Ctrl+click; Declaration |
 | Quick edit | Edit makes the viewer's code view writable for a small fix; Ctrl+S saves and keeps the file's line ends. When the file changed on disk since it was read (Claude edited it), nothing is overwritten: save anyway, or reload. A ● marks unsaved edits; Esc asks before dropping them. | Edit or F4, Ctrl+S, Esc |
@@ -131,7 +131,7 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 
 | Folder | Holds |
 |---|---|
-| `mods/` | The six mods, as they are installed into Herdr |
+| `mods/` | The ten mods, as they are installed into Herdr (the tab row, `ide-tabs`, is made by the installer) |
 | `hooks/` | The Claude Code scripts |
 | `src/` | The installer's code (`kit.py`) and the scripts that build it |
 | `dist/` | The built installer, its manifest and the install prompt |

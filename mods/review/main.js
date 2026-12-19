@@ -580,7 +580,7 @@ export default class Review extends View {
     else if (k === "w" && !ctrl) this.toggleSpace(cx);
     else if ((k === "enter" || k === "f4") && !ctrl) this.openInViewer();
     else if (k === "e" && ctrl && !m.shift && !m.alt) run("mod.open", { name: "recent-files" });
-    else if ((k === "left" || k === "right") && ctrl && m.alt) navGo(k === "left" ? -1 : 1);
+    else if ((k === "left" || k === "right") && ctrl && m.alt) { if (!navGo(k === "left" ? -1 : 1)) this.note(k === "left" ? "No place to go back to" : "No place to go forward to", cx); }
     else if (k === "escape" && this.sel) { this.sel = null; cx.notify(); }
     else if (k === "f5" || (k === "r" && ctrl)) this.refresh(cx);
     else return;
