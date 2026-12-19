@@ -3,7 +3,7 @@
 // space's Review tab and points it at the agent's folder, then closes.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { exec, readTextFile, theme, settings, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window } from "herdr";
+import { exec, readTextFile, theme, settings, props, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
 import { agentPane, sendToAgent, reference, openFile, paneName } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock } from "./notes.js";
@@ -53,6 +53,17 @@ export default class Review extends View {
     this.space = props()?.space ?? focused()?.space ?? null;
     this.target(want && want.space === this.space ? want : this.here(this.space), cx);
     cx.timer.every(15000, cx => { if (window()?.active !== false && this.shown()) this.refresh(cx); });
+    // Read again at once when the tab comes into view (its tab to the front, or the window back), and when an agent
+    // of this space stops working: what it changed shows without waiting for the 15 seconds.
+    let seen = this.shown() && window()?.active !== false, working = new Set();
+    cx.timer.every(1000, cx => {
+      const now = this.shown() && window()?.active !== false;
+      const busy = new Set(agents().filter(a => a.space === this.space && a.status === "working").map(a => a.pane));
+      const stopped = [...working].some(pane => !busy.has(pane));
+      working = busy;
+      if (now && (!seen || stopped)) this.refresh(cx);
+      seen = now;
+    });
     // The pane is headed "Review" rather than the mod's name (there is one Review tab per space).
     const named = () => {
       const tabs = new Set(spaces().find(s => s.id === this.space)?.tabs.map(t => t.id) ?? []);

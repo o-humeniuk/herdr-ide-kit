@@ -122,7 +122,7 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
   while not. It keeps the last 50,000 lines.
 - Review: there is one Review tab per space, opened on the agent's folder. Send review goes only to an agent's prompt;
   a space without one gets the list on the clipboard. Its file list is read again every 15 seconds while the tab is in
-  front, or with Refresh (F5).
+  front, at once when the tab comes to the front or an agent of the space stops working, or with Refresh (F5).
 
 ## Repository
 
