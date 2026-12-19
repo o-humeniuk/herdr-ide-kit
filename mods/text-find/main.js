@@ -541,9 +541,19 @@ export default class FileFind extends View {
       const wrote = where ? JSON.parse(await readTextFile(`${where}/.claude/run/herdr-recent/recent.json`, { on }) ?? "[]") : [];
       for (const r of wrote.slice().reverse()) if (r?.path) add(r.path, r.kind === "edit" ? "edited" : "new");
     } catch { /* no list yet */ }
-    this.recent = [...out.values()].slice(0, MODE === "recent" ? 50 : 30).map(({ abs, note }) => {
+    // This space's folders come first. Recent files lists the rest after them, under a line; Find file, which
+    // searches this space, leaves them out. A space with no folder known keeps the whole list.
+    const roots = (await workspaceFolders(this.where).catch(() => [])).map(f => slash(f).toLowerCase() + "/");
+    let list = [...out.values()];
+    if (roots.length) {
+      const mine = list.filter(x => roots.some(root => x.abs.toLowerCase().startsWith(root)));
+      const others = list.filter(x => !mine.includes(x)).map((x, i) => ({ ...x, other: true, first: i === 0 && mine.length > 0 }));
+      list = MODE === "recent" ? [...mine, ...others] : mine;
+    }
+    this.others = list.filter(x => x.other).length;
+    this.recent = list.slice(0, MODE === "recent" ? 50 : 30).map(({ abs, note, other, first }) => {
       const cut = abs.lastIndexOf("/");
-      return { e: { abs, name: abs.slice(cut + 1), dir: abs.slice(0, cut) }, at: [], note };
+      return { e: { abs, name: abs.slice(cut + 1), dir: abs.slice(0, cut) }, at: [], note, other, first };
     });
   }
 
@@ -802,6 +812,8 @@ export default class FileFind extends View {
     if (MODE === "text") return this.textRow(r, i, t);
     return h_flex().id(`ff-${i}`).h(ROW).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
       .when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).on_click(() => this.open(r))
+      // The first file from outside this space's folders: a line above it.
+      .when(Boolean(r.first) && !this.query.trim(), el => el.border_t(1).border_color(t.border))
       .child(this.icon(r.e.name, t))
       .child(this.name(r, t))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(r.e.dir))
@@ -846,7 +858,7 @@ export default class FileFind extends View {
       ? this.query.trim().length < 3 ? (typed ? "Type 3 letters or more" : `Text in ${place}`) : (this.bad ? "Not a valid regular expression" : [this.cased && "Match case", this.word && "Words", this.regex && "Regex", ""].filter(s => s !== false).join(" · ") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`)))
       : typed
         ? this.searching ? "Searching…" : count + (this.took === null ? "" : ` · ${this.took} ms`)
-        : MODE === "recent" ? `${this.recent.length} recent files`
+        : MODE === "recent" ? `${this.recent.length} recent files${this.others ? ` · ${this.others} from other folders, under the line` : ""}`
           : `${this.files.length} files in ${place}${this.capped ? ` · a folder stopped at ${WALK_MAX} files: choose a smaller one` : ""}`);
     const chip = (id, label, on, act) => h_flex().id(id).px(9).h(24).flex_none().max_w(190).rounded(6).items_center().cursor_pointer().text_size(11.5)
       .when(on, el => el.bg(t.selected).text_color(t.foreground)).when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover)))
