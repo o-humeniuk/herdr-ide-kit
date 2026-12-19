@@ -19,6 +19,10 @@ const REVIEW_LINES = 3000;
 const REVIEWERS = { sonnet: { name: "Sonnet", tip: "Claude Sonnet: quick, and spares your plan's limits" },
   opus: { name: "Opus", tip: "Claude Opus: looks deeper, uses more of your plan" }, fable: { name: "Fable", tip: "Claude Fable" } };
 const reviewer = m => REVIEWERS[m]?.name ?? m;
+// /code-review's levels, cheapest first, and its findings' severities in the view.
+const CODE_LEVELS = { low: "Few findings, the surest ones; quickest", medium: "A balanced review", high: "More findings, some less certain",
+  xhigh: "Many findings; takes longer", max: "Every finding it can make: starts many reviewer agents, the costliest" };
+const SEVERITY_COLOR = (t, sev) => sev === "important" ? t.ansi1 : sev === "pre_existing" || sev === "pre-existing" ? t.blocked : sev === "nit" ? t.dim : t.muted;
 const LEVEL_COLOR = (t, level) => level === "high" ? t.ansi1 : level === "medium" ? t.blocked : t.dim;
 const slash = p => p.replace(/\\/g, "/");
 // Files by folder, then name: each folder heads a list once.
@@ -179,6 +183,8 @@ export default class Review extends View {
     this.others = []; this.othersKey = null; this.multi = false;
     // A fresh Claude's review of the session (reviewer.py keeps it per session), and the one under way.
     this.aiReview = null; this.reviewing = null; this.reviewError = null;
+    // /code-review's answer for the session (reviewer.py --detach keeps it), and whether one is being started.
+    this.codeReview = null; this.codeStarting = false;
     // One scroll of every file's diff (stream*): the diffs read so far by path, what to read next, the files opened or
     // folded by hand (else a viewed file is folded), and a count of changes that the rows are worked out again for.
     this.streamDiffs = new Map(); this.streamQueue = []; this.folded = new Map(); this.streamVer = 0; this.streamTag = 0;
@@ -207,6 +213,8 @@ export default class Review extends View {
     this.space = props()?.space ?? focused()?.space ?? null;
     this.target(want && want.space === this.space ? want : this.here(this.space), cx);
     cx.timer.every(15000, cx => { if (window()?.active !== false && this.shown()) this.refresh(cx); });
+    // A /code-review under way runs on its own: its answer is read until it is done.
+    cx.timer.every(3000, cx => { if (this.codeReview?.running) cx.spawn(async cx => { await this.readCodeReview(); cx.notify(); }); });
     // Read again at once when the tab comes into view (its tab to the front, or the window back), and when an agent
     // of this space stops working: what it changed shows without waiting for the 15 seconds.
     let seen = this.shown() && window()?.active !== false, working = new Set();
@@ -344,6 +352,7 @@ export default class Review extends View {
         await this.readOthers();
         await this.readSessionFiles();
         await this.readAiReview();
+        await this.readCodeReview();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
         // the base ref stay where they were. When none of it moved, the list stands and only the diff on show is read
@@ -1032,21 +1041,58 @@ export default class Review extends View {
 
   // The reviewer's points as review notes, for Send review.
   aiNotes(cx) {
-    const ai = this.aiReview, key = this.key();
-    if (!ai?.files?.length || !key) return;
+    const ai = this.aiReview;
+    this.addNotes((ai?.files ?? []).filter(x => (this.sessionView?.files ?? []).some(f => f.path === x.path))
+      .map(x => ({ path: x.path, lines: x.lines, text: `${x.why}${x.check ? ` Check: ${x.check}` : ""}` })), cx);
+  }
+  // /code-review's findings as review notes.
+  codeNotes(cx) {
+    this.addNotes((this.codeReview?.findings ?? []).map(x => ({ path: x.path, lines: [x.line, x.end ?? x.line], text: `${x.severity}: ${x.text}` })), cx);
+  }
+  // Review notes from a review's points: { path, lines, text } each, with the lines quoted.
+  addNotes(points, cx) {
+    const key = this.key();
+    if (!points.length || !key) { this.note("Nothing to make notes of here", cx); return; }
     cx.spawn(async cx => {
       const fresh = [];
-      for (const x of ai.files) {
-        if (!(this.sessionView?.files ?? []).some(f => f.path === x.path)) continue;
+      for (const x of points) {
         const [from, to] = x.lines ?? [1, 1];
         const quote = quoteOf(await readTextFile(this.absOfPath(x.path), { on: this.on }).catch(() => null), from, to);
-        fresh.push({ id: newId(), path: x.path, from, to, text: `${x.why}${x.check ? ` Check: ${x.check}` : ""}`, at: Date.now(), quote });
+        fresh.push({ id: newId(), path: x.path, from, to, text: x.text, at: Date.now(), quote });
       }
-      if (!fresh.length) { this.note("None of its files is among the session's changes", cx); return; }
       try { this.notes = await updateNotes(key, list => [...list, ...fresh]); this.notesAt = noteChanged(); }
       catch (e) { this.note(String(e?.message ?? e), cx); return; }
       this.note(`${fresh.length} note${fresh.length > 1 ? "s" : ""} added: Send review puts them into the agent's prompt`, cx);
       cx.notify();
+    });
+  }
+
+  // /code-review's answer kept for the session.
+  async readCodeReview() {
+    const id = this.session?.[0];
+    if (!id || this.on) { this.codeReview = null; return; }
+    const text = await readTextFile(`${slash(home())}/.claude/run/herdr-recent/review/${id}-code.json`).catch(() => null);
+    try { this.codeReview = text ? JSON.parse(text) : null; } catch { this.codeReview = null; }
+    // One that never finished (the machine slept, it was stopped) is no longer shown as running after 4 hours.
+    if (this.codeReview?.running && Date.now() - this.codeReview.at > 4 * 3600000) { this.codeReview.running = false; this.codeReview.error = "It never finished"; }
+  }
+
+  // Claude Code's own /code-review, at the chosen level and model, in the agent's repository. reviewer.py starts it in a
+  // process of its own and returns at once; the timer reads the answer until it is done.
+  runCodeReview(cx) {
+    const id = this.session?.[0];
+    if (!id || !this.root || this.on || this.codeStarting || this.codeReview?.running) return;
+    const model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet", level = CODE_LEVELS[this.store.codeLevel] ? this.store.codeLevel : "medium";
+    this.codeStarting = true; cx.notify();
+    cx.spawn(async cx => {
+      try {
+        const req = `${slash(appHome())}/herdr-ide-kit-code-review.json`, was = await readTextFile(req).catch(() => null);
+        await writeTextFile(req, JSON.stringify({ cwd: this.root, model, level, session: id, out: `${slash(home())}/.claude/run/herdr-recent/review/${id}-code.json` }), was);
+        const python = window()?.platform === "windows" ? "python" : "python3";
+        const r = await exec(python, ["-I", `${slash(appHome())}/mods/review/reviewer.py`, "--detach", req], { timeout: 30000 });
+        if (r.code !== 0) throw new Error(r.stderr.trim() || "the review did not start");
+      } catch (e) { this.note(`No /code-review: ${String(e?.message ?? e)}`, cx); }
+      finally { this.codeStarting = false; await this.readCodeReview(); cx.notify(); }
     });
   }
 
@@ -1426,6 +1472,8 @@ export default class Review extends View {
     const groups = (sv?.groups ?? []).filter(g => g.files.length);
     const ai = this.aiReview?.session === id ? this.aiReview : null, model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet";
     const reviewing = Boolean(this.reviewing) || Boolean(ai?.running && Date.now() - ai.at < 600000), since = ai ? turns.length - (ai.turns ?? turns.length) : 0;
+    const code = this.codeReview?.session === id ? this.codeReview : null, findings = code?.findings ?? [];
+    const level = CODE_LEVELS[this.store.codeLevel] ? this.store.codeLevel : "medium", codeRunning = this.codeStarting || Boolean(code?.running);
     const risky = svFiles.filter(x => (x.risk?.level ?? 0) > 0)
       .sort((a, b) => b.risk.level - a.risk.level || (b.add + b.del) - (a.add + a.del)).slice(0, 6);
     const goalLines = (goal?.text ?? "").split("\n"), goalShort = !this.goalOpen && goalLines.length > 8;
@@ -1459,18 +1507,18 @@ export default class Review extends View {
           cx => { this.setPage("changes", cx); this.compareSession(cx); }, t.accent))))
       .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
         .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
-      // A fresh Claude's review, on request.
+      // Two reviews on request, on the model chosen here: a fresh Claude on the diff, or Claude Code's own /code-review.
       .child(section("Reviewer's view", h_flex().gap(4).items_center()
-        // The model it runs on.
-        .children(Object.entries(REVIEWERS).map(([m, r]) => this.button(`review-ai-model-${m}`, r.name, t, (_e, _cx) => { this.store.reviewModel = m; this.save(); }, model === m, r.tip)))
-        .child(div().w(6))
-        .child(this.button("review-ai-ask", reviewing ? "Reviewing…" : ai ? "Ask again" : "Ask for a review", t, (_e, cx) => this.askReview(cx), false,
-          "A fresh Claude reads the session's changes, goal and prompts and says what is risky. Uses your plan.", !reviewing && !this.on))))
+        .children(Object.entries(REVIEWERS).map(([m, r]) => this.button(`review-ai-model-${m}`, r.name, t, (_e, _cx) => { this.store.reviewModel = m; this.save(); }, model === m, r.tip)))))
       .child(v_flex().id("review-ai").p(10).gap(8).rounded(8).border_1().border_color(t.border).text_size(12.5)
+        .child(h_flex().gap(8).items_center()
+          .child(div().flex_none().font_medium().child("Quick review"))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child("a fresh Claude reads the diff, the goal and the prompts, with no tools"))
+          .child(this.button("review-ai-ask", reviewing ? "Reviewing…" : ai ? "Ask again" : "Ask for a review", t, (_e, cx) => this.askReview(cx), false,
+            "A fresh Claude, not the agent, says what is risky and what to check. Uses your plan.", !reviewing && !this.on)))
         .when(reviewing, el => el.child(div().text_color(t.muted).child(`Reviewing with ${reviewer(this.reviewing?.model ?? ai?.model)}, started ${when(this.reviewing?.at ?? ai.at)}: a minute or so.`)))
         .when(!reviewing && Boolean(this.reviewError || ai?.error), el => el.child(div().text_color(t.ansi1).child(`No review: ${this.reviewError || ai.error}`)))
-        .when(!reviewing && !ai && !this.reviewError, el => el.child(div().text_color(t.dim)
-          .child(this.on ? "On this computer only for now." : "A fresh Claude, not the agent, reads what the session changed, its goal and its prompts, and says what is risky and what to check. It runs only when asked and uses your plan.")))
+        .when(!reviewing && !ai && !this.reviewError && Boolean(this.on), el => el.child(div().text_color(t.dim).child("On this computer only for now.")))
         .when(!reviewing && Boolean(ai?.summary), el => el.child(div().child(ai.summary)))
         .when(!reviewing && (ai?.files?.length ?? 0) > 0, el => el.children(ai.files.map((x, i) => v_flex().id(`ai-file-${i}`).px(6).py(4).gap(2).rounded(5)
           .cursor_pointer().hover(h => h.bg(t.hover)).on_click((_e, cx) => this.openFromOverview(x.path, cx))
@@ -1482,6 +1530,29 @@ export default class Review extends View {
         .when(!reviewing && Boolean(ai?.done), el => el.child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim)
           .child(div().flex_1().child(`Asked ${when(ai.at)} with ${reviewer(ai.model)}${since > 0 ? ` · ${since} turn${since === 1 ? "" : "s"} since` : ""}`))
           .when((ai?.files?.length ?? 0) > 0, el => el.child(this.button("review-ai-notes", "Add as notes", t, (_e, cx) => this.aiNotes(cx), false, "Make review notes of its points, for Send review"))))))
+      .child(v_flex().id("review-code").p(10).gap(8).rounded(8).border_1().border_color(t.border).text_size(12.5)
+        .child(h_flex().gap(4).items_center()
+          .child(div().flex_none().font_medium().mr(6).child("/code-review"))
+          .children(Object.entries(CODE_LEVELS).map(([l, tip]) => this.button(`review-code-${l}`, l, t, (_e, _cx) => { this.store.codeLevel = l; this.save(); }, level === l, tip)))
+          .child(div().flex_1())
+          .child(this.button("review-code-run", codeRunning ? "Reviewing…" : code?.done ? "Run again" : "Run /code-review", t, (_e, cx) => this.runCodeReview(cx), false,
+            "Claude Code's own review, in the agent's repository: the branch against origin/HEAD and what is not committed. Read only; uses your plan, more at a higher level.", !codeRunning && !this.on)))
+        .when(codeRunning, el => el.child(div().text_color(t.muted).child(`Running /code-review ${code?.level ?? level} with ${reviewer(code?.model ?? model)}${code?.at ? `, started ${when(code.at)}` : ""}. A high or max review can take many minutes; it goes on if this tab closes.`)))
+        .when(!codeRunning && Boolean(code?.error), el => el.child(div().text_color(t.ansi1).child(`No review: ${code.error}`)))
+        .when(!codeRunning && !code, el => el.child(div().text_color(t.dim)
+          .child(this.on ? "On this computer only for now." : "Claude Code's own review in the repository, with your settings: the branch against origin/HEAD and what is not committed. It can read files and run git, not change them. The level sets how hard it looks, and how long and how much of your plan it takes.")))
+        .when(!codeRunning && Boolean(code?.done) && !code?.error, el => el
+          .child(div().child(findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"}` : "No findings"))
+          .children(findings.map((x, i) => v_flex().id(`code-finding-${i}`).px(6).py(4).gap(2).rounded(5)
+            .cursor_pointer().hover(h => h.bg(t.hover)).on_click((_e, cx) => this.openFromOverview(x.path, cx))
+            .child(h_flex().gap(8).items_center()
+              .child(div().flex_none().text_color(SEVERITY_COLOR(t, x.severity)).child(x.severity))
+              .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`${x.path}:${x.line}${x.end ? `-${x.end}` : ""}`)))
+            .child(div().text_color(t.muted).child(x.text))))
+          .when(!findings.length && Boolean(code.text), el => el.child(div().text_color(t.muted).child(code.text)))
+          .child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim)
+            .child(div().flex_1().child(`Ran ${when(code.at)} · ${code.level} · ${reviewer(code.model)}`))
+            .when(findings.length > 0, el => el.child(this.button("review-code-notes", "Add as notes", t, (_e, cx) => this.codeNotes(cx), false, "Make review notes of its findings, for Send review"))))))
       // The riskiest of the session's files, with why: where to look first.
       .when(risky.length > 0, el => el.child(section("Where to look first", div().text_size(11.5).text_color(t.dim).child("from the paths and sizes alone")))
         .child(card().children(risky.map((x, i) => line(`ov-risk-${i}`, x.risk.level > 1 ? "⚠" : "•", x.path, x.risk.why.join(", "),

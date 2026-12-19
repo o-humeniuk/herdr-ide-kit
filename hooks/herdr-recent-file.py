@@ -59,6 +59,9 @@ def write_json(target, data):
 
 
 def main():
+    # A review Review started (reviewer.py) is no agent's work.
+    if os.environ.get("HERDR_IDE_KIT_REVIEWER"):
+        return
     try:
         event = json.load(sys.stdin)
     except ValueError:

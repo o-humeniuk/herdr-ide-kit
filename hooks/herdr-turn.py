@@ -510,6 +510,9 @@ def session_extra(folder, root, job, index):
 
 
 def main():
+    # A review Review started (reviewer.py) is no agent's work.
+    if os.environ.get("HERDR_IDE_KIT_REVIEWER"):
+        return
     if len(sys.argv) > 2 and sys.argv[1] == "--snap":
         snap(json.loads(sys.argv[2]))
         return
