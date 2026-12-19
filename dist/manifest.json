@@ -1,7 +1,7 @@
 {
-  "version": "1.8.0",
-  "sha256": "0e94c2f3094cce878172edfff3c52d1f301d0c33c2aa91ac812b4a9f0d4365e6",
-  "bytes": 515666,
+  "version": "1.8.1",
+  "sha256": "924a6b79f32ab1786a5c011e83fd20ff2d472bcde71aead78ea4ba2a35d7a63d",
+  "bytes": 518748,
   "files": {
     "mods/md-view/diff.js": 18802,
     "mods/md-view/edit.js": 3220,
@@ -59,7 +59,7 @@
     "mods/agents-overview/mod.json": 419,
     "mods/agents-overview/notes.js": 5578,
     "mods/agents-overview/open.js": 10375,
-    "mods/history/main.js": 36334,
+    "mods/history/main.js": 39185,
     "mods/history/mod.json": 359,
     "mods/history/open.js": 10375,
     "hooks/herdr-recent-file.py": 3774,

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.1
+
+New:
+
+- Ctrl+Shift+H opens History on what is selected: the file in the viewer in front or the row picked in the Files
+  panel, whichever was selected last. A folder or file shows only the commits that changed it (a file across
+  renames), with Whole repository to go back; a root, or nothing selected, the whole repository. When the agent's
+  folder is not a repository, the space's first one opens instead of asking to choose.
+
 ## 1.8.0
 
 New:
