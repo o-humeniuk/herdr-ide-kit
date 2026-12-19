@@ -48,17 +48,23 @@ export function navGo(step) {
 }
 
 // At most TAB_CAP viewer tabs in a space: opening one more closes the one shown longest ago. Never the tab in front,
-// one being edited, or one that holds more than a viewer. shared("md-view.seen") maps a viewer tab to when it was
-// last in front, shared("md-view.editing") to true while it is edited (main.js keeps both).
+// one being edited, a log following its end, or one that holds more than a viewer. shared("md-view.seen") maps a
+// viewer tab to when it was last in front, shared("md-view.keep") to true while it must stay (main.js keeps both).
+// The tabs closed are named in shared("md-view.capped"), for the viewer that opens to say so.
 const TAB_CAP = 10;
 function capTabs(space) {
   const sp = spaces().find(s => s.id === space);
   if (!sp) return;
-  const files = shared("md-view")?.files ?? {}, seen = shared("md-view.seen") ?? {}, editing = shared("md-view.editing") ?? {};
+  const files = shared("md-view")?.files ?? {}, seen = shared("md-view.seen") ?? {}, keep = shared("md-view.keep") ?? {};
   const front = focused()?.tab;
   const viewers = sp.tabs.map(t => t.id).filter(id => files[id] && viewerOnly(id));
-  const spare = viewers.filter(id => id !== front && !editing[id]).sort((a, b) => (seen[a] ?? 0) - (seen[b] ?? 0));
-  for (let extra = viewers.length + 1 - TAB_CAP; extra > 0 && spare.length; extra--) run("tab.close", { id: spare.shift() });
+  const spare = viewers.filter(id => id !== front && !keep[id]).sort((a, b) => (seen[a] ?? 0) - (seen[b] ?? 0)), closed = [];
+  for (let extra = viewers.length + 1 - TAB_CAP; extra > 0 && spare.length; extra--) {
+    const id = spare.shift();
+    closed.push(sp.tabs.find(t => t.id === id)?.name ?? "a tab");
+    run("tab.close", { id });
+  }
+  if (closed.length) setShared("md-view.capped", { names: closed, at: Date.now() });
   const ids = new Set(allTabs().map(t => t.id));
   setShared("md-view.seen", Object.fromEntries(Object.entries(seen).filter(([id]) => ids.has(id))));
 }

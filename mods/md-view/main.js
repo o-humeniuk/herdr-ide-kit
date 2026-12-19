@@ -58,6 +58,7 @@ const CODE_LINE = 21, CODE_MAX_LINES = 400;
 // step, so a file with thousands of them still loads.
 const BIG_TABLE = 150, TABLE_ROW = 30, TABLE_BOX = 600, EDITORS_AT_ONCE = 200;
 const OUTLINE = 250;
+const TAB_CAP_SHOWN = 10; // open.js TAB_CAP
 // Grammars the editor has no own of borrow the closest one it has.
 const FILE_LANG = { tf: "bash", tfvars: "bash", hcl: "bash", kt: "scala", kts: "scala", gradle: "groovy", drl: "java",
   bpmn: "xml", rptdesign: "xml", rptlibrary: "xml", tld: "xml", fmx: "xml", xsd: "xml", xsl: "xml", wsdl: "xml", fmw: "xml", svg: "xml", iml: "xml",
@@ -222,7 +223,7 @@ export default class MdView extends View {
     cx.timer.every(2000, () => nameTabs(file));
     // The file in front follows changes on disk (an agent's edit): checked every 1.5 seconds here, 5 on another machine.
     let tick = 0;
-    cx.timer.every(1500, cx => { this.here(file); this.flagEditing(); if (!machine() || ++tick % 3 === 0) this.followFile(file, cx); });
+    cx.timer.every(1500, cx => { this.here(file, cx); this.flagEditing(); if (!machine() || ++tick % 3 === 0) this.followFile(file, cx); });
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
     cx.timer.after(300, () => this.takeKeyboard());
     cx.timer.after(900, () => this.takeKeyboard());
@@ -365,21 +366,28 @@ export default class MdView extends View {
 
   // The place this viewer shows, for Back and Forward (open.js): its file and the caret's line, while its tab is in
   // front. Said every 1.5 seconds, and at once before a jump from here.
-  here(file = props()?.file) {
-    if (!file || props()?.overlay || this.text === null) return;
+  here(file = props()?.file, cx = null) {
+    // A log has no text of its own (log.js keeps its lines) but is a place and a tab all the same.
+    if (!file || props()?.overlay || (this.text === null && !this.isLog)) return;
     const tab = shared("md-view")?.tabs?.[tabKey(file, machine())];
     if (!tab || focused()?.tab !== tab) return;
+    const capped = shared("md-view.capped");
+    if (capped && Date.now() - capped.at < 5000 && cx) {
+      setShared("md-view.capped", null);
+      this.say(`Closed ${capped.names.join(", ")}: ${TAB_CAP_SHOWN} viewer tabs at most in a space`, cx);
+    }
     const seen = shared("md-view.seen") ?? {}; // to 10 seconds: enough to tell the oldest tab
     if (!(seen[tab] > Date.now() - 10000)) setShared("md-view.seen", { ...seen, [tab]: Date.now() });
-    const line = this.source && this.code ? this.lineOf(this.text, this.code.selected_range().start) : this.placeLine ?? null;
+    const line = this.isLog ? null : this.source && this.code ? this.lineOf(this.text, this.code.selected_range().start) : this.placeLine ?? null;
     const was = shared("md-view.here"), path = file.replace(/\\/g, "/"), on = machine();
     if (was?.path !== path || was?.on !== on || was?.line !== line) setShared("md-view.here", { path, on, line });
   }
 
-  // Tells open.js that this tab is being edited, so that the tab cap never closes it.
+  // Tells open.js that this tab must stay (being edited, or a log following its end), so that the tab cap leaves it.
   flagEditing() {
-    const tab = shared("md-view")?.tabs?.[tabKey(props()?.file ?? "", machine())], all = shared("md-view.editing") ?? {};
-    if (tab && Boolean(all[tab]) !== this.editing) setShared("md-view.editing", { ...all, [tab]: this.editing || undefined });
+    const tab = shared("md-view")?.tabs?.[tabKey(props()?.file ?? "", machine())], all = shared("md-view.keep") ?? {};
+    const keep = this.editing || Boolean(this.isLog && this.log?.follow);
+    if (tab && Boolean(all[tab]) !== keep) setShared("md-view.keep", { ...all, [tab]: keep || undefined });
   }
 
   // Shows the file again when it changed on disk, at the same place: only for the tab in front of an active window,
