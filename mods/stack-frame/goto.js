@@ -68,6 +68,9 @@ export async function goToDeclaration(file, text, offset) {
   if (frame) return openFrame(frame, dir);
   const { word, dotted, quoted, before } = wordAt(text, offset);
   if (!word && !quoted) return "Put the cursor on a name first";
+  // A method, field, function, variable or nested type declared in this file: there first.
+  const local = word && !quoted ? declaredHere(text, word, offset) : 0;
+  if (local) { openFile(path, null, local, undefined, { find: word }); return `${word}: line ${local} of this file`; }
   const found = (await git(["rev-parse", "--show-toplevel"], dir))?.trim();
   if (!found) { findDialog("text", word, dir, "one", true); return `Not in a git repository: finding ${word}`; }
   const top = found.replace(/\\/g, "/"), here = path.toLowerCase().startsWith(top.toLowerCase() + "/") ? path.slice(top.length + 1) : path;
@@ -130,6 +133,32 @@ export async function goToDeclaration(file, text, offset) {
 
   findDialog("text", word, dir, "one", true);
   return `Finding ${word}`;
+}
+
+// Words that stand before a name in a statement without declaring it ("return value;").
+const NOT_A_TYPE = "return|new|throw|else|case|await|yield|typeof|delete|void|in|of|instanceof|do|goto|assert|import|package|export|from|as|is|not|and|or|lambda|print";
+// The line (from 1) where `word` is declared in `text`, other than the cursor's own line; 0 when it is not.
+// Patterns, not a parser: Java, Kotlin, C#, JavaScript, TypeScript and Python declarations, comments skipped.
+export function declaredHere(text, word, offset) {
+  const w = esc(word);
+  const patterns = [
+    `\\b(class|interface|enum|record|object|trait|struct|type)\\s+${w}\\b`,
+    `\\b(def|function|fun|func|sub|fn)\\s+\\*?${w}\\s*[(<\\[]`,
+    `\\b(const|let|var|val)\\s+${w}\\b`,
+    // A type, then the name, then "(" (a method), "=" or ";" (a field).
+    `^\\s*(?:@\\w+(?:\\([^)]*\\))?\\s+)*(?:(?:public|private|protected|internal|static|final|abstract|synchronized|native|default|transient|volatile|override|readonly|async|open|suspend)\\s+)*(?!(?:${NOT_A_TYPE})\\b)[\\w$][\\w$<>\\[\\],.?]*(?:\\s*<[^>]*>)?\\s+${w}\\s*(?:\\(|=(?!=)|;)`,
+    // A method in a JavaScript class or object.
+    `^\\s*(?:(?:async|static|get|set|public|private|protected)\\s+)*\\*?${w}\\s*\\([^)]*\\)\\s*\\{`,
+    `^\\s*${w}\\s*[:=]\\s*(?:async\\s+)?(?:function\\b|\\([^)]*\\)\\s*=>|[\\w$]+\\s*=>)`,
+    `^\\s*this\\.${w}\\s*=(?!=)`, `^\\s*self\\.${w}\\s*(?::[^=]*)?=(?!=)`, `^${w}\\s*(?::[^=]*)?=(?!=)`,
+  ].map(source => new RegExp(source));
+  const own = text.slice(0, offset).split("\n").length, lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (i + 1 === own || !line.includes(word) || /^\s*(\/\/|\*|\/\*|#)/.test(line)) continue;
+    if (patterns.some(re => re.test(line))) return i + 1;
+  }
+  return 0;
 }
 
 // A stack frame's code: the file at the frame's line, Find file when several share a bare name, or why not.
