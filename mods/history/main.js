@@ -13,6 +13,8 @@ import { agentPane, sendToAgent, paneName, navGo } from "./open.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const PAGE = 300, ROW = 24, FILE_ROW = 22, DETAILS = 360, KEPT = 50, MAX_ROWS = 6000;
+// Below this width (list and details together) the details go under the list; the author column needs AUTHOR_W.
+const SIDE_W = 920, AUTHOR_W = 640, PILLS_W = 480;
 // One record per commit: fields split by \x1f, records by NUL (-z). The last field is the Co-Authored-By trailers.
 const FORMAT = "--format=%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1f%(trailers:key=Co-Authored-By,valueonly,separator=%x2c)";
 const MODES = { branch: "This branch", all: "All branches" };
@@ -68,7 +70,8 @@ export default class History extends View {
     this.reading = new Set(); this.reloading = false; this.dirty = false;
     try { this.mode = localStorage.getItem("mode") === "all" ? "all" : "branch"; } catch { /* default */ }
     this.list = VirtualListScrollHandle.new(); this.fileList = VirtualListScrollHandle.new();
-    this.filter = InputState.new({ placeholder: "Filter · Enter: search all, or go to a hash or branch" });
+    this.width = 0; this.side = true; this.pageError = null; this.resolving = false;
+    this.filter = InputState.new({ placeholder: "Filter loaded commits · Enter: search all, or go to a hash, branch or tag" });
     this.filter.on("change", (_e, cx) => { this.at = this.shown().length ? 0 : -1; this.list.scroll_to_item(0); this.pickDetails(cx); cx.notify(); });
     this.filter.on("submit", (_e, cx) => this.submit(cx));
     this.filter.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
@@ -83,6 +86,8 @@ export default class History extends View {
     cx.timer.every(1000, cx => {
       const now = this.inFront() && window()?.active !== false;
       if (now && !this.front) this.check(cx);
+      // The layout follows the width the list had at its last layout: draw again when that moved it across the line.
+      const side = this.side; this.listWidth(); if (side !== this.side) cx.notify();
       if (!now && this.front) { this.watch?.cancel(); this.watch = null; }
       this.front = now;
       if (now && !this.done && !this.loading && this.root) {
@@ -139,11 +144,21 @@ export default class History extends View {
   target(where, cx) {
     this.where = where; this.seen = where?.at ?? Date.now(); this.on = where?.on ?? null;
     this.root = null; this.rows = []; this.loaded = new Set(); this.at = -1; this.error = null; this.repos = [];
+    this.branch = ""; this.resolving = true; this.start = null; this.search = null;
     cx.spawn(async cx => {
-      if (!where?.cwd) { this.error = "No folder: open a terminal in a repository first"; cx.notify(); return; }
+      if (!where?.cwd) { this.resolving = false; this.error = "No folder: open a terminal in a repository first"; cx.notify(); return; }
       const top = await this.git(["rev-parse", "--show-toplevel"], 15000, where.cwd);
       if (this.where !== where) return; // another folder was asked for meanwhile
-      if (top.code !== 0) { this.error = "Not a git repository: choose one above, or open a terminal in one"; cx.notify(); this.findRepos(cx); return; }
+      if (top.code !== 0) {
+        // Not a repository: the space's own or an added folder's, when there is just one; else the chooser.
+        await this.findRepos(cx);
+        if (this.where !== where) return;
+        this.resolving = false;
+        if (this.repos.length === 1) { await this.open(this.repos[0], cx); return; }
+        this.error = this.repos.length ? "Not a git repository: choose one with ▾ above" : "Not a git repository: open a terminal in one, or add one in the Files panel";
+        cx.notify(); return;
+      }
+      this.resolving = false;
       await this.open(slash(top.stdout.trim()), cx);
       this.findRepos(cx);
     });
@@ -156,13 +171,15 @@ export default class History extends View {
       const all = shared("claude-files.roots") ?? {}, key = slash(space?.folder ?? "").toLowerCase();
       return (all[space?.id ?? ""] ?? all[key] ?? []).map(slash);
     })();
-    const folders = [...new Set([this.where?.cwd, space?.folder, ...added].filter(Boolean).map(slash))];
+    // The agent's folder as it is now, too: the way back after choosing another repository.
+    const folders = [...new Set([this.here(this.space).cwd, this.where?.cwd, space?.folder, ...added].filter(Boolean).map(slash))];
     const tops = await Promise.all(folders.map(async f => {
       const r = await this.git(["rev-parse", "--show-toplevel"], 15000, f);
       return r.code === 0 ? slash(r.stdout.trim()) : null;
     }));
     this.repos = [...new Set([this.root, ...tops].filter(Boolean))];
     cx.notify();
+    return this.repos;
   }
 
   async open(root, cx) {
@@ -204,7 +221,7 @@ export default class History extends View {
       const { print, branch } = fp ?? await this.fingerprint();
       if (gen !== this.gen) return;
       this.print = print; this.branch = branch;
-      this.rows = []; this.loaded = new Set(); this.done = false; this.error = null;
+      this.rows = []; this.loaded = new Set(); this.done = false; this.error = null; this.pageError = null;
       await this.page(cx, true, true);
       if (gen !== this.gen) return;
       const i = picked ? this.shown().findIndex(r => r.hash === picked) : -1;
@@ -236,7 +253,9 @@ export default class History extends View {
       if (gen !== this.gen) return;
       if (r.code !== 0) {
         // A repository without commits says so in its own words.
-        this.error = /does not have any commits|bad default revision|unknown revision/i.test(r.stderr ?? "") ? "No commits yet" : (r.stderr || "git log failed").trim().split("\n")[0];
+        const said = /does not have any commits|bad default revision|unknown revision/i.test(r.stderr ?? "") ? "No commits yet" : (r.stderr || "git log failed").trim().split("\n")[0];
+        // A later page that fails says so under the list; the rows read so far stay.
+        if (first) this.error = said; else this.pageError = said;
         this.done = true; return;
       }
       // Duplicates only if the refs moved between two pages; the watch then reloads.
@@ -254,7 +273,7 @@ export default class History extends View {
   // The rows shown: the loaded ones, narrowed by the filter box (subject, hash or author).
   shown() {
     const q = (this.filter?.value() ?? "").trim().toLowerCase();
-    if (!q || this.search) return this.rows;
+    if (!q) return this.rows;
     if (this.filtered?.q === q && this.filtered.rows === this.rows) return this.filtered.list;
     const list = this.rows.filter(r => r.subject.toLowerCase().includes(q) || r.hash.startsWith(q) || r.author.toLowerCase().includes(q));
     this.filtered = { q, rows: this.rows, list };
@@ -265,21 +284,23 @@ export default class History extends View {
   async submit(cx) {
     const q = this.filter.value().trim();
     if (!q) { if (this.search || this.start) { this.search = null; this.start = null; await this.reload(cx); } return; }
-    const loaded = /^[0-9a-f]{4,40}$/i.test(q) ? this.rows.findIndex(r => r.hash.startsWith(q.toLowerCase())) : -1;
-    if (loaded >= 0) { this.filter.set_value(""); this.at = loaded; this.list.scroll_to_item(loaded, "center"); this.pickDetails(cx); this.handle.focus(); cx.notify(); return; }
-    if (!/\s/.test(q)) {
-      const r = await this.git(["rev-parse", "--verify", "--quiet", `${q}^{commit}`]);
-      if (r.code === 0) {
-        this.start = r.stdout.trim(); this.search = null; this.filter.set_value("");
-        await this.reload(cx); this.at = 0; this.pickDetails(cx); this.handle.focus();
-        this.note(`From ${q} (${short(this.start)}): Esc goes back to ${MODES[this.mode].toLowerCase()}`, cx);
-        return;
-      }
-    }
-    this.search = q; this.start = null; this.searchBy = "message";
+    if (!/\s/.test(q) && await this.goTo(q, cx)) return;
+    // The box is cleared: typing in it then narrows the commits found.
+    this.search = q; this.start = null; this.searchBy = "message"; this.filter.set_value(""); this.handle.focus();
     await this.reload(cx);
     if (!this.rows.length) { this.searchBy = "author"; await this.reload(cx); }
     this.note(!this.rows.length ? `No commit has "${q}" in its message or author` : this.searchBy === "author" ? `Commits by authors named "${q}"` : `Commits whose message has "${q}"`, cx);
+  }
+
+  // A hash, branch or tag: picked when loaded, else the list starts from it. False when git knows no such commit.
+  async goTo(ref, cx) {
+    const loaded = /^[0-9a-f]{4,64}$/i.test(ref) ? this.shown().findIndex(r => r.hash.startsWith(ref.toLowerCase())) : -1;
+    if (loaded >= 0) { this.filter.set_value(""); this.move(loaded, cx); this.list.scroll_to_item(loaded, "center"); this.handle.focus(); return true; }
+    const r = await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+    if (r.code !== 0) return false;
+    this.start = r.stdout.trim(); this.search = null; this.filter.set_value("");
+    await this.reload(cx); this.at = 0; this.pickDetails(cx); this.handle.focus(); cx.notify();
+    return true;
   }
 
   // The picked commit's message and files, read once and kept by hash; while the arrows move, after they stop.
@@ -322,10 +343,10 @@ export default class History extends View {
   }
 
   // Review's Commit mode on this commit, in this space: its diff, notes, Back and Forward.
-  review(c) {
+  review(c, path = null) {
     if (!c) return;
     const space = spaces().find(s => s.id === this.space);
-    setShared("review", { ...(shared("review") ?? {}), want: { cwd: this.root, on: this.on, space: this.space, at: Date.now(), mode: "commit", arg: c.hash } });
+    setShared("review", { ...(shared("review") ?? {}), want: { cwd: this.root, on: this.on, space: this.space, at: Date.now(), mode: "commit", arg: c.hash, path } });
     const tabs = new Set((space?.tabs ?? []).map(t => t.id));
     const mine = panes().find(p => p.mod === "review" && tabs.has(p.tab));
     if (mine) run("tab.select", { id: mine.tab });
@@ -381,7 +402,8 @@ export default class History extends View {
     if (k === "f" && ctrl) { this.filter.focus(); return; }
     if (k === "escape") {
       if (this.choosing) { this.choosing = false; cx.notify(); return; }
-      if (this.filter.value() || this.search || this.start) { this.filter.set_value(""); if (this.search || this.start) { this.search = null; this.start = null; this.reload(cx); } }
+      if (this.filter.value()) this.filter.set_value("");
+      else if (this.search || this.start) { this.search = null; this.start = null; this.reload(cx); }
       this.handle.focus(); cx.notify(); return;
     }
     if ((k === "left" || k === "right") && ctrl && m.alt) { if (!navGo(k === "left" ? -1 : 1)) this.note(k === "left" ? "No place to go back to" : "No place to go forward to", cx); return; }
@@ -407,45 +429,57 @@ export default class History extends View {
   // A ref as an outlined label, never filled, so it reads in light and dark: the branch checked out in the accent colour.
   pill(r, t) {
     const color = r.kind === "head" ? t.accent : r.kind === "branch" ? t.foreground : t.dim;
-    return div().flex_none().max_w(140).truncate().px(5).h(16).rounded(4).border_1().border_color(r.kind === "head" ? t.accent : t.border)
+    return div().flex_none().max_w(140).truncate().px(5).h(16).rounded(4).border_1().border_color(r.kind === "head" ? t.accent : t.muted)
       .text_size(10.5).text_color(color).child(r.kind === "tag" ? `◆ ${r.name}` : r.name);
   }
 
-  row(c, i, t, cursor) {
-    const picked = i === this.at, merge = c.parents.length > 1, refs = c.refs.slice(0, 3);
+  row(c, i, t, cursor, listW) {
+    const picked = i === this.at, merge = c.parents.length > 1, many = listW && listW < PILLS_W ? 1 : 3, refs = c.refs.slice(0, many);
     return h_flex().h(ROW).px(8).gap(8).items_center().rounded(5).text_size(12.5)
       .when(picked, el => el.bg(t.selected)).when(picked && cursor, el => el.border_1().border_color(t.accent))
       .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(c.claude ? "✦" : ""))
       .child(div().w(58).flex_none().text_size(11.5).text_color(picked ? t.foreground : t.dim).child(short(c.hash)))
       .children(refs.map(r => this.pill(r, t)))
-      .when(c.refs.length > 3, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`+${c.refs.length - 3}`)))
-      .child(div().flex_1().min_w(0).truncate().text_color(merge ? t.dim : t.foreground).child(c.subject))
-      .child(div().w(110).flex_none().truncate().text_size(11.5).text_color(t.dim).child(c.author))
-      .child(div().w(64).flex_none().text_size(11.5).text_color(picked ? t.foreground : t.dim).text_right().child(ago(c.at)));
+      .when(c.refs.length > many, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`+${c.refs.length - many}`)))
+      .child(div().flex_1().min_w(0).truncate().text_color(merge ? t.muted : t.foreground).child(c.subject))
+      .when(!listW || listW >= AUTHOR_W, el => el.child(div().w(110).flex_none().truncate().text_size(11.5).text_color(t.dim).child(c.author)))
+      .child(div().w(80).flex_none().truncate().text_size(11.5).text_color(picked ? t.foreground : t.dim).text_right().child(ago(c.at)));
   }
 
   listPanel(t) {
-    const rows = this.shown(), cursor = this.handle.is_focused();
-    const empty = this.error ?? (this.loading ? "Reading the history…" : !this.root ? "No repository" : this.search ? `No commit has "${this.search}"` : (this.filter.value() ?? "").trim() ? "No loaded commit matches: Enter searches all" : "No commits yet");
-    const tail = this.loading && rows.length ? "Reading more…" : this.done && rows.length && !this.search ? (this.rows.length >= MAX_ROWS ? `The first ${MAX_ROWS} commits` : "The first commit") : null;
+    const rows = this.shown(), cursor = this.handle.is_focused(), listW = this.listWidth();
+    const empty = this.error ?? (this.loading || this.resolving ? "Reading the history…" : !this.root ? "No repository" : (this.filter.value() ?? "").trim() ? (this.search ? "None of the commits found matches" : "No loaded commit matches: Enter searches all") : this.search ? `No commit has "${this.search}"` : "No commits yet");
+    const tail = this.pageError ? `Could not read on: ${this.pageError}` : this.loading && rows.length ? "Reading more…"
+      : this.done && rows.length && !this.search && !(this.filter.value() ?? "").trim() ? (this.rows.length >= MAX_ROWS ? `The newest ${MAX_ROWS} · a hash or a search goes further` : this.start ? `The first commit · from ${short(this.start)}` : "The first commit") : null;
     return v_flex().flex_1().min_w(0).min_h(0)
       .child(div().flex_none().px(8).py(5).border_b(1).border_color(t.border)
         .child(Input.new(this.filter).w_full().h(26).px(8).rounded(6).border_1().border_color(this.typing ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
       .child(rows.length === 0
         ? div().p(12).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(empty)
         : v_flex().flex_1().min_h(0).relative()
-          .child(v_virtual_list("history-rows", rows.length, ROW, i => rows[i].hash, (range, _cx) => rows.slice(range.start, range.end).map((c, k) => this.row(c, range.start + k, t, cursor)))
+          .child(v_virtual_list("history-rows", rows.length, ROW, i => rows[i].hash, (range, _cx) => rows.slice(range.start, range.end).map((c, k) => this.row(c, range.start + k, t, cursor, listW)))
             .track_scroll(this.list).size_full().px(4).py(2)
             .on_item_click((key, cx) => { const i = this.shown().findIndex(r => r.hash === key); if (i >= 0) { if (i === this.at && this.lastClick?.key === key && Date.now() - this.lastClick.at < 450) this.review(this.shown()[i]); this.lastClick = { key, at: Date.now() }; this.handle.focus(); this.move(i, cx); } }))
           .child(Scrollbar.vertical("history-rows").absolute().inset_0()))
-      .when(Boolean(tail), el => el.child(div().flex_none().h(22).px(12).text_size(11.5).text_color(t.dim).child(tail)));
+      .when(Boolean(tail), el => el.child(div().flex_none().h(22).px(12).truncate().text_size(11.5).text_color(this.pageError ? t.ansi1 : t.dim).child(tail)));
   }
 
-  detailsPanel(t) {
+  // The list's width at the last layout (0 before the first): the details beside it or under it, and which columns fit.
+  listWidth() {
+    const w = this.list.viewport_size?.()?.width ?? 0;
+    if (w > 0) this.width = w + (this.side ? DETAILS : 0);
+    // A little give, so a width near the line does not flip the layout back and forth.
+    if (this.width > 0) this.side = this.side ? this.width >= SIDE_W - 20 : this.width >= SIDE_W + 20;
+    return w;
+  }
+
+  detailsPanel(t, side) {
     const c = this.shown()[this.at], d = c ? this.details.get(c.hash) : null;
-    const panel = v_flex().w(DETAILS).flex_none().min_h(0).border_l(1).border_color(t.border);
-    if (!c) return panel.child(div().p(12).text_size(12.5).text_color(t.dim).child(this.rows.length ? "Pick a commit" : ""));
-    const letter = { A: t.ansi2, D: t.ansi1, R: t.accent, C: t.accent };
+    const panel = side ? v_flex().w(DETAILS).flex_none().min_h(0).border_l(1).border_color(t.border)
+      : v_flex().h(260).flex_none().min_h(0).border_t(1).border_color(t.border);
+    if (!c) return panel.child(div().p(12).text_size(12.5).text_color(t.dim).child(this.rows.length ? "Pick a commit · ↑↓ move · Enter Review · Ctrl+C copy hash · Ctrl+F filter" : ""));
+    const letter = { A: t.ansi2, D: t.ansi1, R: t.ansi4, C: t.ansi4 };
+    const body = (d?.body ?? "").split(/\n\s*\n/).slice(1).join("\n\n").trim();
     const files = d?.files ?? [];
     return panel
       .child(v_flex().flex_none().p(12).gap(4).border_b(1).border_color(t.border)
@@ -453,16 +487,20 @@ export default class History extends View {
         .child(div().text_size(11.5).text_color(t.dim).child(`${c.hash}`))
         .child(div().text_size(11.5).text_color(t.muted).child(`${c.author}${d?.email ? ` <${d.email}>` : ""} · ${when(c.at)}`))
         .when(Boolean(d && d.committer && d.committer !== c.author), el => el.child(div().text_size(11.5).text_color(t.dim).child(`Committed by ${d.committer}, ${when(d.committed)}`)))
-        .when(c.parents.length > 0, el => el.child(div().text_size(11.5).text_color(t.dim).child(`${c.parents.length > 1 ? "Merge of" : "Parent"} ${c.parents.map(short).join(", ")}`)))
+        .when(c.claude, el => el.child(div().text_size(11.5).text_color(t.accent).child("✦ Co-authored by Claude")))
+        .when(c.parents.length > 0, el => el.child(h_flex().gap(4).items_center().text_size(11.5).text_color(t.dim)
+          .child(c.parents.length > 1 ? "Merge of" : "Parent")
+          .children(c.parents.map((h, k) => div().id(`history-parent-${k}`).px(3).rounded(4).cursor_pointer().text_color(t.accent).hover(s => s.bg(t.hover))
+            .tooltip("Go to this commit").on_click((_e, cx) => { this.goTo(h, cx); }).child(short(h))))))
         .when(c.refs.length > 0, el => el.child(h_flex().flex_wrap().gap(4).children(c.refs.slice(0, 20).map(r => this.pill(r, t)))
           .when(c.refs.length > 20, el => el.child(div().text_size(10.5).text_color(t.dim).child(`+${c.refs.length - 20}`)))))
         .child(h_flex().gap(4).pt(4)
           .child(this.button("history-review", "Review", t, () => this.review(c), false, "Its diff in Review's Commit mode, with notes (Enter)"))
           .child(this.button("history-copy", "Copy hash", t, (_e, cx) => this.copy(c, cx), false, "Ctrl+C"))
           .child(this.button("history-send", "Send to Claude", t, (_e, cx) => this.send(c, cx), false, "Puts the hash and subject into the agent's prompt, not sent"))))
-      .when(Boolean(d?.body && d.body !== c.subject), el => el.child(div().id("history-body").flex_none().max_h(180).overflow_y_scroll().px(12).py(8).border_b(1).border_color(t.border)
-        .text_size(12).text_color(t.muted).child(d.body.split("\n").slice(1).join("\n").trim() || "")))
-      .child(div().flex_none().px(12).py(5).text_size(11.5).text_color(t.dim).child(!d ? "Reading the files…" : `${files.length} file${files.length === 1 ? "" : "s"} · click one: Review`))
+      .when(Boolean(body), el => el.child(div().id("history-body").flex_none().max_h(180).overflow_y_scroll().px(12).py(8).border_b(1).border_color(t.border)
+        .text_size(12).text_color(t.muted).child(body)))
+      .child(div().flex_none().px(12).py(5).text_size(11.5).text_color(t.dim).child(!d ? "Reading the files…" : `${files.length} file${files.length === 1 ? "" : "s"} · click one for its diff in Review`))
       .child(files.length === 0 ? div()
         : v_flex().flex_1().min_h(0).relative()
           .child(v_virtual_list("history-files", files.length, FILE_ROW, i => `${i}:${files[i].path}`, (range, _cx) => files.slice(range.start, range.end).map(f =>
@@ -470,7 +508,7 @@ export default class History extends View {
               .child(div().w(12).flex_none().text_size(11).text_color(letter[f.letter] ?? t.blocked).child(f.letter))
               .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(f.old ? `${f.old} → ${f.path}` : f.path))))
             .track_scroll(this.fileList).size_full()
-            .on_item_click((_key, _cx) => this.review(c)))
+            .on_item_click((key, _cx) => this.review(c, files[parseInt(key, 10)]?.path ?? null)))
           .child(Scrollbar.vertical("history-files").absolute().inset_0()));
   }
 
@@ -480,15 +518,24 @@ export default class History extends View {
     const want = shared("history")?.want;
     if (want && want.at > this.seen && want.space === this.space) this.target(want, cx);
     const t = theme(), repo = this.root ? this.root.split("/").pop() : "";
+    const choice = this.repos.length > 1 || (this.repos.length === 1 && this.repos[0] !== this.root);
+    const filtering = (this.filter.value() ?? "").trim(), count = this.rows.length ? `${this.rows.length}${this.done ? "" : "+"}` : "";
     const header = h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(6).items_center().border_b(1).border_color(t.border)
-      .child(div().font_semibold().flex_none().child(repo ? `History · ${repo}` : "History"))
-      .when(this.repos.length > 1, el => el.child(this.button("history-repos", "▾", t, () => { this.choosing = !this.choosing; }, this.choosing, "Another repository of this space")))
+      .child(choice
+        ? h_flex().id("history-repos").flex_none().px(6).h(26).rounded(6).gap(4).items_center().cursor_pointer().font_semibold()
+          .when(this.choosing, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+          .tooltip("Another repository of this space: its folder, the agent's, or one added in the Files panel")
+          .on_click((_e, cx) => { this.choosing = !this.choosing; if (this.choosing) this.findRepos(cx); cx.notify(); })
+          .child(repo ? `History · ${repo}` : "History").child(div().text_color(t.dim).child("▾"))
+        : div().font_semibold().flex_none().child(repo ? `History · ${repo}` : "History"))
       .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
       .children(Object.entries(MODES).map(([m, label]) => this.button(`history-mode-${m}`, label, t, (_e, cx) => this.setMode(m, cx), this.mode === m && !this.start, MODE_TIPS[m])))
-      .when(Boolean(this.start), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(`from ${short(this.start)}`)))
+      .when(Boolean(this.start), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(`from ${short(this.start)} · Esc goes back`)))
+      .when(Boolean(this.search), el => el.child(div().flex_none().max_w(260).truncate().text_size(12).text_color(t.accent)
+        .child(`${this.searchBy === "author" ? "by" : "search"} "${this.search}" · Esc clears`)))
       .child(div().flex_1())
       .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
-      .child(div().flex_none().text_size(11.5).text_color(t.dim).child(this.rows.length ? `${this.rows.length}${this.done ? "" : "+"} commits` : ""))
+      .child(div().flex_none().text_size(11.5).text_color(t.dim).child(!count ? "" : filtering ? `${this.shown().length} of ${count}` : `${count} commits`))
       .child(this.button("history-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.reload(cx), false, "Read the history again (F5)"));
     const chooser = v_flex().flex_none().px(12).py(4).gap(2).border_b(1).border_color(t.border)
       .children(this.repos.map((r, i) => h_flex().id(`history-repo-${i}`).h(24).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
@@ -499,7 +546,9 @@ export default class History extends View {
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .child(header)
       .when(this.choosing, el => el.child(chooser))
-      .child(h_flex().flex_1().min_h(0).items_stretch().child(this.listPanel(t)).child(this.detailsPanel(t)));
+      .child(this.side === false
+        ? v_flex().flex_1().min_h(0).child(this.listPanel(t)).child(this.detailsPanel(t, false))
+        : h_flex().flex_1().min_h(0).items_stretch().child(this.listPanel(t)).child(this.detailsPanel(t, true)));
   }
 
   async close() { this.watch?.cancel(); this.filter?.release(); this.list?.release(); this.fileList?.release(); }

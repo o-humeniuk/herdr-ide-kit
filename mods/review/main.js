@@ -162,6 +162,7 @@ export default class Review extends View {
     this.where = where; this.seen = where?.at ?? Date.now(); this.on = where?.on ?? null; this.root = null;
     // History hands over a mode with its argument (a commit to show): taken once the repository is known.
     this.wantBase = where?.mode ? { mode: where.mode, arg: where.arg ?? "" } : null;
+    this.wantPath = where?.path ?? null; // and a file of it to open
     this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = [];
     this.refresh(cx);
   }
@@ -293,6 +294,7 @@ export default class Review extends View {
         const still = this.current && files.find(f => f.path === this.current.path);
         if (still) { this.current = still; this.load(still, cx, { keep: true }); }
         else if (this.current) { this.current = null; this.view = null; }
+        if (this.wantPath) { const want = files.find(f => f.path === this.wantPath); this.wantPath = null; if (want) this.load(want, cx); }
         if (this.notesAt === 0 || this.notesFor !== this.key()) await this.reloadNotes();
         if (this.notes.length) await this.followLines();
       } catch (e) { this.error = String(e?.message ?? e); this.files = []; this.group(); }
