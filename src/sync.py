@@ -22,7 +22,7 @@ import shutil
 import sys
 
 COPIES = [
-    ("md-view/open.js", ["claude-files", "file-find", "text-find", "recent-files", "review", "stack-frame", "send-output", "agents-overview"]),
+    ("md-view/open.js", ["claude-files", "file-find", "text-find", "recent-files", "review", "stack-frame", "send-output", "agents-overview", "history"]),
     ("md-view/frames.js", ["stack-frame"]),
     ("md-view/goto.js", ["stack-frame"]),
     ("review/diff.js", ["md-view"]),

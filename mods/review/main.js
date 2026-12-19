@@ -160,6 +160,8 @@ export default class Review extends View {
 
   target(where, cx) {
     this.where = where; this.seen = where?.at ?? Date.now(); this.on = where?.on ?? null; this.root = null;
+    // History hands over a mode with its argument (a commit to show): taken once the repository is known.
+    this.wantBase = where?.mode ? { mode: where.mode, arg: where.arg ?? "" } : null;
     this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = [];
     this.refresh(cx);
   }
@@ -189,6 +191,11 @@ export default class Review extends View {
         if (top.code !== 0) { this.root = null; this.files = []; this.group(); this.error = `Not a git repository: ${this.where.cwd}`; return; }
         const root = top.stdout.trim();
         if (root !== this.root) { this.root = root; this.baseInputs[this.mode()].set_value(this.pref().arg); this.seen = null; }
+        if (this.wantBase) {
+          const { mode: m, arg: a } = this.wantBase, was = this.store.base[root];
+          this.store.base[root] = { mode: m, arg: a, args: { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [m]: a } };
+          this.save(); this.baseInputs[m].set_value(a); this.wantBase = null;
+        }
         const { mode, arg } = this.pref();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and

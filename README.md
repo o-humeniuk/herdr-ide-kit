@@ -1,7 +1,7 @@
 # Herdr IDE kit
 
 Open, browse and search files in the [Herdr](https://github.com/herdrdev/herdr) desktop app the way you do in an IDE,
-next to your Claude Code sessions, and review what Claude changed on a branch. Ten mods, a tab row made from Herdr's own,
+next to your Claude Code sessions, and review what Claude changed on a branch. Eleven mods, a tab row made from Herdr's own,
 three small Claude Code scripts, one installer.
 
 Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
@@ -21,6 +21,7 @@ Tested with herdr-app 0.1.21 on Windows 11. macOS and Linux are untested.
 | Stack frames | `at a.b.C.m(C.java:123)` opens `C.java` at line 123, found by its package path in this repository and the ones around it. Maven's `[ERROR] /C:/…/B.java:[12,5]` opens that file at line 12. A JDK or library frame says it is not in these repositories. | Click it in a log; Ctrl+B on it in the viewer; in a terminal select it and run "Open stack frame from the terminal selection" from the palette |
 | Terminal output to Claude | Select rows of a build or test run in any terminal and run "Send terminal output to Claude" from the palette: they go into the prompt of the space's agent (not the terminal they are in) as a fenced block, without submitting it. With nothing selected, the prompt gets a line telling the agent to read that terminal with `hc read`. | Palette |
 | Agents overview | "Agents: what each one changed" in the palette: one row per running agent with its status, space and branch, how many files its branch changed against the base, what its last turn changed (with the turn hook; with two agents in one checkout, on the row of the one whose turn ended last), what it left running (the shells and subagents its session still had at its last turn's end, and its helper terminals; in the blocked colour when the agent has stopped, with the list on hover), and its review notes not sent yet. Click a row to show that agent and open Review there. | Palette |
+| History | "History: the repository's log" in the palette opens a History tab in the space: the commits newest first, with their branches and tags, author and age, and ✦ on commits with Claude's Co-Authored-By line. This branch or all branches; 300 commits at a time, more as you scroll. The filter narrows the loaded commits; Enter goes to a hash, branch or tag, or searches the whole history (message, then author). The picked commit shows its message and files. Enter opens it in Review's Commit mode (diff and notes); Copy hash; Send to Claude puts `commit abc1234 ("subject")` into the agent's prompt. With several repositories in the space (its folder, folders added in the Files panel), ▾ chooses one. Read only: nothing here changes the repository. While in front it reads again when a branch or HEAD moves; while hidden it does nothing. | Palette; ↑↓ PgUp/PgDn Home/End, Enter or F4 Review, Ctrl+C copy hash, Ctrl+F filter, Esc clear, F5, Ctrl+Alt+← / → |
 | Find usages | The name under the cursor, as a whole word, or the selected text, in Find in files. | Alt+F7; Usages |
 | Review | A tab with every file the branch changed against its base (the merge base with `origin/HEAD` or a branch you type, kept per mode, the last N commits, one commit, Uncommitted: only what is not committed yet, or Last turn: what the last agent turn in the repository changed, commands included, named by that agent's space and tab), uncommitted and untracked files included, grouped by folder, with Herdr's letters: A new, M modified, D deleted, R renamed, U a conflict. Each file's diff side by side or unified, with syntax colours, the changed words marked, whitespace ignored on request and more context up to the whole file. A Viewed tick per file, cleared when the file changes again. What the files are compared with is shown above the list, and each button's tooltip names its key. | Ctrl+Shift+D; F7 / Shift+F7 next or previous change, V viewed, S side by side, W whitespace, Enter or F4 opens the file, Ctrl+E recent files, Ctrl+Alt+← / → back and forward |
 | Review notes | Click a line of the diff, Shift+click the last, press N and type a note. The notes are kept per repository and branch; Send review puts them into Claude's prompt as one list of `path:12-30 — note` lines, each with the lines it is about quoted, without submitting it; Restore sent notes brings the last list back. A note keeps the text of its lines and finds them again when edits move them; when they were changed, the list says "lines changed". | N, then Send review |
@@ -73,7 +74,7 @@ folders: `--herdr-home DIR`, `--claude-home DIR`. Remove everything with `python
 
 | Where | Change |
 |---|---|
-| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, `stack-frame`, `send-output`, `agents-overview`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
+| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, `stack-frame`, `send-output`, `agents-overview`, `history`, and `ide-tabs`: a copy of your Herdr's own tab row (`sheet-tabs`) with the usage chip added, made on your machine |
 | The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row uses `ide-tabs` and `md-view` handles file links. |
 | `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-f`, `ctrl-shift-r` and `ctrl-shift-d`, each only if it is free. In a terminal it moves Herdr's find bar from `ctrl-shift-f` to `ctrl-f` (only while `ctrl-f` is free there); uninstall puts it back. The stack-frame command has no key: it is in the palette. |
 | `<herdr home>/herdr-ide-kit.json` | The version installed and the day, shown in the Claude usage dialog |
@@ -131,7 +132,7 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 
 | Folder | Holds |
 |---|---|
-| `mods/` | The ten mods, as they are installed into Herdr (the tab row, `ide-tabs`, is made by the installer) |
+| `mods/` | The eleven mods, as they are installed into Herdr (the tab row, `ide-tabs`, is made by the installer) |
 | `hooks/` | The Claude Code scripts |
 | `src/` | The installer's code (`kit.py`) and the scripts that build it |
 | `dist/` | The built installer, its manifest and the install prompt |

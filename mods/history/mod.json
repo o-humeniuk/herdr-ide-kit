@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "title": "History",
+  "overlay": {
+    "kind": "dialog",
+    "width": 320,
+    "height": 60
+  },
+  "palette": [
+    {
+      "title": "History: the repository's log",
+      "command": "mod.open",
+      "args": {
+        "name": "history"
+      },
+      "words": "history log git commits show log branches blame annotate revisions tortoise"
+    }
+  ]
+}
