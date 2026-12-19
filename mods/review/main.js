@@ -45,6 +45,18 @@ async function lastTurn(root, on) {
   } catch { return null; }
 }
 
+// The new (untracked) files in `git status --porcelain=v1 -z` output: "?? path". A rename or copy carries its old
+// path as one more field. git status is about twice as fast as `ls-files --others` in a large repository.
+const untrackedIn = out => {
+  const found = [], parts = String(out ?? "").split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const rec = parts[i];
+    if (rec.startsWith("?? ")) found.push(rec.slice(3));
+    else if (/^[RC]|^.[RC]/.test(rec)) i++;
+  }
+  return found;
+};
+
 export default class Review extends View {
   init(_props, cx) {
     // Opened as a dialog: find or make the space's Review tab, then close.
@@ -229,9 +241,10 @@ export default class Review extends View {
           label = `${ref} (merge base ${base.slice(0, 9)})`;
         }
         const range = tip ? [base, tip] : [base];
-        const [raw, num, others] = await Promise.all([
-          this.git(["diff", "-z", "--raw", "--no-abbrev", "-M", ...range], 60000), this.git(["diff", "-z", "--numstat", "-M", ...range], 60000),
-          tip ? null : this.git(["ls-files", "-z", "--others", "--exclude-standard"])]);
+        // New files come from the git status read above: no second walk of the work tree.
+        const [raw, num] = await Promise.all([
+          this.git(["diff", "-z", "--raw", "--no-abbrev", "-M", ...range], 60000), this.git(["diff", "-z", "--numstat", "-M", ...range], 60000)]);
+        const others = tip || status.code !== 0 ? null : untrackedIn(status.stdout);
         if (raw.code !== 0) throw new Error(raw.stderr || "git diff failed");
         const stats = {}, p = num.stdout.split("\0");
         for (let i = 0; i < p.length;) {
@@ -252,7 +265,7 @@ export default class Review extends View {
           files.push({ path, old, status, sig: status === "D" ? "D" : f[3], ...(stats[path] ?? { add: 0, del: 0 }) });
         }
         if (others) {
-          for (const path of others.stdout.split("\0").filter(Boolean)) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
+          for (const path of others) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
         }
         files.sort((a, b) => a.path.localeCompare(b.path));
         await this.checkViewed(files);

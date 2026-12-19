@@ -229,11 +229,30 @@ const entry = (top, rel, prefix, base) => {
   return { abs: `${top}/${rel}`, name, lname, dir, ldir: dir ? `/${dir.toLowerCase()}/` : "/", base: base - (DULL.test(lname) ? 150 : 0) };
 };
 
+// The new (untracked) files in `git status --porcelain=v1 -z` output: "?? path". A rename or copy carries its old
+// path as one more field. git status is about twice as fast as `ls-files --others` in a large repository.
+const untrackedIn = out => {
+  const found = [], parts = String(out ?? "").split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const rec = parts[i];
+    if (rec.startsWith("?? ")) found.push(rec.slice(3));
+    else if (/^[RC]|^.[RC]/.test(rec)) i++;
+  }
+  return found;
+};
+
 // One repository's file names as git prints them. `more`: the files .git/info/exclude keeps out (notes, plans,
 // drafts) instead of the tracked and new ones: slower, so it comes second.
 async function repoList(repo, more) {
   if (repo.walk) return more ? "" : walkList(repo);
-  if (!more) return await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], repo.top, repo.on) ?? "";
+  // Tracked files and the new ones from git status, side by side: faster than one `ls-files --others` walk.
+  if (!more) {
+    const [cached, status] = await Promise.all([git(["ls-files", "-z", "--cached"], repo.top, repo.on),
+      git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], repo.top, repo.on)]);
+    if (cached === null) return "";
+    const fresh = untrackedIn(status);
+    return fresh.length ? `${cached}${cached && !cached.endsWith("\0") ? "\0" : ""}${fresh.join("\0")}\0` : cached;
+  }
   // Listing the kept-out files walks the whole tree: not when the exclude file holds only the comments git puts there.
   let exclude = `${repo.top}/.git/info/exclude`, text = await readTextFile(exclude, { on: repo.on }).catch(() => null);
   if (text === null) {

@@ -23,6 +23,18 @@ async function homeOf(on) {
   return found;
 }
 
+// The new (untracked) files in `git status --porcelain=v1 -z` output: "?? path". A rename or copy carries its old
+// path as one more field. git status is about twice as fast as `ls-files --others` in a large repository.
+const untrackedIn = out => {
+  const found = [], parts = String(out ?? "").split("\0");
+  for (let i = 0; i < parts.length; i++) {
+    const rec = parts[i];
+    if (rec.startsWith("?? ")) found.push(rec.slice(3));
+    else if (/^[RC]|^.[RC]/.test(rec)) i++;
+  }
+  return found;
+};
+
 // What one repository holds: { root, branch, base, changed, turn: { files, at } | null, notes }, or null outside git.
 async function repoFacts(cwd, on) {
   const git = (args, timeout = 30000) => exec("git", [...READ, ...args], { cwd, on, timeout }).catch(() => ({ code: -1, stdout: "" }));
@@ -30,7 +42,7 @@ async function repoFacts(cwd, on) {
   if (top.code !== 0) return null;
   const root = top.stdout.trim().replace(/\\/g, "/");
   const [branchRun, sym, others, where] = await Promise.all([git(["branch", "--show-current"]),
-    git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]), git(["ls-files", "-z", "--others", "--exclude-standard"]), homeOf(on)]);
+    git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]), git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 60000), homeOf(on)]);
   let base = sym.code === 0 ? sym.stdout.trim() : "";
   for (const name of BASES) {
     if (base) break;
@@ -49,7 +61,7 @@ async function repoFacts(cwd, on) {
   } catch { /* no turn saved */ }
   const branch = branchRun.stdout.trim();
   const notes = on ? null : (await loadNotes(notesKey(root, branch)).catch(() => [])).length;
-  return { root, branch, base, changed: diff?.code === 0 ? count(diff.stdout, "\0") + count(others.stdout, "\0") : null, turn, notes };
+  return { root, branch, base, changed: diff?.code === 0 ? count(diff.stdout, "\0") + (others.code === 0 ? untrackedIn(others.stdout).length : 0) : null, turn, notes };
 }
 
 export default class AgentsOverview extends View {
