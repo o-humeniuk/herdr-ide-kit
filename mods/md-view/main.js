@@ -4,7 +4,7 @@
 // Prose goes through TextView; tables and fenced code are drawn here so that
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, Popover } from "gpui-base";
+import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, run, nextCommand, checking, shared, setShared } from "herdr";
 import { register, tabKey, reference, sendToAgent, paneName, openFile } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
@@ -29,6 +29,10 @@ const FOUND = "#2d543f", FOUND_AT = "#806000";
 const LANG = { shell: "bash", sh: "bash", zsh: "bash", console: "bash", javascript: "js", typescript: "js", ts: "js", tsx: "js", jsx: "js",
   yml: "yaml", toml: "yaml", jsonc: "json", py: "python", kt: "kotlin", ps1: "powershell", htm: "html" };
 const CODE_LINE = 21, CODE_MAX_LINES = 400;
+// A table longer than BIG_TABLE rows scrolls in a box of its own, one line a row, drawn only where it is seen: drawn
+// whole, 5,000 rows of cells took longer than Herdr gives a render. Code block editors are made EDITORS_AT_ONCE a
+// step, so a file with thousands of them still loads.
+const BIG_TABLE = 150, TABLE_ROW = 30, TABLE_BOX = 600, EDITORS_AT_ONCE = 200;
 const OUTLINE = 250;
 // Grammars the editor has no own of borrow the closest one it has.
 const FILE_LANG = { tf: "bash", tfvars: "bash", hcl: "bash", kt: "scala", kts: "scala", gradle: "groovy", drl: "java",
@@ -274,14 +278,22 @@ export default class MdView extends View {
       } catch (e) { this.error = `Cannot read this file: ${e}`; }
       this.release();
       if (this.text !== null) {
-        this.blocks = this.markdown ? parse(this.text) : [];
+        const blocks = this.blocks = this.markdown ? parse(this.text) : [];
         const syntax = this.syntax();
-        for (const b of this.blocks) if (b.kind === "code") {
+        let made = 0;
+        for (const b of blocks) {
+          if (b.kind === "table") {
+            // Columns as wide as their longest cell, worked out once.
+            b.cols = b.head.map((h, i) => Math.max(48, 26 + b.rows.reduce((w, r) => Math.max(w, plain(r[i] ?? "").length * 6.8), plain(h).length * 7.6)));
+            if (b.rows.length > BIG_TABLE) b.scroll = VirtualListScrollHandle.new();
+          }
+          if (b.kind !== "code") continue;
           const shown = b.code.slice(0, CODE_MAX_LINES);
           if (b.code.length > CODE_MAX_LINES) shown.push("… (block truncated)");
           b.lines = Math.max(1, shown.length);
           b.shown = shown.join("\n");
           b.state = blockState(b, syntax);
+          if (++made % EDITORS_AT_ONCE === 0) { cx.notify(); await cx.sleep(1); if (this.blocks !== blocks) return; }
         }
         // The outline: every heading that starts a section.
         this.blocks.forEach((b, block) => {
@@ -521,6 +533,7 @@ export default class MdView extends View {
     if (this.source) this.code?.set_selected_range({ start: m.start, end: m.end });
     else {
       this.bodyScroll.scroll_to_item(m.block);
+      if (m.row >= 0) this.blocks[m.block]?.scroll?.scroll_to_item(m.row, "center");
       if (m.code) this.blocks[m.block]?.state?.set_selected_range({ start: m.start, end: m.end });
     }
   }
@@ -621,10 +634,10 @@ export default class MdView extends View {
   }
 
   table(b, index, c) {
-    // Columns as wide as their longest cell; a table wider than the view shrinks and wraps.
-    const cols = b.head.map((h, i) => Math.max(48, 26 + Math.max(plain(h).length * 7.6, ...b.rows.map(r => plain(r[i]).length * 6.8))));
+    // A table wider than the view shrinks and wraps.
+    const cols = b.cols;
     const room = Math.max(240, this.width - 60 - (this.outline && this.heads.length ? OUTLINE : 0)), total = cols.reduce((a, w) => a + w, 0);
-    const widths = total > room ? cols.map(w => Math.max(48, w * room / total)) : cols;
+    const widths = total > room ? cols.map(w => Math.max(48, w * room / total)) : cols.slice();
     const row = (cellsOf, r, head) => h_flex().items_stretch().when(r >= 0 || head, el => el.border_b(1).border_color(c.border))
       .children(cellsOf.map((cell, i) => h_flex().w(widths[i]).flex_none().px(12).py(6).items_center()
         .when(head, el => el.justify_center()).when(i < cellsOf.length - 1, el => el.border_r(1).border_color(c.border))
@@ -633,14 +646,31 @@ export default class MdView extends View {
           // A selection in a cell stands for the table: "Copy as rich text" copies all of it.
           .on_selection_change(s => { if (s) this.sel = { block: index }; else if (this.sel?.block === index) this.sel = null; }),
           m => m.block === index && m.row === r && m.col === i) : div())));
-    return h_flex().my(8).child(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
+    if (b.rows.length <= BIG_TABLE) return h_flex().my(8).child(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
       .child(row(b.head, -1, true)).children(b.rows.map((r, n) => row(r, n, false))));
+    // A long table: its rows as plain text, one line each, in a box that scrolls; the heading row stays above. A line
+    // does not wrap, so the columns get a little more than the estimate.
+    if (total + 16 * cols.length <= room) for (let i = 0; i < widths.length; i++) widths[i] = cols[i] + 16;
+    const width = widths.reduce((a, w) => a + w, 0) + 2, id = `md-tv${index}`;
+    const line = (cellsOf, n) => h_flex().h(TABLE_ROW).items_stretch().border_b(1).border_color(c.border)
+      .when(this.at >= 0 && this.matches[this.at]?.block === index && this.matches[this.at]?.row === n, el => el.bg(c.block))
+      .children(cellsOf.map((cell, i) => h_flex().w(widths[i]).flex_none().px(12).items_center().min_w(0)
+        .when(i < cellsOf.length - 1, el => el.border_r(1).border_color(c.border))
+        .child(div().min_w(0).truncate().child(plain(cell ?? "")))));
+    return h_flex().my(8).child(v_flex().flex_none().w(width).border_t(1).border_l(1).border_r(1).border_color(c.border)
+      .child(row(b.head, -1, true))
+      .child(div().relative().w_full().h(Math.min(TABLE_BOX, b.rows.length * TABLE_ROW))
+        .child(v_virtual_list(id, b.rows.length, TABLE_ROW, n => String(n), range => b.rows.slice(range.start, range.end).map((r, k) => line(r, range.start + k)))
+          .track_scroll(b.scroll).size_full())
+        .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0())))
+      .child(div().pl(10).self_end().text_size(11.5).text_color(theme().dim).child(`${b.rows.length} rows`));
   }
 
   block(b, index, c) {
     if (b.kind === "table") return this.table(b, index, c);
+    // A block whose editor is not made yet takes its place at the same height.
     if (b.kind === "code") return div().my(8).p(12).rounded(4).bg(c.block)
-      .child(Editor.new(b.state).font_family(MONO).text_size(13).w_full().h(b.lines * CODE_LINE + 6));
+      .child(b.state ? Editor.new(b.state).font_family(MONO).text_size(13).w_full().h(b.lines * CODE_LINE + 6) : div().w_full().h(b.lines * CODE_LINE + 6));
     // What is selected in the prose is remembered, so its lines can be copied or sent.
     const view = TextView.markdown(`md-p${index}`, b.md).text_color(c.text).selectable(true).on_link_click((url, cx) => this.follow(url, cx))
       .on_selection_change(s => { if (s) this.sel = { block: index, range: s.range }; else if (this.sel?.block === index) this.sel = null; });
