@@ -13,7 +13,7 @@
       "args": {
         "name": "history"
       },
-      "words": "history log git commits show log branches blame annotate revisions tortoise"
+      "words": "history log git commits show log branches revisions tortoise"
     }
   ]
 }

@@ -71,7 +71,7 @@ export default class History extends View {
     try { this.mode = localStorage.getItem("mode") === "all" ? "all" : "branch"; } catch { /* default */ }
     this.list = VirtualListScrollHandle.new(); this.fileList = VirtualListScrollHandle.new();
     this.width = 0; this.side = true; this.pageError = null; this.resolving = false;
-    this.filter = InputState.new({ placeholder: "Filter loaded commits · Enter: search all, or go to a hash, branch or tag" });
+    this.filter = InputState.new({ placeholder: "Filter · Enter: search, or go to a hash, branch or tag" });
     this.filter.on("change", (_e, cx) => { this.at = this.shown().length ? 0 : -1; this.list.scroll_to_item(0); this.pickDetails(cx); cx.notify(); });
     this.filter.on("submit", (_e, cx) => this.submit(cx));
     this.filter.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
@@ -450,7 +450,7 @@ export default class History extends View {
     const rows = this.shown(), cursor = this.handle.is_focused(), listW = this.listWidth();
     const empty = this.error ?? (this.loading || this.resolving ? "Reading the history…" : !this.root ? "No repository" : (this.filter.value() ?? "").trim() ? (this.search ? "None of the commits found matches" : "No loaded commit matches: Enter searches all") : this.search ? `No commit has "${this.search}"` : "No commits yet");
     const tail = this.pageError ? `Could not read on: ${this.pageError}` : this.loading && rows.length ? "Reading more…"
-      : this.done && rows.length && !this.search && !(this.filter.value() ?? "").trim() ? (this.rows.length >= MAX_ROWS ? `The newest ${MAX_ROWS} · a hash or a search goes further` : this.start ? `The first commit · from ${short(this.start)}` : "The first commit") : null;
+      : this.done && rows.length && !this.search && !(this.filter.value() ?? "").trim() ? (this.rows.length >= MAX_ROWS ? `The newest ${MAX_ROWS} · a hash or a search goes further` : this.start ? `End of history from ${short(this.start)}` : "End of history") : null;
     return v_flex().flex_1().min_w(0).min_h(0)
       .child(div().flex_none().px(8).py(5).border_b(1).border_color(t.border)
         .child(Input.new(this.filter).w_full().h(26).px(8).rounded(6).border_1().border_color(this.typing ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
@@ -495,12 +495,12 @@ export default class History extends View {
         .when(c.refs.length > 0, el => el.child(h_flex().flex_wrap().gap(4).children(c.refs.slice(0, 20).map(r => this.pill(r, t)))
           .when(c.refs.length > 20, el => el.child(div().text_size(10.5).text_color(t.dim).child(`+${c.refs.length - 20}`)))))
         .child(h_flex().gap(4).pt(4)
-          .child(this.button("history-review", "Review", t, () => this.review(c), false, "Its diff in Review's Commit mode, with notes (Enter)"))
-          .child(this.button("history-copy", "Copy hash", t, (_e, cx) => this.copy(c, cx), false, "Ctrl+C"))
+          .child(this.button("history-review", "Review", t, () => this.review(c), false, "Its diff in Review's Commit mode, with notes (Enter or F4)"))
+          .child(this.button("history-copy", "Copy hash", t, (_e, cx) => this.copy(c, cx), false, "Copy the full hash (Ctrl+C)"))
           .child(this.button("history-send", "Send to Claude", t, (_e, cx) => this.send(c, cx), false, "Puts the hash and subject into the agent's prompt, not sent"))))
       .when(Boolean(body), el => el.child(div().id("history-body").flex_none().max_h(180).overflow_y_scroll().px(12).py(8).border_b(1).border_color(t.border)
         .text_size(12).text_color(t.muted).child(body)))
-      .child(div().flex_none().px(12).py(5).text_size(11.5).text_color(t.dim).child(!d ? "Reading the files…" : `${files.length} file${files.length === 1 ? "" : "s"} · click one for its diff in Review`))
+      .child(div().flex_none().px(12).py(5).text_size(11.5).text_color(t.dim).child(!d ? "Reading the files…" : files.length === 1 ? "1 file · click it for its diff in Review" : `${files.length} files · click one for its diff in Review`))
       .child(files.length === 0 ? div()
         : v_flex().flex_1().min_h(0).relative()
           .child(v_virtual_list("history-files", files.length, FILE_ROW, i => `${i}:${files[i].path}`, (range, _cx) => files.slice(range.start, range.end).map(f =>

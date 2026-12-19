@@ -84,7 +84,7 @@ export async function followNotes(notes, read) {
 }
 
 // The block for the agent's prompt: each note with the lines it is on, quoted (at most SENT_LINES of them). `what`
-// says what was reviewed, as Review's header line does: "against origin/main", "uncommitted changes".
+// says what was reviewed, as Review's header line does: "changes against origin/main", "uncommitted changes".
 export function notesBlock(notes, branch, what) {
   const sorted = [...notes].sort((a, b) => a.path.localeCompare(b.path) || a.from - b.from);
   const head = `Review notes for ${branch || "this checkout"}${what ? ` (${what})` : ""}:`;

@@ -39,7 +39,9 @@ async function homeOf(on) {
 // ended last. Named by the agent's space and tab, while it is open.
 function turnOf(terminal) {
   const a = terminal ? agents().find(a => a.address === terminal || a.address.endsWith(`/${terminal}`)) : null;
-  return a ? `the last turn of the agent in ${a.space_name} / ${a.tab_name}` : "the last turn";
+  // The tab only when it has a name of its own: Herdr numbers unnamed tabs, and "kit-test / 1" says nothing.
+  const tab = a?.tab_name && !/^\d+$/.test(a.tab_name) ? ` / ${a.tab_name}` : "";
+  return a ? `the last turn of the agent in ${a.space_name}${tab}` : "the last turn";
 }
 
 async function lastTurn(root, on) {
@@ -145,7 +147,8 @@ export default class Review extends View {
   }
 
   save() { try { localStorage.setItem("state", JSON.stringify(this.store)); } catch { /* not kept */ } }
-  pref() { return (this.root && this.store.base[this.root]) || { mode: "branch", arg: "" }; }
+  // A commit handed over by History is shown without being kept: the mode chosen here stays for the next opening.
+  pref() { return (this.root && this.override?.root === this.root && this.override) || (this.root && this.store.base[this.root]) || { mode: "branch", arg: "" }; }
   mode() { return this.pref().mode; }
   key() { return this.root ? notesKey(this.root, this.branch) : null; }
   git(args, timeout = 30000) {
@@ -162,6 +165,7 @@ export default class Review extends View {
     this.where = where; this.seen = where?.at ?? Date.now(); this.on = where?.on ?? null; this.root = null;
     // History hands over a mode with its argument (a commit to show): taken once the repository is known.
     this.wantBase = where?.mode ? { mode: where.mode, arg: where.arg ?? "" } : null;
+    this.override = null;
     this.wantPath = where?.path ?? null; // and a file of it to open
     this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = []; this.listed = null;
     this.refresh(cx);
@@ -170,8 +174,9 @@ export default class Review extends View {
   setBase(mode, arg, cx) {
     if (!this.root) return;
     // What was typed is kept for each mode: a branch typed in Branch is there again after a look at Uncommitted.
-    const was = this.store.base[this.root];
-    const args = { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [mode]: arg };
+    const was = this.pref(), stored = this.store.base[this.root];
+    this.override = null;
+    const args = { ...(stored?.args ?? {}), ...(stored ? { [stored.mode]: stored.arg } : {}), ...(was !== stored ? { [was.mode]: was.arg } : {}), [mode]: arg };
     this.store.base[this.root] = { mode, arg, args };
     this.save();
     this.baseInputs[mode].set_value(arg);
@@ -195,8 +200,8 @@ export default class Review extends View {
         if (root !== this.root) { this.root = root; this.baseInputs[this.mode()].set_value(this.pref().arg); this.listed = null; }
         if (this.wantBase) {
           const { mode: m, arg: a } = this.wantBase, was = this.store.base[root];
-          this.store.base[root] = { mode: m, arg: a, args: { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [m]: a } };
-          this.save(); this.baseInputs[m].set_value(a); this.wantBase = null;
+          this.override = { root, mode: m, arg: a, args: { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [m]: a } };
+          this.baseInputs[m].set_value(a); this.wantBase = null;
         }
         const { mode, arg } = this.pref();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
@@ -257,7 +262,7 @@ export default class Review extends View {
           const mb = await this.git(["merge-base", "HEAD", ref]);
           if (mb.code !== 0) throw new Error(`${ref} and HEAD have no commit in common`);
           base = mb.stdout.trim();
-          label = `against ${ref} (merge base ${base.slice(0, 9)})`;
+          label = `changes against ${ref} (merge base ${base.slice(0, 9)})`;
         }
         const range = tip ? [base, tip] : [base];
         // New files come from the git status read above: no second walk of the work tree.
@@ -646,7 +651,7 @@ export default class Review extends View {
               range => rows.slice(range.start, range.end).map(r => this.fileRow(r, t, r.file && r.file === this.current)))
               .track_scroll(this.listScroll).size_full()
               .on_item_click((key, cx) => { if (key.startsWith("f:")) this.pick(key.slice(2), cx); })
-          : div().p(10).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? (this.loading ? "Reading the changes…" : this.root ? `No changes${this.label ? ` · ${this.label}` : ""}` : "No repository")))
+          : div().p(10).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? (this.loading ? "Reading the changes…" : this.root ? (this.label === "uncommitted changes" ? "No uncommitted changes" : `No changes${this.label ? ` · ${this.label}` : ""}`) : "No repository")))
         .child(Scrollbar.vertical("review-files").viewport_from_layout().absolute().inset_0()))
       .child(this.notesPanel(t));
   }
