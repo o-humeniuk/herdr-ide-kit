@@ -81,13 +81,16 @@ async function sizeOf(t, file) {
   return Number.isFinite(n) ? n : null;
 }
 
-// Every second while the tab is in front (every ten while not): what was added since, or all again when the file
-// got shorter (rotated or cleared).
+// What was added since, or all again when the file got shorter (rotated or cleared). Each check starts a process
+// (wc), so: each second while the tab is in front and the log grows, each 3 seconds once it has been quiet for half a
+// minute, each 10 while the tab is not in front. A folder watch cannot stand in: on Windows a file that grows behind
+// an open handle is reported late, if at all.
 export function pollLog(view, file, cx) {
   const L = view.log;
   if (L.busy || !L.lines.length && L.note) return;
   const front = window()?.active !== false && focused()?.tab === shared("md-view")?.tabs?.[tabKey(file, machine())];
-  if (!front && ++L.tick % 10) return;
+  const every = !front ? 10 : Date.now() - (L.grewAt ?? 0) > 30000 ? 3 : 1;
+  if (++L.tick % every) return;
   L.busy = true;
   cx.spawn(async cx => {
     try {
@@ -95,7 +98,7 @@ export function pollLog(view, file, cx) {
       if (size === null || size === L.size) return;
       if (size < L.size) { L.busy = false; loadLog(view, file, cx); return; }
       const r = await exec(t.tail, ["-c", `+${L.size + 1}`, "--", file], { on: machine(), timeout: 30000 });
-      if (r.code === 0) { L.size = size; add(view, r.stdout, false); cx.notify(); }
+      if (r.code === 0) { L.size = size; L.grewAt = Date.now(); add(view, r.stdout, false); cx.notify(); }
     } catch { /* tried again next tick */ }
     finally { L.busy = false; }
   });

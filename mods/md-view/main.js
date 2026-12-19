@@ -160,7 +160,10 @@ export default class MdView extends View {
     this.raw = null; this.saved = null; this.crlf = false; this.cut = false;
     // A log reads its end with tail and follows it (log.js).
     this.isLog = isLogFile(props()?.file);
-    if (this.isLog) { logInit(this); if (!checking()) cx.timer.every(1000, cx => pollLog(this, props()?.file, cx)); }
+    if (this.isLog) {
+      logInit(this);
+      if (!checking()) cx.timer.every(1000, cx => pollLog(this, props()?.file, cx));
+    }
     this.load(cx);
     this.handle.focus();
     // A theme change, seen within a second: the editors are made again in its colours.
