@@ -433,10 +433,11 @@ export default class FileFind extends View {
       // The last search, selected, so that typing replaces it; the viewer in front may hand over its selection instead.
       this.offer(last.query ?? "");
       if (shared("md-view")?.files?.[focused()?.tab]) cx.spawn(async cx => { await this.takeSelection(cx); });
-      // Find in files starts from the row clicked last in this space's Files panel: the folder a file is in, the
-      // folder above a folder (it and the ones beside it, never above its root), a root as it is.
+      // Find in files starts from the row picked last in this space's Files panel, when it was picked after the folder
+      // chosen here: the folder a file is in, the folder above a folder (it and the ones beside it, never above its
+      // root), a root as it is.
       const p = shared("claude-files.picked");
-      if (p && p.space === this.where.space && (p.on ?? null) === this.where.on) {
+      if (p && p.space === this.where.space && (p.on ?? null) === this.where.on && (p.at ?? 0) > (saved?.at ?? 0)) {
         const up = path => path.replace(/\/[^/]*$/, ""), inside = (a, b) => (a + "/").toLowerCase().startsWith(b.toLowerCase() + "/");
         const folder = p.isRoot ? p.path : up(p.path);
         this.scope = { kind: "folder", path: inside(folder, p.root) ? folder : p.root, on: this.where.on };
@@ -682,7 +683,8 @@ export default class FileFind extends View {
 
   setScope(scope, cx) {
     this.picking = false;
-    this.scope = scope; setShared("file-find.places", { ...(shared("file-find.places") ?? {}), [this.where.space]: scope });
+    // The time is kept with it: a row picked in the Files panel after it wins, one picked before does not.
+    this.scope = scope; setShared("file-find.places", { ...(shared("file-find.places") ?? {}), [this.where.space]: { ...scope, at: Date.now() } });
     this.input.focus();
     cx.spawn(async cx => { await this.index(cx); });
     cx.notify();

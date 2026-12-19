@@ -846,14 +846,16 @@ export default class Files extends View {
   // One row on screen. No handlers here: a virtual list takes its clicks as a whole (press, pressRight).
   row(item, t) {
     if (item.note) return h_flex().h(28).pl(40).pr(12).items_center().text_size(12).text_color(t.dim).child(div().min_w(0).truncate().child(item.note));
-    const { tree, path } = item, picked = this.picked === item.key;
+    // The keyboard's row: an accent border while the panel has the keyboard, so it is told apart from the file in
+    // the viewer and the new files, which share the selected colour.
+    const { tree, path } = item, picked = this.picked === item.key, cursor = picked && this.handle.is_focused();
     if (item.root) {
       // A root: the folder's name, its full path in small type under it, and whether it is a git repository (its
       // branch) or a plain folder. Nothing while that is not known yet.
       const root = tree.root, base = norm(root), name = slashes(root).split("/").pop() || root, repo = tree.repo;
       const inside = item.shut ? [...this.recent].filter(([k]) => k.startsWith(base + "/")).map(([, v]) => v) : [];
       const dot = inside.some(v => !v.edit) ? t.accent : inside.length ? t.ansi4 : null;
-      return div().h(repo === undefined ? 40 : ROOT_H).px(6).child(h_flex().id(`root-${root}`).size_full().pl(8).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected))
+      return div().h(repo === undefined ? 40 : ROOT_H).px(6).child(h_flex().id(`root-${root}`).size_full().pl(8).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
         .child(svg(`mods/claude-files/chevron-${item.shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.dim))
         .child(svg("mods/claude-files/folder.svg").size(15).flex_none().text_color(repo ? t.accent : t.muted))
         .child(v_flex().flex_1().min_w(0)
@@ -872,7 +874,7 @@ export default class Files extends View {
     const dot = fresh || inside.some(v => !v.edit) ? t.accent : edited || inside.length ? t.ansi4 : null;
     // A folder holding git changes is named in the changed colour; a closed one also says how many files.
     const changed = entry.dir ? changedIn(tree.marks).get(abs) ?? 0 : 0;
-    return div().h(28).px(6).child(h_flex().id(`file-${item.key}`).size_full().pl(8 + item.depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(fresh || abs === this.selectedKey || picked, el => el.bg(t.selected))
+    return div().h(28).px(6).child(h_flex().id(`file-${item.key}`).size_full().pl(8 + item.depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(fresh || abs === this.selectedKey || picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
       .child(entry.dir ? svg(`mods/claude-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(this.icon(entry, path, t))
       .child(div().flex_1().min_w(0).truncate().when(changed > 0, el => el.text_color(t.blocked)).when(fresh, el => el.text_color(t.accent).font_semibold()).when(edited, el => el.text_color(t.ansi4)).child(entry.name))
@@ -919,7 +921,13 @@ export default class Files extends View {
       const root = item && rows.find(row => row.root && row.tree.root === item.tree.root);
       if (root) go(rows.indexOf(root));
     }
-    else if (k === "escape") { this.typed = ""; return; }
+    else if (k === "escape") {
+      // Gives the keyboard back to the tab in front: its viewer, else its terminal.
+      this.typed = "";
+      const tab = focused()?.tab, pane = panes().find(p => p.tab === tab && p.mod !== "claude-files");
+      if (pane) run("pane.focus", { pane: pane.pane });
+      cx.notify(); return;
+    }
     else if (!ctrl && !m.alt && k.length === 1 && k.trim()) {
       // Letters typed within a second make one name start; the next row that starts so is picked.
       const now = Date.now(), more = now - this.typedAt < 1000;
@@ -952,7 +960,7 @@ export default class Files extends View {
   pick(key, item) {
     this.picked = key;
     const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
-    setShared("claude-files.picked", { space: project(), on: tree.main ? this.on ?? null : null, path: abs, root: slashes(tree.root), isRoot: !path, dir: Boolean(item.root || item.entry?.dir) });
+    setShared("claude-files.picked", { space: project(), on: tree.main ? this.on ?? null : null, path: abs, root: slashes(tree.root), isRoot: !path, dir: Boolean(item.root || item.entry?.dir), at: Date.now() });
   }
 
   // A right-click opens a small menu at the pointer: a copy of this mod (see menuView). It copies paths itself and
