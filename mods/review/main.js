@@ -163,7 +163,7 @@ export default class Review extends View {
     // History hands over a mode with its argument (a commit to show): taken once the repository is known.
     this.wantBase = where?.mode ? { mode: where.mode, arg: where.arg ?? "" } : null;
     this.wantPath = where?.path ?? null; // and a file of it to open
-    this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = [];
+    this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = []; this.listed = null;
     this.refresh(cx);
   }
 
@@ -191,7 +191,8 @@ export default class Review extends View {
           .catch(e => ({ code: -1, stderr: String(e) }));
         if (top.code !== 0) { this.root = null; this.files = []; this.group(); this.error = `Not a git repository: ${this.where.cwd}`; return; }
         const root = top.stdout.trim();
-        if (root !== this.root) { this.root = root; this.baseInputs[this.mode()].set_value(this.pref().arg); this.seen = null; }
+        // Another repository: what was listed last no longer counts (`seen` is the request taken, not this).
+        if (root !== this.root) { this.root = root; this.baseInputs[this.mode()].set_value(this.pref().arg); this.listed = null; }
         if (this.wantBase) {
           const { mode: m, arg: a } = this.wantBase, was = this.store.base[root];
           this.store.base[root] = { mode: m, arg: a, args: { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [m]: a } };
