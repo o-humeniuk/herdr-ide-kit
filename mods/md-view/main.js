@@ -170,6 +170,10 @@ export default class MdView extends View {
     this.noting = null;
     this.noteInput = InputState.new({ placeholder: "Review note, Enter saves (the Review tab lists it)" });
     this.noteInput.on("submit", (_e, cx) => { this.saveNote(cx); cx.notify(); });
+    // Go to line (Ctrl+G): "120" or "120:5".
+    this.goingTo = false;
+    this.lineInput = InputState.new({ placeholder: "Line, or line:column" });
+    this.lineInput.on("submit", (_e, cx) => { this.goToLine(this.lineInput.value(), cx); cx.notify(); });
     this.findInput = InputState.new({ placeholder: "Find in file" });
     // The editor draws its selection only while it has the keyboard: the counter names the line as you type, and
     // Enter hands the keyboard to the editor at the match (F3 and Shift+F3 go on from there, Esc comes back here).
@@ -623,6 +627,18 @@ export default class MdView extends View {
     else if (m.code) this.blocks[m.block]?.state?.focus();
   }
 
+  goToLine(value, cx) {
+    const m = /^\s*(\d+)(?:\s*[:,]\s*(\d+))?\s*$/.exec(value ?? "");
+    if (!m) { this.say("Type a line number, or line:column", cx); return; }
+    const lines = this.text.split("\n").length, line = Math.max(1, Math.min(lines, +m[1]));
+    this.goingTo = false; this.showDiff = false;
+    this.here(); this.jump(line);
+    if (m[2] && this.source && this.code) {
+      const range = this.lineRange(line), c = range ? Math.min(range.start + Math.max(0, +m[2] - 1), range.end) : null;
+      if (c !== null) this.code.set_selected_range({ start: c, end: c });
+    }
+    if (this.source && this.code) this.code.focus(); else this.handle.focus();
+  }
   openFind() { this.showDiff = false; this.finding = true; this.inFind = true; this.findInput.focus(); }
   closeFind() { this.finding = false; this.matches = []; this.at = -1; this.handle.focus(); }
 
@@ -631,6 +647,10 @@ export default class MdView extends View {
     if (k === "f" && ctrl && !shift && this.isLog) this.logFilter.focus();
     else if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
     else if (k === "escape" && this.noting) { this.noting = null; this.handle.focus(); }
+    else if (k === "escape" && this.goingTo) { this.goingTo = false; this.handle.focus(); }
+    else if (k === "g" && ctrl && !shift && this.text !== null && !this.isLog) { this.goingTo = true; this.lineInput.set_value(""); this.lineInput.focus(); }
+    else if (k === "e" && ctrl && !shift && !e.modifiers?.alt) run("mod.open", { name: "recent-files" });
+    else if (k === "f4" && ctrl && !shift) { const tab = shared("md-view")?.tabs?.[tabKey(props()?.file ?? "", machine())]; if (tab) run("tab.close", { id: tab }); }
     else if (k === "s" && ctrl && !shift && this.editing) save(this, cx);
     else if (k === "escape" && this.editing && !this.finding) escapeEdit(this, cx);
     else if (k === "d" && ctrl && this.editing) return; // the editor's own
@@ -640,7 +660,7 @@ export default class MdView extends View {
     else if ((k === "left" || k === "right") && ctrl && e.modifiers?.alt) { this.here(); if (!navGo(k === "left" ? -1 : 1)) this.say(k === "left" ? "No place to go back to" : "No place to go forward to", cx); }
     else if (k === "escape" && this.finding && !this.inFind) { this.inFind = true; this.findInput.focus(); }
     else if (k === "escape" && this.finding) this.closeFind();
-    else if (k === "f3" || (k === "g" && ctrl && !shift)) { this.go(shift ? -1 : 1); this.fresh = false; this.reveal(); }
+    else if (k === "f3") { this.go(shift ? -1 : 1); this.fresh = false; this.reveal(); }
     else if (k === "c" && ctrl && e.modifiers?.alt && !shift) this.copyRich(cx);
     else if (k === "c" && ctrl && shift) this.copy(cx);
     else if (k === "v" && ctrl && shift && this.markdown && !this.editing) this.toggle();
@@ -674,7 +694,7 @@ export default class MdView extends View {
     this.search(); this.go(0);
   }
 
-  async close() { this.release(); this.findInput?.release(); this.noteInput?.release(); this.logFilter?.release(); }
+  async close() { this.release(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
 
   dismiss() {
     const id = props()?.overlay;
@@ -926,6 +946,11 @@ export default class MdView extends View {
         .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
         .child(this.button("md-note-save", "Save", t, (_e, cx) => { this.saveNote(cx); cx.notify(); }, true))
         .child(this.button("md-note-cancel", "✕", t, (_e, cx) => { this.noting = null; this.handle.focus(); cx.notify(); }))))
+      .when(this.goingTo, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+        .child(div().flex_none().text_size(12).text_color(t.dim).child(`Go to line (1–${this.text?.split("\n").length ?? 1})`))
+        .child(Input.new(this.lineInput).w(160).h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
+        .child(this.button("md-line-go", "Go", t, (_e, cx) => { this.goToLine(this.lineInput.value(), cx); cx.notify(); }, true))
+        .child(this.button("md-line-cancel", "✕", t, (_e, cx) => { this.goingTo = false; this.handle.focus(); cx.notify(); }))))
       .when(this.finding, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(Input.new(this.findInput).w(280).h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
         .child(div().min_w(70).flex_none().text_size(12).text_color(this.query && !this.matches.length ? t.blocked : t.dim)

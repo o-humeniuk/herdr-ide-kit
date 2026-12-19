@@ -4,7 +4,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { exec, readTextFile, theme, settings, props, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
-import { agentPane, sendToAgent, reference, openFile, paneName } from "./open.js";
+import { agentPane, sendToAgent, reference, openFile, paneName, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock } from "./notes.js";
 
@@ -485,7 +485,9 @@ export default class Review extends View {
     else if (k === "v" && !ctrl) this.toggleViewed(this.current, cx);
     else if (k === "s" && !ctrl) this.toggleSplit(cx);
     else if (k === "w" && !ctrl) this.toggleSpace(cx);
-    else if (k === "enter" && !ctrl) this.openInViewer();
+    else if ((k === "enter" || k === "f4") && !ctrl) this.openInViewer();
+    else if (k === "e" && ctrl && !m.shift && !m.alt) run("mod.open", { name: "recent-files" });
+    else if ((k === "left" || k === "right") && ctrl && m.alt) navGo(k === "left" ? -1 : 1);
     else if (k === "escape" && this.sel) { this.sel = null; cx.notify(); }
     else if (k === "f5" || (k === "r" && ctrl)) this.refresh(cx);
     else return;
@@ -588,7 +590,7 @@ export default class Review extends View {
       .child(this.button("review-prev", "↑", t, (_e, cx) => this.step(-1, cx), false, "Previous change (Shift+F7)"))
       .child(this.button("review-next", "↓", t, (_e, cx) => this.step(1, cx), false, "Next change (F7)"))
       .child(this.button("review-viewed", f?.viewed ? "Viewed ✓" : "Viewed", t, (_e, cx) => this.toggleViewed(this.current, cx), Boolean(f?.viewed), "Mark the file as looked at, until it changes again (V)"))
-      .child(this.button("review-open", "Open", t, () => this.openInViewer(), false, "Open the file in the viewer (Enter)"));
+      .child(this.button("review-open", "Open", t, () => this.openInViewer(), false, "Open the file in the viewer (Enter or F4)"));
     const noteBar = h_flex().h(38).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().text_size(12).text_color(t.dim).child(this.editing ? "Edit note" : lines ? `Note on ${f?.path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Note"))
       .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
