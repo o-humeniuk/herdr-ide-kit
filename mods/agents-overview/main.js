@@ -1,0 +1,116 @@
+// The palette's "Agents: what each one changed": one row per agent with its status, space and branch, how many files
+// its branch changed against the base, what its last turn changed (the kit's turn hook), and the review notes not
+// sent yet. A click shows the agent and opens Review there. Agents in one repository share its numbers.
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { agents, panes, spaces, exec, readTextFile, home, run, props, closeOverlay, checking, theme } from "herdr";
+import { paneName } from "./open.js";
+import { notesKey, loadNotes } from "./notes.js";
+
+const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
+const BASES = ["origin/main", "origin/master", "origin/develop", "main", "master", "develop"];
+const clock = ms => new Date(ms).toTimeString().slice(0, 5);
+const count = (text, sep = "\n") => (text ?? "").split(sep).filter(Boolean).length;
+
+// The home folder of a machine (this computer's, or a space's machine through herdr-core), found once.
+const HOMES = new Map();
+async function homeOf(on) {
+  if (!on) return home().replace(/\\/g, "/");
+  if (HOMES.has(on)) return HOMES.get(on);
+  const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 15000 }).catch(() => null);
+  const found = r && r.code === 0 && r.stdout ? r.stdout.replace(/\\/g, "/") : null;
+  if (found) HOMES.set(on, found);
+  return found;
+}
+
+// What one repository holds: { root, branch, base, changed, turn: { files, at } | null, notes }, or null outside git.
+async function repoFacts(cwd, on) {
+  const git = (args, timeout = 30000) => exec("git", [...READ, ...args], { cwd, on, timeout }).catch(() => ({ code: -1, stdout: "" }));
+  const top = await git(["rev-parse", "--show-toplevel"]);
+  if (top.code !== 0) return null;
+  const root = top.stdout.trim().replace(/\\/g, "/");
+  const [branchRun, sym, others, where] = await Promise.all([git(["branch", "--show-current"]),
+    git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]), git(["ls-files", "-z", "--others", "--exclude-standard"]), homeOf(on)]);
+  let base = sym.code === 0 ? sym.stdout.trim() : "";
+  for (const name of BASES) {
+    if (base) break;
+    if ((await git(["rev-parse", "--verify", "--quiet", `${name}^{commit}`])).code === 0) base = name;
+  }
+  const mb = base ? await git(["merge-base", "HEAD", base]) : null;
+  const diff = mb?.code === 0 ? await git(["diff", "--name-only", "-z", mb.stdout.trim()], 60000) : null;
+  let turn = null;
+  try {
+    const all = JSON.parse(await readTextFile(`${where}/.claude/run/herdr-recent/turns.json`, { on }) ?? "{}");
+    const key = Object.keys(all).find(k => k.toLowerCase() === root.toLowerCase()), last = key ? all[key]?.last : null;
+    if (last) {
+      const d = await git(["diff", "--name-only", "-z", last.before, last.after]);
+      if (d.code === 0) turn = { files: count(d.stdout, "\0"), at: last.at };
+    }
+  } catch { /* no turn saved */ }
+  const branch = branchRun.stdout.trim();
+  const notes = on ? null : (await loadNotes(notesKey(root, branch)).catch(() => [])).length;
+  return { root, branch, base, changed: diff?.code === 0 ? count(diff.stdout, "\0") + count(others.stdout, "\0") : null, turn, notes };
+}
+
+export default class AgentsOverview extends View {
+  init(_props, cx) {
+    this.rows = []; this.note = "Reading the agents' repositories…";
+    if (checking()) return;
+    const list = agents(), all = panes(), sp = spaces();
+    this.rows = list.map(a => {
+      const pane = all.find(p => p.pane === a.pane);
+      return { agent: a, name: a.pane_name || a.title || paneName(pane),  cwd: pane?.cwd ?? null, on: sp.find(s => s.id === a.space)?.machine ?? null, facts: undefined };
+    });
+    if (!this.rows.length) { this.note = "No agents are running"; return; }
+    this.note = "";
+    // One read per repository folder; each row fills in as its repository is read.
+    const byFolder = new Map();
+    for (const r of this.rows) if (r.cwd) { const k = `${r.on ?? ""}|${r.cwd}`; if (!byFolder.has(k)) byFolder.set(k, []); byFolder.get(k).push(r); }
+    for (const r of this.rows) if (!r.cwd) r.facts = null;
+    for (const group of byFolder.values()) {
+      cx.spawn(async cx => {
+        const facts = await repoFacts(group[0].cwd, group[0].on).catch(() => null);
+        for (const r of group) r.facts = facts;
+        cx.notify();
+      });
+    }
+  }
+
+  // Shows the agent, then opens Review in its space (Review reads the focused terminal's folder).
+  open(row, cx) {
+    run("space.select", { id: row.agent.space });
+    run("tab.select", { id: row.agent.tab });
+    run("pane.focus", { pane: row.agent.pane });
+    // Review opens before this dialog closes: a task left waiting here would be dropped with it.
+    if (row.facts) run("mod.open", { name: "review" });
+    const id = props()?.overlay;
+    if (id) closeOverlay(id);
+  }
+
+  render() {
+    const t = theme(), colour = { working: t.working, blocked: t.blocked, done: t.done, idle: t.dim };
+    const cell = (w, text, color = t.muted) => div().w(w).flex_none().truncate().text_color(color).child(text);
+    const head = h_flex().h(26).px(12).gap(10).items_center().text_size(11.5).text_color(t.dim).border_b(1).border_color(t.border)
+      .child(cell(150, "Agent", t.dim)).child(cell(110, "Space", t.dim)).child(cell(110, "Branch", t.dim))
+      .child(cell(160, "Changed", t.dim)).child(cell(110, "Last turn", t.dim)).child(div().flex_1().child("Notes"));
+    const rows = this.rows.map((r, i) => {
+      const f = r.facts, wait = f === undefined;
+      return h_flex().id(`agent-${i}`).h(30).px(12).gap(10).items_center().text_size(12.5).rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
+        .on_click((_e, cx) => this.open(r, cx))
+        .child(h_flex().w(150).flex_none().gap(6).items_center()
+          .child(div().w(8).h(8).flex_none().rounded(4).bg(colour[r.agent.status] ?? t.dim))
+          .child(div().min_w(0).truncate().text_color(t.foreground).child(r.name)))
+        .child(cell(110, r.agent.space_name))
+        .child(cell(110, wait ? "…" : f ? (f.branch || "detached") : "not in git", f ? t.accent : t.dim))
+        .child(cell(160, wait || !f ? "" : f.changed === null ? "no base found" : `${f.changed} file${f.changed === 1 ? "" : "s"}${f.base ? ` vs ${f.base}` : ""}`))
+        .child(cell(110, wait || !f ? "" : f.turn ? `${f.turn.files} file${f.turn.files === 1 ? "" : "s"} · ${clock(f.turn.at)}` : "none saved"))
+        .child(div().flex_1().truncate().text_color(f?.notes ? t.blocked : t.dim).child(wait || !f ? "" : f.notes === null ? "" : f.notes ? `${f.notes} not sent` : "none"));
+    });
+    return v_flex().size_full().bg(t.background).text_color(t.foreground)
+      .child(h_flex().h(36).px(12).items_center().text_size(13).child("Agents: what each one changed")
+        .child(div().flex_1()).child(div().text_size(11.5).text_color(t.dim).child("Click a row: Review in that space")))
+      .child(head)
+      .child(this.note ? div().p(16).text_size(13).text_color(t.dim).child(this.note)
+        : v_flex().id("agents-rows").flex_1().min_h(0).overflow_y_scrollbar().p(4).children(rows));
+  }
+}

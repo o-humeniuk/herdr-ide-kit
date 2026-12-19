@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "title": "Agents overview",
+  "overlay": {
+    "kind": "dialog",
+    "width": 760,
+    "height": 360
+  },
+  "palette": [
+    {
+      "title": "Agents: what each one changed",
+      "command": "mod.open",
+      "args": {
+        "name": "agents-overview"
+      },
+      "words": "agents overview status changes branch review notes last turn claude"
+    }
+  ]
+}
