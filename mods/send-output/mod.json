@@ -1,0 +1,19 @@
+{
+  "place": "none",
+  "title": "Send terminal output",
+  "overlay": {
+    "kind": "dialog",
+    "width": 480,
+    "height": 70
+  },
+  "palette": [
+    {
+      "title": "Send terminal output to Claude",
+      "command": "mod.open",
+      "args": {
+        "name": "send-output"
+      },
+      "words": "terminal output build test log error send claude agent selection paste"
+    }
+  ]
+}
