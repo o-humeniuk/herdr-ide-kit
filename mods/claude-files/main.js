@@ -338,10 +338,14 @@ export default class Files extends View {
   init(_props, cx) {
     // A copy opened as the right-click menu (see pressRight) is only that.
     if (props()?.menu) { this.asMenu = true; return; }
+    this.handle = cx.focus_handle(); this.typed = ""; this.typedAt = 0;
     // Delete asks through Herdr's confirm dialog, which runs "claude-files.delete": the panel whose request it is acts.
+    // "focus" comes from pane.go (Alt+arrows) or the palette: the keyboard works the tree then (keys()).
     if (!checking()) cx.spawn(async cx => {
       for (;;) {
-        if (await nextCommand() !== "delete") continue;
+        const command = await nextCommand();
+        if (command === "focus") { this.handle.focus(); if (!this.picked) this.keys({ key: "home" }, cx); cx.notify(); continue; }
+        if (command !== "delete") continue;
         const ask = shared("claude-files")?.trash;
         if (!ask || ask.to !== this.panelId || Date.now() - ask.at > 120000) continue;
         setShared("claude-files", { ...(shared("claude-files") ?? {}), trash: null });
@@ -877,8 +881,62 @@ export default class Files extends View {
       .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
   }
 
+  // The tree from the keyboard, as in an IDE's project view: ↑↓ move, → opens a folder or goes into it, ← closes it
+  // or goes to the folder above, Enter and F4 open, Ctrl+- closes every folder, letters jump to a name.
+  keys(e, cx) {
+    const k = (e.key ?? "").toLowerCase(), m = e.modifiers ?? {}, ctrl = m.control || m.platform;
+    const items = this.items ?? [], rows = items.filter(item => !item.note);
+    const at = rows.findIndex(item => item.key === this.picked), item = rows[at];
+    const go = i => {
+      const next = rows[Math.max(0, Math.min(rows.length - 1, i))];
+      if (!next) return;
+      this.pick(next.key, next); this.scroll.scroll_to_item(items.indexOf(next)); cx.notify();
+    };
+    const up = () => {
+      if (!item || item.root) return;
+      const parent = item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "";
+      go(rows.findIndex(row => row.key === `${item.tree.root}|${parent}`));
+    };
+    if (k === "down") go(at + 1);
+    else if (k === "up") go(at < 0 ? 0 : at - 1);
+    else if (k === "home") go(0);
+    else if (k === "end") go(rows.length - 1);
+    else if (k === "pagedown") go(at + 15);
+    else if (k === "pageup") go(at - 15);
+    else if (!item && (k === "right" || k === "left" || k === "enter" || k === "f4")) go(0);
+    else if (k === "right" && item.root) { if (item.shut) { this.fold(item.tree.root, false); this.extrasAt = 0; cx.notify(); } else go(at + 1); }
+    else if (k === "left" && item.root) { if (!item.shut) { this.fold(item.tree.root, true); cx.notify(); } }
+    else if (k === "right") { if (item.entry?.dir && !item.open) this.toggle(item.tree, item.path, cx); else if (item.entry?.dir) go(at + 1); }
+    else if (k === "left") { if (item.entry?.dir && item.open) this.toggle(item.tree, item.path, cx); else up(); }
+    else if (k === "enter" || k === "f4") {
+      if (item.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; cx.notify(); }
+      else if (item.entry?.dir) this.toggle(item.tree, item.path, cx);
+      else this.open(item.tree, item.path, cx);
+    }
+    else if (ctrl && (k === "-" || k === "minus" || k === "subtract")) {
+      for (const tree of [this.main(), ...(this.on ? [] : this.extras)])
+        for (const folder of [...tree.folders].filter(f => !f.includes("/"))) this.toggle(tree, folder, cx);
+      const root = item && rows.find(row => row.root && row.tree.root === item.tree.root);
+      if (root) go(rows.indexOf(root));
+    }
+    else if (k === "escape") { this.typed = ""; return; }
+    else if (!ctrl && !m.alt && k.length === 1 && k.trim()) {
+      // Letters typed within a second make one name start; the next row that starts so is picked.
+      const now = Date.now(), more = now - this.typedAt < 1000;
+      this.typed = (more ? this.typed : "") + k; this.typedAt = now;
+      const from = more ? Math.max(0, at) : at + 1, n = rows.length;
+      for (let i = 0; i < n; i++) {
+        const row = rows[(from + i) % n], name = (row.root ? row.tree.root.replace(/\\/g, "/").split("/").pop() : row.entry?.name ?? "").toLowerCase();
+        if (name.startsWith(this.typed)) { go((from + i) % n); break; }
+      }
+    }
+    else return;
+    cx.stop_propagation?.();
+  }
+
   // A click on a row: a root folds, a folder opens or closes, a file is picked and opens on a double-click.
   press(key, cx) {
+    this.handle?.focus();
     const item = this.byKey?.get(key), now = Date.now();
     const again = this.lastClick?.key === key && now - this.lastClick.at < 500;
     this.lastClick = again ? null : { key, at: now };
@@ -991,10 +1049,11 @@ export default class Files extends View {
     const t = theme();
     const font = this.code ? settings() : null;
     const items = !this.file && this.root ? this.flatten() : [];
-    this.byKey = new Map(items.map(item => [item.key, item]));
+    this.byKey = new Map(items.map(item => [item.key, item])); this.items = items;
     if (this.needScroll && this.revealIndex >= 0) { this.scroll.scroll_to_item(this.revealIndex, "center"); this.needScroll = false; }
     const bare = props()?.bare === true;
     return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+      .track_focus(this.handle).on_key_down((e, cx) => { if (!this.file) this.keys(e, cx); })
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
         .when(bare, el => el.text_size(12.5))

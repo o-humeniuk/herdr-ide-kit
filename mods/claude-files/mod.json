@@ -3,5 +3,13 @@
   "cloned_from": {
     "name": "files",
     "version": "0.1.21"
-  }
+  },
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Files panel: work it from the keyboard",
+      "command": "claude-files.focus",
+      "words": "files tree project view keyboard focus"
+    }
+  ]
 }
