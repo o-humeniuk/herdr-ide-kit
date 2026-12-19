@@ -35,7 +35,7 @@ TWINS = {
     "text-find": {
         "mode": "text",
         "mod": {"place": "none", "title": "Find in files", "overlay": {"kind": "dialog", "width": 1000, "height": 560},
-                "palette": [{"title": "Find text in files", "command": "mod.open", "args": {"name": "text-find"},
+                "palette": [{"title": "Find in files", "command": "mod.open", "args": {"name": "text-find"},
                              "words": "search grep text content find in files"}]},
     },
     "recent-files": {

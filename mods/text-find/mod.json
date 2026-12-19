@@ -8,7 +8,7 @@
   },
   "palette": [
     {
-      "title": "Find text in files",
+      "title": "Find in files",
       "command": "mod.open",
       "args": {
         "name": "text-find"
