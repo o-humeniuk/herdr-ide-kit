@@ -5,7 +5,7 @@
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
-import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared } from "herdr";
+import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared, watchFolder } from "herdr";
 import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId, quoteOf } from "./notes.js";
@@ -222,19 +222,40 @@ export default class MdView extends View {
       this.takeKeyboard();
     });
     // One timer, and it works only while this tab is in front: then the theme, the tab names, the place for Back,
-    // the edit flag for the tab cap, and the file on disk (every 1.5 seconds here, 4.5 on another machine). When
-    // the tab comes to the front or leaves it, the time is noted for the tab cap: shared state is written then only.
+    // the edit flag for the tab cap, and the file on disk. When the tab comes to the front or leaves it, the time is
+    // noted for the tab cap: shared state is written then only.
     let tick = 0, front = false;
     cx.timer.every(1500, cx => {
       const tab = shared("md-view")?.tabs?.[tabKey(file ?? "", machine())], now = Boolean(tab) && focused()?.tab === tab;
       if (tab && now !== front) setShared("md-view.seen", { ...(shared("md-view.seen") ?? {}), [tab]: Date.now() });
       front = now;
-      if (!now) return;
+      if (!now) { this.watch?.cancel(); return; }
       restyled(cx);
       nameTabs(file);
       this.here(file, cx, true);
       this.flagEditing();
-      if (!machine() || ++tick % 3 === 0) this.followFile(file, cx);
+      // A file here is followed by the watch below; read every 1.5 seconds only when it cannot watch, every 4.5 on
+      // another machine (Herdr watches this computer's folders only).
+      if (machine() ? ++tick % 3 === 0 : !this.watching) this.followFile(file, cx);
+    });
+    // The tab in front watches its file's folder and reads the file when a change names it: one watch at a time, of
+    // the 64 Herdr shares among all mods. Leaving the front cancels it (the timer above).
+    if (file && !machine()) cx.spawn(async cx => {
+      const dir = file.replace(/\\/g, "/").replace(/\/[^/]*$/, ""), me = file.replace(/\\/g, "/").toLowerCase();
+      for (let failed = 0, gap = true; failed < 3;) {
+        if (!front) { gap = true; await cx.sleep(500); continue; }
+        this.watch = watchFolder(dir); this.watching = true;
+        // What changed while nothing watched: the tab was behind, or the watch failed.
+        if (gap) { gap = false; this.followFile(file, cx); }
+        let paths;
+        try { paths = await this.watch; failed = 0; } catch { paths = []; failed++; gap = true; await cx.sleep(1500); }
+        if (!paths.length) gap = true; // cancelled: the tab left the front
+        this.watching = false; this.watch = null;
+        // Windows gives the paths as \\?\C:\...: compared without that prefix.
+        const named = paths.some(p => { const q = p.replace(/\\/g, "/").replace(/^\/\/\?\//, "").toLowerCase(); return q === me || q === dir.toLowerCase(); });
+        // An agent writes a file in bursts: let it finish before reading.
+        if (named) { await cx.sleep(150); this.followFile(file, cx); }
+      }
     });
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
     cx.timer.after(300, () => this.takeKeyboard());
