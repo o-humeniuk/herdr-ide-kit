@@ -413,12 +413,12 @@ export default class MdView extends View {
       this.say(`Closed ${capped.names.join(", ")}: ${TAB_CAP_SHOWN} viewer tabs at most in a space`, cx);
     }
     const line = this.isLog ? null : this.source && this.code ? this.caretLine() : this.placeLine ?? null;
-    const was = shared("md-view.here"), path = file.replace(/\\/g, "/"), on = machine();
-    if (was?.path === path && was?.on === on && was?.line === line) return;
+    const was = shared("md-view.here"), path = file.replace(/\\/g, "/"), on = machine(), space = focused()?.space ?? null;
+    if (was?.path === path && was?.on === on && was?.line === line && was?.space === space) return;
     // From the timer, only a new file or a move of 3 lines or more (what Back tells apart), in an active window:
     // every write re-renders every copy. Before a jump it is said exactly.
-    if (timer && (window()?.active === false || (was?.path === path && was?.on === on && line !== null && was?.line != null && Math.abs(line - was.line) < 3))) return;
-    setShared("md-view.here", { path, on, line });
+    if (timer && (window()?.active === false || (was?.path === path && was?.on === on && was?.space === space && line !== null && was?.line != null && Math.abs(line - was.line) < 3))) return;
+    setShared("md-view.here", { path, on, line, space });
   }
 
   // Tells open.js that this tab must stay (being edited, or a log following its end), so that the tab cap leaves it.
