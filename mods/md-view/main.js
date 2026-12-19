@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared } from "herdr";
-import { register, tabKey, reference, sendToAgent, paneName, openFile } from "./open.js";
+import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId } from "./notes.js";
 import { goToDeclaration, findUsages, wordAt } from "./goto.js";
@@ -208,7 +208,7 @@ export default class MdView extends View {
     cx.timer.every(2000, () => nameTabs(file));
     // The file in front follows changes on disk (an agent's edit): checked every 1.5 seconds here, 5 on another machine.
     let tick = 0;
-    cx.timer.every(1500, cx => { if (!machine() || ++tick % 3 === 0) this.followFile(file, cx); });
+    cx.timer.every(1500, cx => { this.here(file); if (!machine() || ++tick % 3 === 0) this.followFile(file, cx); });
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
     cx.timer.after(300, () => this.takeKeyboard());
     cx.timer.after(900, () => this.takeKeyboard());
@@ -348,6 +348,17 @@ export default class MdView extends View {
     });
   }
 
+  // The place this viewer shows, for Back and Forward (open.js): its file and the caret's line, while its tab is in
+  // front. Said every 1.5 seconds, and at once before a jump from here.
+  here(file = props()?.file) {
+    if (!file || props()?.overlay || this.text === null) return;
+    const tab = shared("md-view")?.tabs?.[tabKey(file, machine())];
+    if (!tab || focused()?.tab !== tab) return;
+    const line = this.source && this.code ? this.lineOf(this.text, this.code.selected_range().start) : this.placeLine ?? null;
+    const was = shared("md-view.here"), path = file.replace(/\\/g, "/"), on = machine();
+    if (was?.path !== path || was?.on !== on || was?.line !== line) setShared("md-view.here", { path, on, line });
+  }
+
   // Shows the file again when it changed on disk, at the same place: only for the tab in front of an active window,
   // and never over unsaved edits or while editing. A log follows itself (log.js); a file cut at LIMIT is not read.
   async followFile(file, cx) {
@@ -414,6 +425,7 @@ export default class MdView extends View {
 
   jump(line, mark) {
     if (!line || this.text === null) return;
+    this.placeLine = line;
     if (this.source) {
       this.editor();
       const range = this.lineRange(line);
@@ -623,8 +635,9 @@ export default class MdView extends View {
     else if (k === "escape" && this.editing && !this.finding) escapeEdit(this, cx);
     else if (k === "d" && ctrl && this.editing) return; // the editor's own
     else if (k === "n" && e.modifiers?.alt && !ctrl) this.startNote(cx);
-    else if (k === "b" && ctrl && !shift) this.declaration(cx);
-    else if (k === "f7" && e.modifiers?.alt) this.usages(cx);
+    else if (k === "b" && ctrl && !shift) { this.here(); this.declaration(cx); }
+    else if (k === "f7" && e.modifiers?.alt) { this.here(); this.usages(cx); }
+    else if ((k === "left" || k === "right") && ctrl && e.modifiers?.alt) { this.here(); if (!navGo(k === "left" ? -1 : 1)) this.say(k === "left" ? "No place to go back to" : "No place to go forward to", cx); }
     else if (k === "escape" && this.finding && !this.inFind) { this.inFind = true; this.findInput.focus(); }
     else if (k === "escape" && this.finding) this.closeFind();
     else if (k === "f3" || (k === "g" && ctrl && !shift)) { this.go(shift ? -1 : 1); this.fresh = false; this.reveal(); }
@@ -747,6 +760,7 @@ export default class MdView extends View {
   // A link in the preview. A web or mail link goes to the system; a path opens in the viewer, from this file's folder,
   // at "#L40" or at a "#heading" of a Markdown file; "#heading" alone shows that section here.
   follow(url, cx) {
+    this.here();
     const file = (props()?.file ?? "").replace(/\\/g, "/"), on = machine() ?? undefined;
     if (/^[a-z][a-z0-9+.-]+:/i.test(url) && !/^file:/i.test(url)) { cx.open_url(url); return; }
     const target = url.replace(/^file:\/\/(localhost)?/i, ""), hash = target.indexOf("#");

@@ -18,7 +18,37 @@ export const viewerOnly = tab => { const inTab = panes().filter(p => p.tab === t
 // for this computer. `mark`: { find, ci }, the text on that line to select (a search's match, a declared name); without
 // it the caret goes to the line's first word. History lists this computer's files only: the dialogs that read it open
 // files here.
-export function openFile(path, space, line, on, mark) {
+// Back and forward (IntelliJ's Ctrl+Alt+Left/Right): the places jumped between, shared by every mod.
+// shared("md-view.nav") = { list: [{ path, on, line }], at }; shared("md-view.here") is the place the viewer in front
+// shows (it says so itself, see main.js). Every openFile records where it went from and to; going back or forward
+// moves `at` and records nothing.
+const NAV = "md-view.nav", NAV_MAX = 50;
+const samePlace = (a, b) => Boolean(a && b) && tabKey(a.path, a.on) === tabKey(b.path, b.on) && (a.line == null || b.line == null || Math.abs(a.line - b.line) < 3);
+function navPush(to) {
+  const nav = shared(NAV) ?? { list: [], at: -1 }, here = shared("md-view.here");
+  let list = nav.list.slice(0, nav.at + 1);
+  if (here && !samePlace(list[list.length - 1], here)) list.push(here);
+  if (samePlace(list[list.length - 1], to)) list[list.length - 1] = { ...list[list.length - 1], line: to.line ?? list[list.length - 1].line };
+  else list.push(to);
+  list = list.slice(-NAV_MAX);
+  setShared(NAV, { list, at: list.length - 1 });
+}
+// Goes `step` places back (-1) or forward (1). False when there is none that way.
+export function navGo(step) {
+  const nav = shared(NAV) ?? { list: [], at: -1 }, here = shared("md-view.here");
+  let { list, at } = nav;
+  // Moved on since the last jump (scrolled, another tab): where it is now is kept, so that Forward comes back to it.
+  if (step < 0 && here && at === list.length - 1 && !samePlace(list[at], here)) { list = [...list, here].slice(-NAV_MAX); at = list.length - 1; }
+  const next = at + step;
+  if (next < 0 || next >= list.length) return false;
+  setShared(NAV, { list, at: next });
+  const place = list[next];
+  openFile(place.path, null, place.line ?? undefined, place.on ?? undefined, undefined, { record: false });
+  return true;
+}
+
+export function openFile(path, space, line, on, mark, { record = true } = {}) {
+  if (record) navPush({ path: path.replace(/\\/g, "/"), on: on ?? null, line: line ?? null });
   const state = shared("md-view") ?? {}, key = tabKey(path, on), all = allTabs();
   const tabs = Object.fromEntries(Object.entries(state.tabs ?? {}).filter(([, id]) => all.some(t => t.id === id)));
   const files = Object.fromEntries(Object.entries(state.files ?? {}).filter(([id]) => all.some(t => t.id === id)));
