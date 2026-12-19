@@ -31,7 +31,19 @@ export function filter(view) {
   L.shown = q ? L.lines.map((l, i) => l.text.toLowerCase().includes(q) ? i : -1).filter(i => i >= 0) : null;
 }
 
-const rows = L => L.shown ?? L.lines.map((_l, i) => i);
+// The rows shown and the count of error lines, kept until the lines change: a log holds up to 50,000, too many to
+// walk on every render. Lines are only added at the end and dropped from the start, so the first line and the
+// count tell a change.
+const counted = L => {
+  if (L.counted?.first !== L.lines[0] || L.counted.n !== L.lines.length)
+    L.counted = { first: L.lines[0], n: L.lines.length, all: null, errors: L.lines.reduce((n, l) => n + (l.kind === "error" ? 1 : 0), 0) };
+  return L.counted;
+};
+const rows = L => {
+  if (L.shown) return L.shown;
+  const c = counted(L);
+  return c.all ??= L.lines.map((_l, i) => i);
+};
 
 // Enter: the next ERROR line. Steps on from the one gone to last while the log has not scrolled since: near the end the
 // scroll cannot move, so the offset alone would find the same line again.
@@ -133,7 +145,7 @@ function lineEl(l, t, dark) {
 }
 
 export function logPanel(view, file, t, dark, mono) {
-  const L = view.log, list = rows(L), errors = L.lines.reduce((n, l) => n + (l.kind === "error" ? 1 : 0), 0);
+  const L = view.log, list = rows(L), errors = counted(L).errors;
   const bar = h_flex().h(36).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
     .child(Input.new(view.logFilter).w(300).h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
     .child(div().flex_1().text_size(12).text_color(t.dim).child(L.note || `${L.shown ? `${list.length} of ` : ""}${L.lines.length} lines · ${errors} with errors`))

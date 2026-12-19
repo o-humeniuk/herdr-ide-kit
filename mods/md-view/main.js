@@ -703,6 +703,22 @@ export default class MdView extends View {
     this.matches = found; this.at = found.length ? 0 : -1;
   }
 
+  // The matches of one paragraph or table cell, found once per search rather than in every render: up to 2,000
+  // matches, walked for each of hundreds of blocks, cost a render its time in a large file.
+  matchesOf(key) {
+    if (this.markIndex?.of !== this.matches) {
+      const by = new Map();
+      this.matches.forEach((m, i) => {
+        if (m.code || m.block === undefined) return;
+        const k = m.row === undefined ? `p${m.block}` : `t${m.block}:${m.row}:${m.col}`;
+        if (!by.has(k)) by.set(k, []);
+        by.get(k).push(i);
+      });
+      this.markIndex = { of: this.matches, by };
+    }
+    return this.markIndex.by.get(key) ?? [];
+  }
+
   // Moves to the next (1), previous (-1) or current (0) match and brings it into view.
   go(step) {
     const n = this.matches.length;
@@ -775,9 +791,9 @@ export default class MdView extends View {
   }
 
   // Paints this TextView's matches: all in one color, the current one stronger.
-  marked(view, test) {
+  marked(view, key) {
     if (!this.finding) return view;
-    this.matches.forEach((m, i) => { if (test(m)) view = view.highlight_range(m.start, m.end, i === this.at ? FOUND_AT : FOUND); });
+    for (const i of this.matchesOf(key)) { const m = this.matches[i]; view = view.highlight_range(m.start, m.end, i === this.at ? FOUND_AT : FOUND); }
     return view;
   }
 
@@ -849,7 +865,7 @@ export default class MdView extends View {
           .on_link_click((url, cx) => this.follow(url, cx))
           // A selection in a cell stands for the table: "Copy as rich text" copies all of it.
           .on_selection_change(s => { if (s) this.sel = { block: index }; else if (this.sel?.block === index) this.sel = null; }),
-          m => m.block === index && m.row === r && m.col === i) : div())));
+          `t${index}:${r}:${i}`) : div())));
     if (b.rows.length <= BIG_TABLE) return h_flex().my(8).child(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
       .child(row(b.head, -1, true)).children(b.rows.map((r, n) => row(r, n, false))));
     // A long table: its rows as plain text, one line each, in a box that scrolls; the heading row stays above. A line
@@ -878,7 +894,7 @@ export default class MdView extends View {
     // What is selected in the prose is remembered, so its lines can be copied or sent.
     const view = TextView.markdown(`md-p${index}`, b.md).text_color(c.text).selectable(true).on_link_click((url, cx) => this.follow(url, cx))
       .on_selection_change(s => { if (s) this.sel = { block: index, range: s.range }; else if (this.sel?.block === index) this.sel = null; });
-    const shown = this.marked(view, m => m.block === index && m.row === undefined && !m.code);
+    const shown = this.marked(view, `p${index}`);
     // A section's heading gets room above it, so that it does not sit against the paragraph before.
     const level = index > 0 ? /^(#{1,6})\s/.exec(b.md.trimStart())?.[1].length : 0;
     return level ? div().pt(level <= 2 ? 18 : 12).child(shown) : shown;
