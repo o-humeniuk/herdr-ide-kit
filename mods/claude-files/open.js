@@ -47,6 +47,22 @@ export function navGo(step) {
   return true;
 }
 
+// At most TAB_CAP viewer tabs in a space: opening one more closes the one shown longest ago. Never the tab in front,
+// one being edited, or one that holds more than a viewer. shared("md-view.seen") maps a viewer tab to when it was
+// last in front, shared("md-view.editing") to true while it is edited (main.js keeps both).
+const TAB_CAP = 10;
+function capTabs(space) {
+  const sp = spaces().find(s => s.id === space);
+  if (!sp) return;
+  const files = shared("md-view")?.files ?? {}, seen = shared("md-view.seen") ?? {}, editing = shared("md-view.editing") ?? {};
+  const front = focused()?.tab;
+  const viewers = sp.tabs.map(t => t.id).filter(id => files[id] && viewerOnly(id));
+  const spare = viewers.filter(id => id !== front && !editing[id]).sort((a, b) => (seen[a] ?? 0) - (seen[b] ?? 0));
+  for (let extra = viewers.length + 1 - TAB_CAP; extra > 0 && spare.length; extra--) run("tab.close", { id: spare.shift() });
+  const ids = new Set(allTabs().map(t => t.id));
+  setShared("md-view.seen", Object.fromEntries(Object.entries(seen).filter(([id]) => ids.has(id))));
+}
+
 export function openFile(path, space, line, on, mark, { record = true } = {}) {
   if (record) navPush({ path: path.replace(/\\/g, "/"), on: on ?? null, line: line ?? null });
   const state = shared("md-view") ?? {}, key = tabKey(path, on), all = allTabs();
@@ -63,6 +79,7 @@ export function openFile(path, space, line, on, mark, { record = true } = {}) {
     run("md-view.reload");
     return;
   }
+  capTabs(space ?? focused()?.space);
   setShared("md-view", { tabs, files, machines, from, history, pending: { path: key, before: all.map(t => t.id) } });
   run("tab.new", { mod: "md-view", props: { file: path, ...(line ? { line } : {}), ...(line && mark ? { mark } : {}), ...(on ? { on } : {}) }, space: space ?? undefined, name: path.split(/[\\/]/).pop() });
 }

@@ -212,7 +212,7 @@ export default class MdView extends View {
     cx.timer.every(2000, () => nameTabs(file));
     // The file in front follows changes on disk (an agent's edit): checked every 1.5 seconds here, 5 on another machine.
     let tick = 0;
-    cx.timer.every(1500, cx => { this.here(file); if (!machine() || ++tick % 3 === 0) this.followFile(file, cx); });
+    cx.timer.every(1500, cx => { this.here(file); this.flagEditing(); if (!machine() || ++tick % 3 === 0) this.followFile(file, cx); });
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
     cx.timer.after(300, () => this.takeKeyboard());
     cx.timer.after(900, () => this.takeKeyboard());
@@ -358,9 +358,17 @@ export default class MdView extends View {
     if (!file || props()?.overlay || this.text === null) return;
     const tab = shared("md-view")?.tabs?.[tabKey(file, machine())];
     if (!tab || focused()?.tab !== tab) return;
+    const seen = shared("md-view.seen") ?? {}; // to 10 seconds: enough to tell the oldest tab
+    if (!(seen[tab] > Date.now() - 10000)) setShared("md-view.seen", { ...seen, [tab]: Date.now() });
     const line = this.source && this.code ? this.lineOf(this.text, this.code.selected_range().start) : this.placeLine ?? null;
     const was = shared("md-view.here"), path = file.replace(/\\/g, "/"), on = machine();
     if (was?.path !== path || was?.on !== on || was?.line !== line) setShared("md-view.here", { path, on, line });
+  }
+
+  // Tells open.js that this tab is being edited, so that the tab cap never closes it.
+  flagEditing() {
+    const tab = shared("md-view")?.tabs?.[tabKey(props()?.file ?? "", machine())], all = shared("md-view.editing") ?? {};
+    if (tab && Boolean(all[tab]) !== this.editing) setShared("md-view.editing", { ...all, [tab]: this.editing || undefined });
   }
 
   // Shows the file again when it changed on disk, at the same place: only for the tab in front of an active window,

@@ -21,6 +21,7 @@ export function startEdit(view, cx) {
   if (why) { view.say(why, cx); return; }
   const range = view.code?.selected_range();
   view.editing = true; view.dirty = false; view.conflict = false; view.asking = false;
+  view.flagEditing();
   view.showDiff = false; view.closeFind();
   if (view.markdown) view.source = true;
   view.code?.release(); view.code = null;
@@ -37,6 +38,7 @@ export function startEdit(view, cx) {
 // Back to reading: the file is read again, so the preview, the outline and search see what was saved.
 export function stopEdit(view, cx) {
   view.editing = false; view.dirty = false; view.conflict = false; view.asking = false;
+  view.flagEditing();
   view.load(cx, { force: true });
   view.handle.focus();
 }
