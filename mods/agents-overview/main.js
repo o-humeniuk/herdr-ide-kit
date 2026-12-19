@@ -49,8 +49,8 @@ function runningOf(agent, background) {
   for (const t of tasks) kinds.set(t.type, (kinds.get(t.type) ?? 0) + 1);
   if (helpers.length) kinds.set("terminal", helpers.length);
   const n = tasks.length + helpers.length;
-  if (!n) return { text: "–", tip: entry ? `Nothing left running at ${clock(entry.at)}` : "No record: the turn hook keeps one at each turn's end", any: false };
-  const word = (k, c) => `${c} ${k === "subagent" ? "agent" : k}${c === 1 ? "" : "s"}`;
+  if (!n) return { text: entry ? "nothing" : "no record", tip: entry ? `Nothing left running at ${clock(entry.at)}` : "No record: the turn hook keeps one at each turn's end", any: false };
+  const word = (k, c) => `${c} ${k}${c === 1 ? "" : "s"}`;
   const text = kinds.size > 2 ? `${n} running` : [...kinds].map(([k, c]) => word(k, c)).join(" · ");
   const tip = [...tasks.map(t => `${t.type}: ${t.what || "(no description)"}`), ...helpers.map(t => `terminal: ${t.name || t.address}`)].join("\n")
     + (entry ? `\nAs of ${clock(entry.at)}, the end of its last turn` : "");
@@ -148,8 +148,8 @@ export default class AgentsOverview extends View {
         .child(cell(110, r.agent.space_name))
         .child(cell(110, wait ? "…" : f ? (f.branch || "detached") : "not in git", f ? t.accent : t.dim))
         .child(cell(150, wait || !f ? "" : f.changed === null ? "no base found" : `${f.changed} file${f.changed === 1 ? "" : "s"}${f.base ? ` vs ${f.base}` : ""}`))
-        // The hook keeps one turn per repository: it shows on the row of the agent that had it, "–" on the others.
-        .child(cell(110, wait || !f ? "" : !f.turn ? "none saved" : !mine(r.agent, f.turn.by) ? "–" : `${f.turn.files} file${f.turn.files === 1 ? "" : "s"} · ${clock(f.turn.at)}`))
+        // The hook keeps one turn per repository: it shows on the row of the agent that had it.
+        .child(cell(110, wait || !f ? "" : !f.turn ? "none saved" : !mine(r.agent, f.turn.by) ? "another agent's" : `${f.turn.files} file${f.turn.files === 1 ? "" : "s"} · ${clock(f.turn.at)}`))
         .child(div().id(`running-${i}`).w(120).flex_none().truncate().text_color(left ? t.blocked : going?.any ? t.muted : t.dim)
           .when(Boolean(going), el => el.tooltip(going.tip)).child(going ? going.text : "…"))
         .child(div().flex_1().truncate().text_color(f?.notes ? t.blocked : t.dim).child(wait || !f ? "" : f.notes === null ? "" : f.notes ? `${f.notes} not sent` : "none"));
