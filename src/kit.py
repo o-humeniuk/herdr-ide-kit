@@ -674,7 +674,12 @@ class Kit:
             if self.act("remove the Markdown path rule from %s" % path):
                 self.backup(path, self.claude, "claude")
                 head, rest = text.split(MD_START, 1)
-                self.write_text(path, (head.rstrip("\n") + "\n" + rest.split(MD_END, 1)[1].lstrip("\n")).lstrip("\n"))
+                left = (head.rstrip("\n") + "\n" + rest.split(MD_END, 1)[1].lstrip("\n")).lstrip("\n")
+                # Nothing but the rule was in it: the install made the file, so it goes (the backup keeps it).
+                if left.strip():
+                    self.write_text(path, left)
+                else:
+                    os.remove(path)
         elif MD_HEADING in text:
             self.say("note", "CLAUDE.md has a '%s' section this installer did not write: left as it is" % MD_HEADING)
         print("\n%s" % ("Dry run finished." if self.dry else "Removed. Backups are in %s."
