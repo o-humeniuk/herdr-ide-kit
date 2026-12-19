@@ -239,17 +239,25 @@ export default class History extends View {
     this.loading = true; cx.notify();
     const gen = this.gen;
     try {
-      let args;
+      let args, r;
       const skip = ["--skip", String(first ? 0 : this.rows.length)];
       if (this.search) {
-        // git takes --grep and --author together as both: the message is searched, then the author when nothing matched.
-        const q = this.search;
-        args = ["log", "-z", "-n", String(PAGE), ...skip, FORMAT, "-i", "-F",
-          this.searchBy === "author" ? `--author=${q}` : `--grep=${q}`, ...(this.mode === "all" ? ["--all"] : ["HEAD"]), "--"];
+        // git takes --grep and --author together as both: the message and the author are searched apart, both started
+        // for the first page (each walks the whole history when little matches). The message's hits are taken as soon
+        // as there are any; the author's run is waited for only when there are none.
+        const q = this.search, by = b => ["log", "-z", "-n", String(PAGE), ...skip, FORMAT, "-i", "-F",
+          b === "author" ? `--author=${q}` : `--grep=${q}`, ...(this.mode === "all" ? ["--all"] : ["HEAD"]), "--"];
+        if (first) {
+          const hits = run => run.code === 0 && run.stdout.length > 0;
+          const authorRun = this.git(by("author"), 20000), message = await this.git(by("message"), 20000);
+          const author = hits(message) ? null : await authorRun;
+          this.searchBy = hits(message) || !author || !hits(author) ? "message" : "author";
+          args = null; r = this.searchBy === "author" ? author : message;
+        } else args = by(this.searchBy);
       } else {
         args = ["log", "-z", "-n", String(PAGE), ...skip, FORMAT, ...(this.start ? [this.start] : this.mode === "all" ? ["--all"] : ["HEAD"]), "--"];
       }
-      const r = await this.git(args, 20000);
+      if (args) r = await this.git(args, 20000);
       if (gen !== this.gen) return;
       if (r.code !== 0) {
         // A repository without commits says so in its own words.
@@ -288,7 +296,6 @@ export default class History extends View {
     // The box is cleared: typing in it then narrows the commits found.
     this.search = q; this.start = null; this.searchBy = "message"; this.filter.set_value(""); this.handle.focus();
     await this.reload(cx);
-    if (!this.rows.length) { this.searchBy = "author"; await this.reload(cx); }
     this.note(!this.rows.length ? `No commit has "${q}" in its message or author` : this.searchBy === "author" ? `Commits by authors named "${q}"` : `Commits whose message has "${q}"`, cx);
   }
 
