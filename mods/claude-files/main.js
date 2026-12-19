@@ -200,6 +200,9 @@ let kept = null;
 const allRoots = () => kept ??= stored("roots") ?? {};
 // The same lists for the search dialogs (file-find), which cannot read this panel's storage.
 const publishRoots = () => setShared("claude-files.roots", allRoots());
+// The terminal's own folders removed from each space's panel, as norm() paths. Read once, as the lists above.
+let hiddenKept = null;
+const allHidden = () => hiddenKept ??= stored("hidden") ?? {};
 const rootsOf = () => {
   const all = allRoots(), space = spaces().find(s => s.active);
   return (all[space?.id ?? ""] ?? all[norm(space?.folder || "")] ?? []).map(slashes);
@@ -368,7 +371,7 @@ export default class Files extends View {
     // the menu it opens.
     this.picked = null; this.lastClick = null; this.panelId = `${Date.now()}:${Math.random()}`;
     // Folders added beside the terminal's own, each a tree of its own; `shut` holds the roots folded away.
-    this.extras = []; this.extrasFor = null; this.extrasAt = 0; this.opened = new Map(); allRoots(); this.shut = new TreeSet(stored("shut") ?? []);
+    this.extras = []; this.extrasFor = null; this.extrasAt = 0; this.opened = new Map(); allRoots(); allHidden(); this.shut = new TreeSet(stored("shut") ?? []);
     this.refresh(cx);
     cx.timer.every(500, cx => { this.answer(cx); this.refreshIfDue(cx); this.publishPick(); });
     if (checking()) return;
@@ -432,7 +435,8 @@ export default class Files extends View {
   addRoot(picked) {
     const root = slashes(picked);
     if (this.extrasFor !== project()) this.syncExtras();
-    if (norm(root) !== norm(this.root ?? "") && !this.extras.some(x => norm(x.root) === norm(root))) {
+    if (norm(root) === norm(this.root ?? "")) this.hideMain(false);
+    else if (!this.extras.some(x => norm(x.root) === norm(root))) {
       this.extras.push(added(root));
       this.saveExtras();
     }
@@ -444,6 +448,23 @@ export default class Files extends View {
     this.extras = this.extras.filter(x => x !== tree);
     this.saveExtras();
     cx.notify();
+  }
+  // Whether the terminal's own folder is removed from this space's panel.
+  mainHidden() {
+    return Boolean(this.root) && (allHidden()[project()] ?? []).includes(norm(this.root));
+  }
+  // Removes the terminal's own folder from this space's panel, or shows it again. Removed, it is not read or watched.
+  hideMain(hide) {
+    const all = allHidden(), space = project(), root = norm(this.root ?? "");
+    if (!root || hide === this.mainHidden()) return;
+    const list = (all[space] ?? []).filter(r => r !== root);
+    if (hide) list.push(root);
+    if (list.length) all[space] = list; else delete all[space];
+    localStorage.setItem("hidden", JSON.stringify(all));
+    const context = this.context;
+    if (!context) return;
+    if (hide) { context.watch?.pending?.cancel(); context.watch = null; this.limited = false; }
+    else { context.catchUp = true; context.pollAt = 0; }
   }
   // Folds a root away or opens it.
   fold(root, shut) {
@@ -558,7 +579,7 @@ export default class Files extends View {
     const root = this.root, context = this.context;
     if (!root || this.on) return;
     const base = norm(root), target = norm(abs);
-    if (!target.startsWith(base + "/")) return this.revealIn(this.extras.find(x => target.startsWith(norm(x.root) + "/")), abs, cx);
+    if (!target.startsWith(base + "/") || this.mainHidden()) return this.revealIn(this.extras.find(x => target.startsWith(norm(x.root) + "/")), abs, cx);
     const parts = abs.replace(/\\/g, "/").slice(base.length + 1).split("/");
     this.revealKey = target; this.needScroll = true;
     this.fold(root, false);
@@ -667,10 +688,13 @@ export default class Files extends View {
     }
     const context = this.context;
     const now = Date.now();
-    if (!cwd) {
+    // No folder, or one removed from the panel: nothing to read until that changes.
+    if (!cwd || this.mainHidden()) {
       context.catchUp = false;
       context.dirtyAt = 0;
       context.pollAt = now + 10000;
+      if (context.watch) { context.watch.pending?.cancel(); context.watch = null; }
+      this.limited = false;
       return;
     }
     if (this.loading) return;
@@ -809,7 +833,7 @@ export default class Files extends View {
   // Herdr stops a render that runs longer than about 50 ms, and a few hundred rows of elements already do.
   flatten() {
     const trees = [this.main(), ...(this.on ? [] : this.extras)];
-    const key = [treeVersion, this.revealKey, this.error, this.loading, this.root, this.on, this.recent.size,
+    const key = [treeVersion, this.revealKey, this.error, this.loading, this.root, this.on, this.recent.size, this.mainHidden(),
       ...trees.flatMap(t => [t.root, t.entries, t.folders, t.repo === undefined ? 0 : t.repo?.branch ?? null, t.error, t.loaded])];
     if (this.flat && this.flat.key.length === key.length && this.flat.key.every((v, i) => v === key[i])) { this.revealIndex = this.flat.revealIndex; return this.flat.rows; }
     const rows = this.flattenNow();
@@ -841,9 +865,12 @@ export default class Files extends View {
       // "?" cannot be in a file's name, so this key is no file's.
       if (note) out.push({ key: `${tree.root}|?note`, note, h: 28 });
     };
-    add(this.main());
+    const hidden = this.mainHidden();
+    if (!hidden) add(this.main());
     // The added folders: on this computer only, and not the terminal's own folder twice.
     if (!this.on) for (const tree of this.extras) if (norm(tree.root) !== norm(this.root)) add(tree);
+    // A removed terminal's folder can be shown again from the last row.
+    if (hidden) out.push({ key: "?show", show: true, h: 28 });
     return out;
   }
 
@@ -856,6 +883,12 @@ export default class Files extends View {
 
   // One row on screen. No handlers here: a virtual list takes its clicks as a whole (press, pressRight).
   row(item, t) {
+    if (item.show) {
+      const picked = this.picked === item.key, cursor = picked && this.handle.is_focused(), name = slashes(this.root ?? "").split("/").pop() || this.root;
+      return div().h(28).px(6).child(h_flex().id("show-main").size_full().pl(8).pr(8).items_center().rounded(7).cursor_pointer().text_size(12).text_color(t.dim)
+        .hover(s => s.bg(t.hover).text_color(t.foreground)).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
+        .child(div().flex_1().min_w(0).truncate().child(`Show ${name} again`)));
+    }
     if (item.note) return h_flex().h(28).pl(40).pr(12).items_center().text_size(12).text_color(t.dim).child(div().min_w(0).truncate().child(item.note));
     // The keyboard's row: an accent border while the panel has the keyboard, so it is told apart from the file in
     // the viewer and the new files, which share the selected colour.
@@ -906,7 +939,7 @@ export default class Files extends View {
       this.pick(next.key, next, true); this.scroll.scroll_to_item(items.indexOf(next)); cx.notify();
     };
     const up = () => {
-      if (!item || item.root) return;
+      if (!item || item.root || item.show) return;
       const parent = item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "";
       go(rows.findIndex(row => row.key === `${item.tree.root}|${parent}`));
     };
@@ -922,14 +955,15 @@ export default class Files extends View {
     else if (k === "right") { if (item.entry?.dir && !item.open) this.toggle(item.tree, item.path, cx); else if (item.entry?.dir) go(at + 1); }
     else if (k === "left") { if (item.entry?.dir && item.open) this.toggle(item.tree, item.path, cx); else up(); }
     else if (k === "enter" || k === "f4") {
-      if (item.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; cx.notify(); }
+      if (item.show) { this.hideMain(false); cx.notify(); }
+      else if (item.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; cx.notify(); }
       else if (item.entry?.dir) this.toggle(item.tree, item.path, cx);
       else this.open(item.tree, item.path, cx);
     }
     else if (ctrl && (k === "-" || k === "minus" || k === "subtract")) {
       for (const tree of [this.main(), ...(this.on ? [] : this.extras)])
         for (const folder of [...tree.folders].filter(f => !f.includes("/"))) this.toggle(tree, folder, cx);
-      const root = item && rows.find(row => row.root && row.tree.root === item.tree.root);
+      const root = item?.tree && rows.find(row => row.root && row.tree.root === item.tree.root);
       if (root) go(rows.indexOf(root));
     }
     else if (k === "escape") {
@@ -960,7 +994,8 @@ export default class Files extends View {
     const again = this.lastClick?.key === key && now - this.lastClick.at < 500;
     this.lastClick = again ? null : { key, at: now };
     if (item && !item.note) this.pick(key, item);
-    if (item?.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; }
+    if (item?.show) this.hideMain(false);
+    else if (item?.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; }
     else if (item?.entry?.dir) return this.toggle(item.tree, item.path, cx);
     else if (item?.entry && again) return this.open(item.tree, item.path, cx);
     cx.notify();
@@ -972,6 +1007,7 @@ export default class Files extends View {
   // for 300 ms (publishPick, from the timer); a click at once.
   pick(key, item, moving = false) {
     this.picked = key;
+    if (item.show) { this.pendingPick = null; return; }
     const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
     const value = { space: project(), on: tree.main ? this.on ?? null : null, path: abs, root: slashes(tree.root), isRoot: !path, dir: Boolean(item.root || item.entry?.dir), at: Date.now() };
     if (moving) { this.pendingPick = value; return; }
@@ -990,7 +1026,7 @@ export default class Files extends View {
   // asks this panel for the rest (see answer), since a closed menu's own work would be dropped.
   pressRight(key, cx) {
     const item = this.byKey?.get(key);
-    if (!item || item.note) return;
+    if (!item || item.note || item.show) return;
     const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
     // In groups, a line between them: open, copy, Claude, search, elsewhere, and what takes away last.
     // The file manager, the clipboard and the bin are this computer's: not for a space on another machine. A terminal
@@ -1003,7 +1039,8 @@ export default class Files extends View {
       // The search dialogs, on this folder and what is under it.
       dir ? [["find-file", "Find file here"], ["find-text", "Find in files here"]] : [],
       [here && ["reveal", labels()], ["terminal", "Open terminal here"]],
-      [here && path && ["delete", "Delete…"], !path && tree.extra && ["remove", "Remove folder"]],
+      // A root, also the terminal's own: out of this panel only, nothing on disk.
+      [here && path && ["delete", "Delete…"], !path && ["remove", "Remove folder"]],
     ].map(g => g.filter(Boolean)).filter(g => g.length);
     const rows = groups.flatMap((g, i) => i ? [["-", ""], ...g] : g);
     this.pick(key, item);
@@ -1038,7 +1075,7 @@ export default class Files extends View {
     if (ask.op === "open") this.open(tree, path, cx);
     else if (ask.op === "toggle") this.toggle(tree, path, cx);
     else if (ask.op === "fold") { this.fold(tree.root, !item.shut); this.extrasAt = 0; }
-    else if (ask.op === "remove") this.removeFolder(tree, cx);
+    else if (ask.op === "remove") { if (tree.main) this.hideMain(true); else this.removeFolder(tree, cx); }
     else if (ask.op === "find-file" || ask.op === "find-text") {
       const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root), text = ask.op === "find-text";
       setShared("file-find.start", { mode: text ? "text" : "file", query: "", folder: abs, at: Date.now() });
