@@ -11,9 +11,15 @@ import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quote
 // Reads that write nothing under .git and start no fsmonitor daemon.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-// The scopes, each with the line under it in the scope menu.
-const MODES = { session: "Agent's session", turn: "Agent's last turn", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit" };
-const MODE_TIPS = { session: "Every turn of its session", turn: "What its last prompt changed, commands included",
+// A file's bar in the one scroll (with the gap above it), and its Viewed box and ⋯ from the right edge.
+const BAR = 46, VIEWED_W = 86, MORE_W = 30, BAR_PAD = 10;
+// Files by folder, then name: each folder heads a list once.
+const folderOf = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
+const byFolder = (a, b) => folderOf(a.path).localeCompare(folderOf(b.path)) || a.path.localeCompare(b.path);
+const thousands = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+// What Changes compares, each with the line under it in the compare menu ("turn" is kept for what 1.9.0 stored).
+const MODES = { session: "Claude's edits", turn: "Claude's edits", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit" };
+const MODE_TIPS = { session: "Every turn of its session", turn: "Every turn of its session",
   local: "What is not committed yet, new files included", branch: "Everything since the branch left its base",
   last: "The last commits and what is not committed", commit: "One commit, by hash or name" };
 // Test files by their usual folders and names, code by its extension: code that changed with no test is marked.
@@ -53,17 +59,6 @@ async function homeOf(on) {
   if (found) HOMES.set(on, found);
   return found;
 }
-
-// The last finished turn the kit's hook (herdr-turn.py) saved for a repository: { before, after, from, at }, or null.
-// Whose turn the saved one is: the hook keeps one per repository, so with two agents in a checkout it is the one that
-// ended last. Named by the agent's space and tab, while it is open.
-function whose(terminal) {
-  const a = terminal ? agents().find(a => a.address === terminal || a.address.endsWith(`/${terminal}`)) : null;
-  // The tab only when it has a name of its own: Herdr numbers unnamed tabs, and "kit-test / 1" says nothing.
-  const tab = a?.tab_name && !/^\d+$/.test(a.tab_name) ? ` / ${a.tab_name}` : "";
-  return a ? `the agent in ${a.space_name}${tab}` : null;
-}
-const turnOf = terminal => whose(terminal) ? `the last turn of ${whose(terminal)}` : "the last turn";
 
 // The repository's entry in the hook's turns.json: { last, file, at }, or null.
 async function turnsEntry(root, on) {
@@ -136,6 +131,10 @@ export default class Review extends View {
     this.scope = null; this.stats = null; this.defaults = {}; this.id = `${Date.now()}:${Math.random()}`;
     // The repository's saved agent sessions, and the turn of one picked in the summary (null: all its turns).
     this.sessions = {}; this.sessionsFor = null; this.turnPick = null;
+    // One scroll of every file's diff (stream*): the diffs read so far by path, what to read next, the files opened or
+    // folded by hand (else a viewed file is folded), and a count of changes that the rows are worked out again for.
+    this.streamDiffs = new Map(); this.streamQueue = []; this.folded = new Map(); this.streamVer = 0; this.streamTag = 0;
+    this.streamScroll = VirtualListScrollHandle.new();
     this.current = null; this.view = null; this.diffNote = ""; this.sel = null; this.shift = false;
     this.notes = []; this.notesAt = 0; this.editing = null; this.noting = false; this.typing = false;
     this.listScroll = VirtualListScrollHandle.new(); this.diffScroll = VirtualListScrollHandle.new();
@@ -227,10 +226,11 @@ export default class Review extends View {
     this.where = where; this.seen = where?.at ?? Date.now(); this.on = where?.on ?? null; this.root = null;
     // History hands over a mode with its argument (a commit to show): taken once the repository is known.
     this.wantBase = where?.mode ? { mode: where.mode, arg: where.arg ?? "" } : null;
+    if (this.wantBase) this.store.page = "changes";
     this.override = null;
     this.wantPath = where?.path ?? null; // and a file of it to open
     this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = []; this.listed = null; this.scope = null; this.stats = null;
-    this.turnPick = null;
+    this.turnPick = null; this.folded = new Map(); this.streamDiffs = new Map(); this.streamTag++; this.streamVer++;
     this.refresh(cx);
   }
 
@@ -238,7 +238,7 @@ export default class Review extends View {
     if (!this.root) return;
     // What was typed is kept for each mode: a branch typed in Branch is there again after a look at Uncommitted.
     const was = this.pref(), stored = this.store.base[this.root];
-    this.override = null; this.turnPick = null;
+    this.override = null; this.turnPick = null; this.folded = new Map();
     const args = { ...(stored?.args ?? {}), ...(stored ? { [stored.mode]: stored.arg } : {}), ...(was !== stored ? { [was.mode]: was.arg } : {}), [mode]: arg };
     this.store.base[this.root] = { mode, arg, args };
     this.save();
@@ -253,14 +253,6 @@ export default class Review extends View {
     if (id) return list.find(([k]) => k === id) ?? null;
     const here = agents().filter(a => a.space === this.space).map(a => a.address);
     return list.find(([, s]) => s.terminal && here.some(at => at === s.terminal || at.endsWith(`/${s.terminal}`))) ?? list[0] ?? null;
-  }
-
-  // One turn of the session on show (null: all of them).
-  pickTurn(i, cx) {
-    if (this.turnPick === i) return;
-    this.turnPick = i; this.listed = null;
-    this.refresh(cx);
-    cx.notify();
   }
 
   // The changed files against the base: committed on the branch, staged, unstaged and untracked.
@@ -282,20 +274,26 @@ export default class Review extends View {
           this.override = { root, mode: m, arg: a, args: { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [m]: a } };
           this.baseInputs[m].set_value(a); this.wantBase = null;
         }
-        // What the hook saved here: the last turn, and the sessions (read again only when the hook wrote since).
+        // What the hook saved here: the sessions (read again only when the hook wrote since). The session the pages are
+        // about: the one picked in the header, else (or once it is gone) the newest of this space's agent.
         const entry = await turnsEntry(root, this.on);
         if (this.sessionsFor?.root !== root || this.sessionsFor.at !== entry?.at) { this.sessions = await sessionsOf(entry, this.on); this.sessionsFor = { root, at: entry?.at }; }
-        // A repository with no scope picked yet: the agent's session, else its last turn, else the branch.
-        if (!this.store.base[root] && this.override?.root !== root && !(root in this.defaults))
-          this.defaults[root] = Object.keys(this.sessions).length ? "session" : entry?.last ? "turn" : "branch";
-        const { mode, arg } = this.pref();
+        const picked = this.store.sess?.[root] ?? "";
+        this.session = this.sessionFor(picked) ?? (picked ? this.sessionFor("") : null);
+        // Nothing picked to compare yet: Claude's edits in the session, else what is not committed.
+        if (!this.store.base[root] && this.override?.root !== root && !(root in this.defaults)) this.defaults[root] = this.session ? "session" : "local";
+        let { mode, arg } = this.pref();
+        // The last turn was a scope of its own up to 1.9.0: it is a turn of the session now. No session: Uncommitted.
+        if (mode === "turn") mode = "session";
+        if (mode === "session" && !this.session) mode = "local";
+        await this.readSessionFiles();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
         // the base ref stay where they were. When none of it moved, the list stands and only the diff on show is read
         // again. The base branch's name is the one found last time for this base.
         const ref = mode === "commit" ? arg || "HEAD" : mode === "branch" ? (arg || (this.refFor === root ? this.refName : null)) : null;
         const last = this.listed?.root === root ? this.listed : null;
-        const turn = mode === "turn" ? entry?.last ?? null : null, session = mode === "session" ? this.sessionFor(arg) : null;
+        const session = mode === "session" ? this.session : null;
         const [branchRun, headRun, refRun, status, counts] = await Promise.all([
           this.git(["branch", "--show-current"]), this.git(["rev-parse", "HEAD"]),
           ref ? this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) : null,
@@ -304,17 +302,16 @@ export default class Review extends View {
         const branch = branchRun.stdout?.trim() ?? "", head = headRun.stdout?.trim().slice(0, 9) ?? "";
         this.branch = branch || (head ? `detached at ${head}` : "");
         const known = mode === "last" || mode === "local" || mode === "turn" || mode === "session" || ref !== null;
-        const saved = session ? `${session[0]}|${session[1].end}|${this.turnPick}` : turn?.after;
+        const saved = session ? `${session[0]}|${session[1].end}|${this.turnPick}` : null;
         const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout, saved].join("\n") : null;
         if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
-          if (this.current) this.load(this.current, cx, { keep: true });
+          if (this.current && !this.stream()) this.load(this.current, cx, { keep: true });
           return;
         }
         // `only`: the paths a session's turns changed; what only others changed between its turns is left out.
         let base = null, tip = null, label = "", scope = { mode }, only = null;
         const verify = async ref => { const r = await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); return r.code === 0 ? r.stdout.trim() : null; };
         if (mode === "session") {
-          if (!session) throw new Error(arg ? "This session is no longer saved: pick another in the menu" : "No agent session saved here yet: the kit's Claude Code hook saves one as an agent works in this repository");
           const [id, s] = session, pick = this.turnPick !== null ? s.turns?.[this.turnPick] ?? null : null;
           // The whole session: its first turn's start to its last turn's end; a picked turn: that turn.
           base = pick ? pick.before : s.start; tip = pick ? pick.after : s.end;
@@ -323,14 +320,6 @@ export default class Review extends View {
           label = pick ? `turn ${this.turnPick + 1} of the session "${sessionName(s)}"` : `the session "${sessionName(s)}"`;
           scope = { mode, id, s, pick: pick ? this.turnPick : null };
           if (!pick && !s.cut) only = new Set(s.paths ?? []);
-        } else if (mode === "turn") {
-          // Two trees the hook saved: the work tree when the person's last prompt went in, and when the turn ended.
-          if (!turn) throw new Error("No turn saved for this repository yet: the kit's Claude Code hook saves one when an agent's turn ends here");
-          const ok = await this.git(["cat-file", "-e", `${turn.before}^{tree}`]), ok2 = await this.git(["cat-file", "-e", `${turn.after}^{tree}`]);
-          if (ok.code !== 0 || ok2.code !== 0) throw new Error("The saved turn is gone from git (cleaned up): it shows again after the next turn");
-          base = turn.before; tip = turn.after;
-          label = `${turnOf(turn.terminal)}, ${clock(turn.from)}–${clock(turn.at)}`;
-          scope = { mode, who: whose(turn.terminal), from: turn.from, at: turn.at };
         } else if (mode === "local") {
           // The work tree against HEAD (nothing committed yet: against nothing).
           base = await verify("HEAD") ?? EMPTY_TREE;
@@ -368,47 +357,26 @@ export default class Review extends View {
         }
         const range = tip ? [base, tip] : [base];
         // New files come from the git status read above: no second walk of the work tree.
-        const [raw, num] = await Promise.all([
-          this.git(["diff", "-z", "--raw", "--no-abbrev", "-M", ...range], 60000), this.git(["diff", "-z", "--numstat", "-M", ...range], 60000)]);
+        const { files, num } = await this.filesBetween(range);
         const others = tip || status.code !== 0 ? null : untrackedIn(status.stdout);
-        if (raw.code !== 0) throw new Error(raw.stderr || "git diff failed");
-        const stats = {}, p = num.stdout.split("\0");
-        for (let i = 0; i < p.length;) {
-          const rec = p[i++];
-          if (!rec) continue;
-          const [a, d, path] = rec.split("\t");
-          let name = path;
-          if (path === "") { i++; name = p[i++]; }
-          stats[name] = { add: a === "-" ? 0 : +a, del: d === "-" ? 0 : +d, binary: a === "-" };
-        }
-        const files = [], parts = raw.stdout.split("\0");
-        for (let i = 0; i < parts.length;) {
-          const meta = parts[i++];
-          if (!meta.startsWith(":")) continue;
-          const f = meta.slice(1).split(" "), status = f[4][0];
-          let old = null, path = parts[i++];
-          if (status === "R" || status === "C") { old = path; path = parts[i++]; }
-          files.push({ path, old, status, sig: status === "D" ? "D" : f[3], ...(stats[path] ?? { add: 0, del: 0 }) });
-        }
         if (others) {
           for (const path of others) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
         }
         if (only) files.splice(0, files.length, ...files.filter(f => only.has(f.path) || (f.old && only.has(f.old))));
-        // By folder, then name: each folder heads the list once (by path, a root file after docs/ made a second one).
-        const folder = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
-        files.sort((a, b) => folder(a.path).localeCompare(folder(b.path)) || a.path.localeCompare(b.path));
+        // By folder, then name (by path, a root file after docs/ made its folder's heading come twice).
+        files.sort(byFolder);
         await this.checkViewed(files);
         this.files = files; this.range = range; this.base = base; this.label = label; this.error = null;
-        this.scope = scope; this.stats = statsOf(files);
+        this.scope = scope; this.stats = statsOf(files); this.streamTag++; this.streamVer++;
         this.listed = seen && num.code === 0 ? { root, range, seen, counts: num.stdout } : null;
         this.group();
         // The diff on show follows the file; a file that is gone from the list closes.
         const still = this.current && files.find(f => f.path === this.current.path);
-        if (still) { this.current = still; this.load(still, cx, { keep: true }); }
+        if (still) { this.current = still; if (!this.stream()) this.load(still, cx, { keep: true }); }
         else if (this.current) { this.current = null; this.view = null; }
-        if (this.wantPath) { const want = files.find(f => f.path === this.wantPath); this.wantPath = null; if (want) this.load(want, cx); }
+        if (this.wantPath) { const want = files.find(f => f.path === this.wantPath); this.wantPath = null; if (want) { if (this.stream()) this.jumpTo(want.path, cx); else this.load(want, cx); } }
         // Nothing on show: the first file, so that the diff side is not empty.
-        if (!this.current && this.rows.some(r => r.file)) this.load(this.rows.find(r => r.file).file, cx);
+        if (!this.current && !this.stream() && this.rows.some(r => r.file)) this.load(this.rows.find(r => r.file).file, cx);
         if (this.notesAt === 0 || this.notesFor !== this.key()) await this.reloadNotes();
         if (this.notes.length) await this.followLines();
       } catch (e) { this.error = String(e?.message ?? e); this.files = []; this.scope = null; this.stats = null; this.group(); }
@@ -445,7 +413,13 @@ export default class Review extends View {
       if (file.viewed) delete viewed[file.path];
       else viewed[file.path] = (await this.sigs([file]))[file.path];
       file.viewed = !file.viewed;
-      this.save(); cx.notify();
+      this.save();
+      if (this.stream()) {
+        this.folded.delete(file.path); this.streamVer++;
+        const at = this.streamItems().starts.get(file.path);
+        if (file.viewed && at !== undefined) this.streamScrollTo(at);
+      }
+      cx.notify();
     });
   }
 
@@ -459,7 +433,7 @@ export default class Review extends View {
       if (d !== dir) { rows.push({ dir: d }); dir = d; }
       rows.push({ file: f, name: f.path.slice(cut + 1) });
     }
-    this.rows = rows;
+    this.rows = rows; this.streamVer++;
   }
 
   opts() {
@@ -527,6 +501,7 @@ export default class Review extends View {
   hunks() { return this.view ? (this.opts().split ? this.view.hunks.split : this.view.hunks.unified) : []; }
 
   pick(path, cx) {
+    if (this.stream()) return this.jumpTo(path, cx);
     const file = this.files.find(f => f.path === path);
     if (file) { this.load(file, cx); this.handle.focus(); }
   }
@@ -534,6 +509,7 @@ export default class Review extends View {
   // F7 / Shift+F7: the next or previous change, on into the next or previous file. Steps on from the change gone to
   // last while the diff has not been scrolled since: near the end the scroll cannot move, so the offset alone repeats.
   step(dir, cx) {
+    if (this.stream()) return this.streamStep(dir, cx);
     const hunks = this.hunks(), top = Math.round(this.diffScroll.offset().y / ROW), s = this.stepped;
     const from = s && s.view === this.view && s.split === this.opts().split && (s.top === null || s.top === top) ? s.row : top;
     const next = dir > 0 ? hunks.find(h => h > from) : [...hunks].reverse().find(h => h < from);
@@ -564,6 +540,7 @@ export default class Review extends View {
   moveSel(dir, extend, cx) {
     const rows = this.diffRows();
     if (!rows.length) return;
+    if (this.stream()) return this.streamMove(rows, dir, extend, cx);
     const at = Math.max(0, Math.min(rows.length - 1, (this.sel?.b ?? -1) + dir));
     this.sel = extend && this.sel ? { a: this.sel.a, b: at } : { a: at, b: at };
     this.diffScroll.scroll_to_item(at);
@@ -640,6 +617,7 @@ export default class Review extends View {
   showNote(n, cx) {
     const file = this.files.find(f => f.path === n.path);
     if (!file) { openFile(`${this.root}/${n.path}`, null, n.from); return; }
+    if (this.stream()) return this.streamNote(file, n, cx);
     const show = () => {
       const rows = this.diffRows(), at = rows.findIndex(r => ((r.right ?? r).n ?? -1) >= n.from && (r.right ?? r).kind !== "@");
       if (at >= 0) { this.diffScroll.scroll_to_item(Math.max(0, at - 3), "top"); this.sel = { a: at, b: at }; }
@@ -698,7 +676,7 @@ export default class Review extends View {
     if (k === "f7") this.step(m.shift ? -1 : 1, cx);
     else if (k === "down" || k === "up") this.moveSel(k === "down" ? 1 : -1, m.shift, cx);
     else if (k === "n" && !ctrl) this.startNote(cx);
-    else if (k === "v" && !ctrl) this.toggleViewed(this.current, cx);
+    else if (k === "v" && !ctrl) this.toggleViewed(this.stream() ? this.streamFile() : this.current, cx);
     else if (k === "s" && !ctrl) this.toggleSplit(cx);
     else if (k === "w" && !ctrl) this.toggleSpace(cx);
     else if ((k === "enter" || k === "f4") && !ctrl) this.openInViewer();
@@ -714,10 +692,10 @@ export default class Review extends View {
     // The selection stands for lines of the old layout: start again.
     this.store.split = !this.store.split; this.save(); this.sel = null; cx.notify();
   }
-  toggleSpace(cx) { this.store.ws = !this.store.ws; this.save(); if (this.current) this.load(this.current, cx, { keep: true }); cx.notify(); }
+  toggleSpace(cx) { this.store.ws = !this.store.ws; this.save(); this.streamTag++; this.streamVer++; if (this.current && !this.stream()) this.load(this.current, cx, { keep: true }); cx.notify(); }
   moreContext(cx) {
-    this.store.ctx = ((this.store.ctx ?? 0) + 1) % CONTEXTS.length; this.save();
-    if (this.current) this.load(this.current, cx, { keep: true });
+    this.store.ctx = ((this.store.ctx ?? 0) + 1) % CONTEXTS.length; this.save(); this.streamTag++; this.streamVer++;
+    if (this.current && !this.stream()) this.load(this.current, cx, { keep: true });
     cx.notify();
   }
 
@@ -747,8 +725,8 @@ export default class Review extends View {
     const rows = this.rows, shownFiles = rows.filter(r => r.file).length, filtering = Boolean((this.filter?.value() ?? "").trim());
     const empty = { session: this.scope?.pick != null ? "This turn changed no files" : "The session changed no files", turn: "Its last turn changed no files", local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files" };
     return v_flex().w(LIST).flex_none().min_h(0).border_r(1).border_color(t.border)
-      .child(h_flex().h(34).flex_none().px(10).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(Input.new(this.filter).flex_1().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .when(!this.stream(), el => el.child(h_flex().h(34).flex_none().px(10).gap(8).items_center().border_b(1).border_color(t.border)
+        .child(Input.new(this.filter).flex_1().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))))
       .when(filtering, el => el.child(div().h(22).flex_none().px(10).text_size(11.5).text_color(t.dim).child(`${shownFiles} of ${this.files.length} files match`)))
       .child(div().flex_1().min_h(0).relative().px(4).pt(4)
         .child(rows.length
@@ -803,13 +781,8 @@ export default class Review extends View {
         .child(this.button("review-prev", "↑", t, (_e, cx) => this.step(-1, cx), false, "Previous change (Shift+F7)"))
         .child(this.button("review-next", "↓", t, (_e, cx) => this.step(1, cx), false, "Next change (F7)"))
         .child(this.button("review-viewed", f?.viewed ? "Viewed ✓" : "Viewed", t, (_e, cx) => this.toggleViewed(this.current, cx), Boolean(f?.viewed), "Mark the file as looked at, until it changes again (V)"))
-        .child(this.button("review-open", "Open", t, () => this.openInViewer(), false, "Open the file in the viewer (Enter or F4)"))
-        .child(this.button("review-view", "View ▾", t, (_e, cx) => this.openMenu("view", cx), o.split || o.ignoreSpace || o.context > 3, "Side by side (S), whitespace (W), lines around a change")));
-    const noteBar = h_flex().h(38).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_none().text_size(12).text_color(t.dim).child(this.editing ? "Edit note" : lines ? `Note on ${f?.path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Note"))
-      .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
-      .child(this.button("review-note-save", "Save", t, (_e, cx) => this.saveNote(cx), true))
-      .child(this.button("review-note-cancel", "Cancel", t, (_e, cx) => this.stopNote(cx)));
+        .child(this.button("review-open", "Open", t, () => this.openInViewer(), false, "Open the file in the viewer (Enter or F4)")));
+    const noteBar = this.noteBarOf(t, f, lines);
     const body = !this.view
       ? div().p(16).text_size(12.5).text_color(t.dim).child(f ? this.diffNote : this.files.length ? "Select a file on the left. F7 goes from change to change." : "")
       : div().flex_1().min_h(0).relative().font_family(settings()?.font_family ?? "JetBrains Mono").text_size(FONT)
@@ -835,31 +808,372 @@ export default class Review extends View {
     this.answer(cx);
     const t = theme(), dark = settings()?.dark !== false, pref = this.pref();
     const repo = this.root ? this.root.split("/").pop() : "";
-    const session = this.scope?.mode === "session" && !this.error ? this.scope : null, page = session ? this.store.page ?? "overview" : "changes";
+    const page = !this.root ? "changes" : this.store.page ?? (this.session ? "overview" : "changes");
     return v_flex().id("review").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key_(e, cx))
       .on_modifiers_changed((e, _cx) => { this.shift = Boolean(e.modifiers?.shift); })
-      // What is reviewed: the repository, its branch, and one menu for the scope (with its value when it takes one).
+      // What is reviewed: the repository, its branch, and the agent session the pages are about.
       .child(h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().flex_none().child(repo ? `Review · ${repo}` : "Review"))
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
-        .child(h_flex().id("review-scope").h(26).px(10).gap(6).flex_none().items_center().rounded(6).border_1().border_color(t.input).cursor_pointer()
-          .text_size(12.5).hover(s => s.bg(t.hover)).tooltip("What to review").on_click((_e, cx) => this.openMenu("scope", cx))
-          // An earlier session by its name; the current one as "Agent's session".
-          .child(div().max_w(260).truncate().child(pref.mode === "session" && pref.arg && this.sessions?.[pref.arg] ? sessionName(this.sessions[pref.arg]) : MODES[pref.mode] ?? pref.mode))
-          .child(div().text_color(t.dim).child("▾")))
-        .when(pref.mode !== "local" && pref.mode !== "turn" && pref.mode !== "session", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+        .when(Boolean(this.root), el => el.child(this.dropdown("review-session", this.session ? sessionName(this.session[1]) : "No agent session", t, cx => this.openMenu("session", cx), "The agent session the pages are about")))
         .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
         .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)")))
       .when(Boolean(this.error && this.files.length === 0 && this.root), el => el.child(div().px(12).py(6).text_size(12).text_color(t.ansi1).border_b(1).border_color(t.border).child(this.error)))
-      // A session has three pages, as the Claude app shows one; the other scopes are their changes alone.
-      .when(Boolean(session), el => el.child(this.tabs(t, page)))
-      .when(page === "overview", el => el.child(this.overview(t, session)))
-      .when(page === "plan", el => el.child(this.planPage(t, session, cx)))
+      // Three pages, as the Claude app shows a session: what it did, the changes (compared as the toolbar says), its plan.
+      .when(Boolean(this.root), el => el.child(this.tabs(t, page)))
+      .when(page === "overview", el => el.child(this.overview(t)))
+      .when(page === "plan", el => el.child(this.planPage(t, cx)))
       .when(page === "changes", el => el
         .when(Boolean(this.root && !this.error), el => el.child(this.summary(t)))
-        .child(h_flex().flex_1().min_h(0).items_stretch().child(this.listPanel(t)).child(this.diffPanel(t, dark))));
+        .when(Boolean(this.root), el => el.child(this.changesBar(t)))
+        .child(h_flex().flex_1().min_h(0).items_stretch()
+          .when(!this.stream() || this.store.files === true, el => el.child(this.listPanel(t)))
+          .child(this.stream() ? this.streamPanel(t, dark) : this.diffPanel(t, dark))));
+  }
+
+  // The files that differ between two trees or commits (or one and the work tree), with their line counts.
+  async filesBetween(range) {
+    const [raw, num] = await Promise.all([
+      this.git(["diff", "-z", "--raw", "--no-abbrev", "-M", ...range], 60000), this.git(["diff", "-z", "--numstat", "-M", ...range], 60000)]);
+    if (raw.code !== 0) throw new Error(raw.stderr || "git diff failed");
+    const stats = {}, p = num.stdout.split("\0");
+    for (let i = 0; i < p.length;) {
+      const rec = p[i++];
+      if (!rec) continue;
+      const [a, d, path] = rec.split("\t");
+      let name = path;
+      if (path === "") { i++; name = p[i++]; }
+      stats[name] = { add: a === "-" ? 0 : +a, del: d === "-" ? 0 : +d, binary: a === "-" };
+    }
+    const files = [], parts = raw.stdout.split("\0");
+    for (let i = 0; i < parts.length;) {
+      const meta = parts[i++];
+      if (!meta.startsWith(":")) continue;
+      const f = meta.slice(1).split(" "), status = f[4][0];
+      let old = null, path = parts[i++];
+      if (status === "R" || status === "C") { old = path; path = parts[i++]; }
+      files.push({ path, old, status, sig: status === "D" ? "D" : f[3], ...(stats[path] ?? { add: 0, del: 0 }) });
+    }
+    return { files, num };
+  }
+
+  // The session's own changes, for the Overview whatever Changes compares; read again when the session moved on.
+  async readSessionFiles() {
+    const got = this.session, key = got ? `${got[0]}|${got[1].start}|${got[1].end}` : null;
+    if (this.sessionView?.key === key) return;
+    if (!got) { this.sessionView = null; return; }
+    const s = got[1], only = s.cut ? null : new Set(s.paths ?? []);
+    try {
+      const { files } = await this.filesBetween([s.start, s.end]);
+      const kept = (only ? files.filter(f => only.has(f.path) || (f.old && only.has(f.old))) : files).sort(byFolder);
+      this.sessionView = { key, files: kept, stats: statsOf(kept) };
+    } catch { this.sessionView = { key, files: [], stats: null, gone: true }; }
+  }
+
+  // ---- Which session the pages are about, and what Changes compares ----
+
+  pickSession(id, cx) {
+    this.store.sess = { ...(this.store.sess ?? {}), [this.root]: id }; this.save();
+    this.turnPick = null; this.listed = null; this.sessionView = null; this.planPick = null;
+    this.refresh(cx); cx.notify();
+  }
+  // Claude's edits: every turn of the session.
+  compareSession(cx) {
+    const mode = this.pref().mode;
+    if (mode !== "session" && mode !== "turn") this.setBase("session", "", cx);
+    else if (this.turnPick !== null || this.scope?.mode !== "session") { this.turnPick = null; this.listed = null; this.refresh(cx); }
+    cx.notify();
+  }
+  // One turn of the session.
+  compareTurn(i, cx) {
+    const mode = this.pref().mode;
+    if (mode !== "session" && mode !== "turn") this.setBase("session", "", cx);
+    this.turnPick = i; this.listed = null; this.refresh(cx); cx.notify();
+  }
+  // A file of the Overview, in Changes among Claude's edits.
+  openFromOverview(path, cx) {
+    this.setPage("changes", cx);
+    if (this.scope?.mode === "session" && this.turnPick === null && this.files.some(f => f.path === path)) return this.pick(path, cx);
+    this.wantPath = path; this.compareSession(cx);
+  }
+  compareLabel(mode) { return mode === "session" ? (this.turnPick === null ? "Claude's edits" : `Turn ${this.turnPick + 1}`) : MODES[mode] ?? mode; }
+
+  dropdown(id, label, t, open, tip) {
+    return h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(6).border_1().border_color(t.input).cursor_pointer()
+      .text_size(12.5).hover(x => x.bg(t.hover)).tooltip(tip).on_click((_e, cx) => open(cx))
+      .child(div().max_w(280).truncate().child(label)).child(div().text_color(t.dim).child("▾"));
+  }
+
+  // ---- One scroll: every file's diff under its bar, as the Claude app shows a change set ----
+
+  stream() { return this.store.stream !== false; }
+  // A file is open unless it is viewed, or was opened or folded by hand.
+  isOpen(f) { return this.folded.has(f.path) ? this.folded.get(f.path) : !f.viewed; }
+
+  // The rows of the one scroll: a bar per file, then its diff's lines when it is open (or a line while it is read).
+  // Worked out again only when something they depend on changed (streamVer): every row's height crosses into Herdr.
+  streamItems() {
+    const o = this.opts(), key = `${this.streamVer}|${o.split}`;
+    if (this.streamCache?.key === key && this.streamCache.rows === this.rows) return this.streamCache;
+    const items = [], heights = [], tops = [], starts = new Map(), hunks = [];
+    let y = 0;
+    const add = (item, h) => { items.push(item); heights.push(h); tops.push(y); y += h; };
+    for (const r of this.rows) {
+      if (!r.file) continue;
+      const f = r.file;
+      starts.set(f.path, items.length);
+      add({ k: "h", f, key: `h:${f.path}` }, BAR);
+      if (!this.isOpen(f)) continue;
+      const got = this.streamDiffs.get(f.path), lines = got?.view ? (o.split ? got.view.split : got.view.unified) : null;
+      if (!lines) { add({ k: "w", f, key: `w:${f.path}`, text: got?.note || "Loading…" }, ROW + 14); continue; }
+      const base = items.length;
+      for (const h of o.split ? got.view.hunks.split : got.view.hunks.unified) hunks.push(base + h);
+      for (let i = 0; i < lines.length; i++) add({ k: "r", f, i, key: `r:${f.path}:${i}` }, ROW);
+    }
+    return this.streamCache = { key, rows: this.rows, items, heights, tops, starts, hunks };
+  }
+
+  // Brings a row to the top of the scroll. The handle's "top" only brings a row below the view to its bottom edge, and
+  // leaves one in view where it is: then the row one view further down is brought in, which puts this one at the top.
+  streamScrollTo(index) {
+    const s = this.streamItems(), h = this.streamScroll.viewport_size().height, y = this.streamScroll.offset().y, top = s.tops[index] ?? 0;
+    if (!h || top <= y) { this.streamScroll.scroll_to_item(index, "top"); return; }
+    let k = index;
+    while (k + 1 < s.tops.length && s.tops[k + 1] + s.heights[k + 1] <= top + h) k++;
+    this.streamScroll.scroll_to_item(k, "top");
+  }
+
+  // The row at the top of the scroll: the first not mostly above it (streamScrollTo lands up to a line short).
+  streamTop() {
+    const s = this.streamItems(), y = this.streamScroll.offset().y + 24;
+    let lo = 0, hi = s.tops.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (s.tops[mid] + s.heights[mid] > y) hi = mid; else lo = mid + 1; }
+    return Math.max(0, lo);
+  }
+  // The file clicked in last, else the one at the top.
+  streamFile() {
+    if (this.current && this.rows.some(r => r.file === this.current)) return this.current;
+    return this.streamItems().items[this.streamTop()]?.f ?? null;
+  }
+
+  // The diffs of the files in sight and a little below are read, one at a time.
+  streamWant(range, cx) {
+    const items = this.streamCache?.items ?? [];
+    for (let i = Math.max(0, range.start - 2); i < Math.min(items.length, range.end + 12); i++) {
+      const f = items[i].f, got = this.streamDiffs.get(f.path);
+      if (this.isOpen(f) && (!got || got.tag !== this.streamTag) && !this.streamQueue.includes(f.path)) this.streamQueue.push(f.path);
+    }
+    if (this.streamQueue.length && !this.pumping) this.pumpStream(cx);
+  }
+
+  pumpStream(cx) {
+    this.pumping = true;
+    cx.spawn(async cx => {
+      try {
+        while (this.streamQueue.length) {
+          const path = this.streamQueue.shift(), file = this.files.find(f => f.path === path), tag = this.streamTag;
+          if (!file) continue;
+          const got = await this.diffOf(file, cx);
+          // Read again meanwhile: what came is out of date, and asked for again while in sight.
+          if (tag !== this.streamTag) continue;
+          this.streamDiffs.set(path, { ...got, tag });
+          this.streamVer++; cx.notify();
+        }
+      } finally { this.pumping = false; }
+    });
+  }
+
+  // One file's diff as the one-file view builds it: { view } or { note }.
+  async diffOf(file, cx) {
+    const range = this.range, root = this.root, on = this.on, o = this.opts(), tag = this.streamTag;
+    const pause = async () => { if (this.streamTag !== tag) throw new Error("stale"); await cx.sleep(1); };
+    try {
+      if (file.fresh) {
+        const text = await readTextFile(`${root}/${file.path}`, { on }).catch(() => null);
+        if (text === null) return { note: "Cannot read this file (too large or unreadable)" };
+        if (text.includes("\0")) return { note: "A binary file: no text to compare" };
+        const view = await addedFile(text, file.path, pause);
+        file.add = view.unified.length - 1;
+        return { view };
+      }
+      const paths = file.old ? [file.old, file.path] : [file.path];
+      const r = await this.git([...diffArgs(o), "-M", ...range, "--", ...paths], 60000);
+      const lines = r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, at = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
+      if (!lines) return { note: r.stderr || "git could not compare this file" };
+      if (at < 0) return { note: file.binary ? "A binary file changed" : o.ignoreSpace ? "Only whitespace changed" : file.old ? `Renamed from ${file.old}, content unchanged` : "No text changes" };
+      const all = lines.slice(at);
+      if (all[all.length - 1] === "") all.pop();
+      return { view: await build(all, file.path, pause) };
+    } catch (e) { return { note: String(e?.message ?? e) }; }
+  }
+
+  // A click in the one scroll: on a bar the Viewed box, ⋯ or the bar (fold, open); on a line, the selection.
+  streamClick(key, cx) {
+    this.handle.focus();
+    const rest = key.slice(2);
+    if (key.startsWith("h:")) {
+      const f = this.files.find(x => x.path === rest);
+      if (!f) return;
+      const { x, w } = this.downAt ?? { x: 0, w: 0 }, right = w - x;
+      if (w && right <= BAR_PAD + MORE_W) return this.fileMenu(f, cx);
+      if (w && right <= BAR_PAD + MORE_W + 10 + VIEWED_W) return this.toggleViewed(f, cx);
+      this.folded.set(f.path, !this.isOpen(f)); this.current = f; this.streamVer++; cx.notify();
+      return;
+    }
+    if (!key.startsWith("r:")) return;
+    const cut = rest.lastIndexOf(":"), path = rest.slice(0, cut), i = Number(rest.slice(cut + 1));
+    const f = this.files.find(x => x.path === path), got = this.streamDiffs.get(path);
+    if (!f || !got?.view) return;
+    const same = this.current === f && this.view === got.view;
+    this.current = f; this.view = got.view;
+    this.sel = this.shift && this.sel && same ? { a: this.sel.a, b: i } : { a: i, b: i };
+    cx.notify();
+  }
+
+  fileMenu(f, cx) {
+    const abs = `${this.root}/${f.path}`.replace(/\\/g, "/");
+    const rows = [{ op: `file-viewed:${f.path}`, label: f.viewed ? "Not viewed" : "Viewed", key: "V" },
+      { op: `file-fold:${f.path}`, label: this.isOpen(f) ? "Collapse" : "Expand" },
+      ...(f.status === "D" ? [] : [{ op: `file-open:${f.path}`, label: "Open in viewer" }]), { op: `copy:${abs}`, label: "Copy path" }];
+    openOverlay({ mod: "review", kind: "popup", width: 200, height: rows.length * 27 + 12, props: { menu: { kind: "file", rows, from: this.id } } });
+    cx.notify();
+  }
+
+  // A file in the scroll: opened, at the top.
+  jumpTo(path, cx) {
+    const f = this.files.find(x => x.path === path);
+    if (!f) return;
+    if (!this.isOpen(f)) { this.folded.set(path, true); this.streamVer++; }
+    if (this.current !== f) { this.current = f; this.sel = null; }
+    const at = this.streamItems().starts.get(path);
+    if (at !== undefined) this.streamScrollTo(at);
+    this.handle.focus(); cx.notify();
+  }
+
+  // F7 / Shift+F7 across the files: the next change of a read file, else the next open file's bar (which reads it).
+  streamStep(dir, cx) {
+    // On from the change gone to last while the scroll is still there (a landing can be a line off), else from the top.
+    const s = this.streamItems(), top = this.streamTop(), m = this.stepped;
+    const from = m?.stream && m.ver === s.key && Math.abs(top - m.item) <= 3 ? m.item : top;
+    // A read file's changes; the bar of an open one not read yet, which reads it.
+    const bars = [...s.starts].filter(([p]) => { const f = this.files.find(x => x.path === p); return f && this.isOpen(f) && !this.streamDiffs.get(p)?.view; }).map(([, i]) => i);
+    const marks = [...s.hunks, ...bars].sort((a, b) => a - b);
+    const to = dir > 0 ? marks.find(i => i > from) : [...marks].reverse().find(i => i < from);
+    if (to === undefined) return;
+    this.streamScrollTo(to);
+    this.stepped = { stream: true, ver: s.key, item: to };
+    cx.notify();
+  }
+
+  streamMove(rows, dir, extend, cx) {
+    const at = Math.max(0, Math.min(rows.length - 1, (this.sel?.b ?? -1) + dir));
+    this.sel = extend && this.sel ? { a: this.sel.a, b: at } : { a: at, b: at };
+    const start = this.current ? this.streamItems().starts.get(this.current.path) : undefined;
+    if (start !== undefined) this.streamScroll.scroll_to_item(start + 1 + at);
+    cx.notify();
+  }
+
+  // A note's lines in the scroll, once its file's diff is read.
+  streamNote(file, n, cx) {
+    this.jumpTo(file.path, cx);
+    cx.spawn(async cx => {
+      for (let i = 0; i < 60 && !this.streamDiffs.get(file.path)?.view; i++) await cx.sleep(50);
+      const got = this.streamDiffs.get(file.path);
+      if (!got?.view) return;
+      const rows = this.opts().split ? got.view.split : got.view.unified;
+      const at = rows.findIndex(r => ((r.right ?? r).n ?? -1) >= n.from && (r.right ?? r).kind !== "@");
+      if (at < 0) return;
+      this.current = file; this.view = got.view; this.sel = { a: at, b: at };
+      const start = this.streamItems().starts.get(file.path);
+      if (start !== undefined) this.streamScrollTo(start + 1 + Math.max(0, at - 3));
+      cx.notify();
+    });
+  }
+
+  // The Changes toolbar, as the app's: what is compared (Claude's edits, one turn, or git's), how many files were viewed
+  // and the lines; in one scroll also the file list, the filter and notes waiting; the View menu.
+  changesBar(t) {
+    const pref = this.pref(), mode = this.scope?.mode ?? pref.mode, stream = this.stream();
+    const shown = this.rows.filter(r => r.file).map(r => r.file), viewed = shown.filter(f => f.viewed).length;
+    const add = shown.reduce((n, f) => n + f.add, 0), del = shown.reduce((n, f) => n + f.del, 0), notes = this.notes.length;
+    return h_flex().h(40).flex_none().px(10).gap(10).items_center().border_b(1).border_color(t.border).text_size(12.5)
+      .when(stream, el => el.child(this.button("review-files", "≡", t, (_e, _cx) => { this.store.files = !this.store.files; this.save(); }, this.store.files === true, "The file list and the notes, on the left")))
+      .child(this.dropdown("review-compare", this.compareLabel(mode), t, cx => this.openMenu("compare", cx), "What the changes are compared with"))
+      .when(["branch", "last", "commit"].includes(pref.mode), el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .child(div().flex_none().text_color(t.foreground).child(`${viewed} of ${shown.length} file${shown.length === 1 ? "" : "s"} viewed`))
+      .when(add > 0, el => el.child(div().flex_none().text_color(t.ansi2).child(`+${thousands(add)}`)))
+      .when(del > 0, el => el.child(div().flex_none().text_color(t.ansi1).child(`−${thousands(del)}`)))
+      .child(div().flex_1())
+      .when(stream, el => el.child(Input.new(this.filter).w(200).flex_none().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .when(stream && notes > 0 && this.store.files !== true, el => el
+        .child(div().flex_none().text_color(t.blocked).child(`${notes} note${notes === 1 ? "" : "s"}`))
+        .child(this.button("review-send-bar", "Send review", t, (_e, cx) => this.sendReview(cx), false, "Put the notes into the agent's prompt, without sending it", true)))
+      .child(this.button("review-view-bar", "View ▾", t, (_e, cx) => this.openMenu("view", cx), false, "One scroll or one file, side by side (S), whitespace (W), lines around a change"));
+  }
+
+  // A file's bar: fold mark, path, + and −, what happened to it, the Viewed box and ⋯ (their widths are fixed: a click
+  // is told apart by where it lands, see streamClick).
+  fileBar(f, t) {
+    const open = this.isOpen(f), cut = f.path.lastIndexOf("/"), name = f.path.slice(cut + 1);
+    let dir = cut < 0 ? "" : f.path.slice(0, cut + 1);
+    if (dir.length > 70) dir = `…${dir.slice(-69)}`;
+    const word = { A: "New", "?": "New", D: "Deleted", R: "Renamed", C: "Copied" }[f.status] ?? "";
+    const picked = this.current === f, mono = settings()?.font_family ?? "JetBrains Mono";
+    return div().h(BAR).flex_none().pt(10).child(h_flex().id(`bar-${f.path}`).h(BAR - 10).px(BAR_PAD).gap(10).items_center().cursor_pointer()
+      .bg(t.raised).border_t(1).border_b(1).border_color(picked ? t.accent : t.border).hover(x => x.bg(t.hover))
+      .child(div().w(12).flex_none().text_color(t.dim).child(open ? "▾" : "▸"))
+      .child(h_flex().flex_1().min_w(0).items_baseline().font_family(mono)
+        .child(div().min_w(0).truncate().text_color(t.dim).child(dir))
+        .child(div().flex_none().text_color(f.viewed ? t.muted : t.foreground).child(name)))
+      .when(f.add > 0, el => el.child(div().flex_none().text_color(t.ansi2).child(`+${f.add}`)))
+      .when(f.del > 0, el => el.child(div().flex_none().text_color(t.ansi1).child(`−${f.del}`)))
+      .when(Boolean(word), el => el.child(div().flex_none().text_size(12).text_color(t.muted).child(word)))
+      .child(h_flex().w(VIEWED_W).flex_none().gap(7).items_center().text_size(12.5)
+        .child(h_flex().w(16).h(16).flex_none().rounded(4).border_1().items_center().justify_center()
+          .border_color(f.viewed ? t.accent : t.dim).when(f.viewed, el => el.bg(t.accent)).text_size(11).text_color(t.background).child(f.viewed ? "✓" : ""))
+        .child(div().text_color(f.viewed ? t.foreground : t.muted).child("Viewed")))
+      .child(div().w(MORE_W).flex_none().text_color(t.dim).child("⋯")));
+  }
+
+  streamRow(it, t, colors, lo, hi) {
+    if (it.k === "h") return this.fileBar(it.f, t);
+    if (it.k === "w") return h_flex().h(ROW + 14).flex_none().px(16).items_center().text_size(12).text_color(t.dim).child(it.text);
+    const got = this.streamDiffs.get(it.f.path), o = this.opts(), lines = got?.view ? (o.split ? got.view.split : got.view.unified) : null, r = lines?.[it.i];
+    if (!r) return div().h(ROW).flex_none();
+    const noted = (this.notesBy?.get(it.f.path) ?? []).some(n => { const x = r.right ?? r; return x.n != null && x.kind !== "@" && x.n >= n.from && x.n <= n.to; });
+    const selected = this.current === it.f && this.view === got.view && it.i >= lo && it.i <= hi;
+    return row(r, { t, colors, digits: got.view.digits, split: o.split, selected, noted }).font_family(settings()?.font_family ?? "JetBrains Mono");
+  }
+
+  streamPanel(t, dark) {
+    const s = this.streamItems(), colors = palette(t, dark), items = s.items;
+    this.notesBy = new Map();
+    for (const n of this.notes) { if (!this.notesBy.has(n.path)) this.notesBy.set(n.path, []); this.notesBy.get(n.path).push(n); }
+    const lo = this.sel ? Math.min(this.sel.a, this.sel.b) : -1, hi = this.sel ? Math.max(this.sel.a, this.sel.b) : -1;
+    const empty = { session: this.scope?.pick != null ? "This turn changed no files" : "The session changed no files", turn: "Its last turn changed no files",
+      local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files" };
+    const body = !items.length
+      ? div().p(16).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? (this.loading ? "Reading the changes…" : (this.filter?.value() ?? "").trim() ? "No file matches the filter" : empty[this.scope?.mode] ?? "No changes"))
+      : div().flex_1().min_h(0).relative().text_size(FONT)
+        // Where a press lands on a bar tells its Viewed box and ⋯ from the rest; Shift extends a selection.
+        .on_mouse_down("left", (e, _cx) => { this.shift = Boolean(e.modifiers?.shift); this.downAt = { x: e.local_position?.x ?? 0, w: e.bounds?.width ?? 0 }; })
+        .child(v_virtual_list("review-stream", items.length, s.heights, i => items[i].key, (range, cx) => {
+          this.streamWant(range, cx);
+          return items.slice(range.start, range.end).map(it => this.streamRow(it, t, colors, lo, hi));
+        }).track_scroll(this.streamScroll).size_full().on_item_click((key, cx) => this.streamClick(key, cx)))
+        .child(Scrollbar.vertical("review-stream").viewport_from_layout().absolute().inset_0());
+    return v_flex().flex_1().min_w(0).min_h(0).when(this.noting, el => el.child(this.noteBarOf(t, this.current, this.selectedLines()))).child(body);
+  }
+
+  // The bar a note is typed in, over the diff.
+  noteBarOf(t, f, lines) {
+    return h_flex().h(38).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+      .child(div().flex_none().text_size(12).text_color(t.dim).child(this.editing ? "Edit note" : lines ? `Note on ${f?.path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Note"))
+      .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
+      .child(this.button("review-note-save", "Save", t, (_e, cx) => this.saveNote(cx), true))
+      .child(this.button("review-note-cancel", "Cancel", t, (_e, cx) => this.stopNote(cx)));
   }
 
   // ---- Session pages ----
@@ -867,8 +1181,6 @@ export default class Review extends View {
   // The page on show for a session: kept for the next session too.
   setPage(page, cx) {
     this.store.page = page; this.save();
-    // The Overview is of the whole session.
-    if (page === "overview" && this.turnPick !== null) this.pickTurn(null, cx);
     cx.notify();
   }
 
@@ -886,8 +1198,12 @@ export default class Review extends View {
   }
 
   // What the session did and where it stands: status, goal, changes, turns, background tasks, the session itself.
-  overview(t, scope) {
-    const s = scope.s, root = (this.root ?? "").replace(/\\/g, "/"), a = this.agentOf(s), st = this.stats;
+  overview(t) {
+    if (!this.session) return v_flex().flex_1().p(24).gap(8).text_size(12.5).text_color(t.dim)
+      .child(div().text_size(16).text_color(t.foreground).child("No agent session saved here yet"))
+      .child(div().child("The kit's turn hook saves one as Claude works in this repository. Until then Changes shows what is not committed."));
+    const [id, s] = this.session, sv = this.sessionView, st = sv?.stats, svFiles = sv?.files ?? [];
+    const root = (this.root ?? "").replace(/\\/g, "/"), a = this.agentOf(s);
     const status = a ? ({ working: "Working", blocked: "Waits for your answer", done: "Done", idle: "Idle" }[a.status] ?? a.status) : "Not running";
     const dotColor = a ? ({ working: t.working, blocked: t.blocked, done: t.done }[a.status] ?? t.dim) : t.dim;
     const section = (title, right = null) => h_flex().gap(8).items_baseline().mt(6)
@@ -920,18 +1236,19 @@ export default class Review extends View {
       // What changed: the numbers, the files, and what Claude wrote outside the repository.
       .child(section("Changes", st?.files ? h_flex().gap(6).text_size(12.5).when(st.add > 0, el => el.child(div().text_color(t.ansi2).child(`+${st.add}`))).when(st.del > 0, el => el.child(div().text_color(t.ansi1).child(`−${st.del}`))) : null))
       .child(card()
-        .when(!this.files.length, el => el.child(div().p(6).text_size(12.5).text_color(t.dim).child(this.loading ? "Reading the changes…" : "No files changed in this repository")))
-        .children(this.files.slice(0, 10).map((x, i) => line(`ov-file-${i}`, x.status === "?" ? "A" : x.status, x.path,
-          `${x.add ? `+${x.add}` : ""}${x.del ? ` −${x.del}` : ""}`, cx => { this.setPage("changes", cx); this.pick(x.path, cx); })))
-        .when(this.files.length > 0, el => el.child(line("ov-files-all", "", this.files.length > 10 ? `All ${this.files.length} files in Changes` : "Open in Changes", null,
-          cx => this.setPage("changes", cx), t.accent))))
+        .when(!svFiles.length, el => el.child(div().p(6).text_size(12.5).text_color(t.dim)
+          .child(!sv ? "Reading the changes…" : sv.gone ? "Its saved work trees are gone from git (cleaned up)" : "No files changed in this repository")))
+        .children(svFiles.slice(0, 10).map((x, i) => line(`ov-file-${i}`, x.status, x.path,
+          `${x.add ? `+${x.add}` : ""}${x.del ? ` −${x.del}` : ""}`, cx => this.openFromOverview(x.path, cx))))
+        .when(svFiles.length > 0, el => el.child(line("ov-files-all", "", svFiles.length > 10 ? `All ${svFiles.length} files in Changes` : "Open in Changes", null,
+          cx => { this.setPage("changes", cx); this.compareSession(cx); }, t.accent))))
       .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
         .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
       // The turns, newest first: one opens in Changes.
       .child(section(`Turns · ${turns.length}`))
       .child(card().children(turns.map((_, i) => turns.length - 1 - i).map(i => line(`ov-turn-${i}`, `#${i + 1}`,
         `${when(turns[i].at)}   ${turns[i].prompt || "(no prompt saved)"}`, files(turns[i].files),
-        cx => { this.pickTurn(i, cx); this.store.page = "changes"; this.save(); }))))
+        cx => { this.setPage("changes", cx); this.compareTurn(i, cx); }))))
       // What ran beside the agent, as its last turn ended.
       .child(section("In the background", s.background ? div().text_size(11.5).text_color(t.dim).child(`as of ${when(s.background.at)}`) : null))
       .child(card()
@@ -949,13 +1266,13 @@ export default class Review extends View {
         .child(fact("Started", when(s.first)))
         .child(fact("Last turn", when(s.at)))
         .when(Boolean(s.model), el => el.child(fact("Model", s.model)))
-        .child(fact("Session", scope.id)));
+        .child(fact("Session", id)));
     return v_flex().id("review-overview").flex_1().min_h(0).overflow_y_scrollbar().px(20).py(16).items_center().child(box);
   }
 
   // The plan prepared for the session: the plan files it wrote, read or was pointed at, newest first.
-  planPage(t, scope, cx) {
-    const plans = [...(scope.s.plans ?? [])].reverse();
+  planPage(t, cx) {
+    const plans = [...(this.session?.[1].plans ?? [])].reverse();
     if (!plans.length) return v_flex().flex_1().p(20).gap(6).text_size(12.5).text_color(t.dim)
       .child(div().text_color(t.foreground).text_size(14).child("No plan for this session yet"))
       .child(div().child("A plan it writes or reads shows here: a Markdown file under a plans/ folder, or plan mode's plan."));
@@ -1011,7 +1328,6 @@ export default class Review extends View {
       if (pick) return `Turn ${s.pick + 1} of ${n}, ${span(pick.from, pick.at)}: ${pick.prompt || "(no prompt saved)"}`;
       return `What “${sessionName(s.s)}” did here in ${n} turn${n === 1 ? "" : "s"}, ${span(s.s.first, s.s.at)}${s.s.cut ? ", with all else that changed (too many files to tell apart)" : ""}`;
     }
-    if (s.mode === "turn") return `What ${s.who ?? "the agent"} changed in its last turn, ${when(s.from)}–${clock(s.at)}`;
     if (s.mode === "local") return "What is not committed yet";
     if (s.mode === "last") return `The last ${s.n === 1 ? "commit" : `${s.n} commits`} and what is not committed yet`;
     if (s.mode === "commit") return `Commit ${s.tip.slice(0, 9)}${s.subject ? `: ${s.subject}` : ""}`;
@@ -1029,14 +1345,13 @@ export default class Review extends View {
 
   // A sentence and the numbers: files, lines, kinds of change, tests, how many were viewed, notes to send.
   summary(t) {
-    const s = this.stats, agent = this.agentNow(t);
+    const s = this.files.length ? statsOf(this.files) : this.stats, agent = this.agentNow(t);
     const top = h_flex().gap(12).items_center()
       .child(div().flex_1().min_w(0).truncate().text_size(13.5).child(this.sentence()))
       .when(Boolean(agent), el => el.child(h_flex().flex_none().max_w(320).gap(6).items_center().text_size(12).text_color(t.dim)
         .child(div().w(7).h(7).flex_none().rounded(4).bg(agent.color)).child(div().min_w(0).truncate().child(agent.text))));
     const box = v_flex().flex_none().px(12).py(8).gap(5).border_b(1).border_color(t.border).child(top);
-    const turns = this.turnsList(t);
-    if (!s || !s.files) return turns ? box.child(turns) : box;
+    if (!s || !s.files) return box;
     const dot = () => div().text_color(t.dim).child("·");
     const kinds = [[s.added, "new"], [s.changed, "changed"], [s.deleted, "deleted"], [s.renamed, "renamed"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(", ");
     const viewed = this.files.filter(f => f.viewed).length, share = viewed / s.files;
@@ -1048,61 +1363,48 @@ export default class Review extends View {
       .when(s.add > 0, el => el.child(div().text_color(t.ansi2).child(`+${s.add}`))).when(s.del > 0, el => el.child(div().text_color(t.ansi1).child(`−${s.del}`)))
       .child(dot()).child(div().child(kinds))
       .when(Boolean(tests), el => el.child(dot()).child(div().text_color(tests[1]).child(tests[0])))
-      .child(dot())
-      .child(h_flex().gap(6).items_center()
-        .child(div().w(64).h(5).flex_none().rounded(3).bg(t.border).child(div().h_full().w(Math.round(64 * share)).rounded(3).bg(t.ansi2)))
-        .child(div().child(`${viewed} of ${s.files} viewed`)))
-      .when(notes > 0, el => el.child(dot()).child(div().text_color(t.blocked).child(`${notes} note${notes === 1 ? "" : "s"} to send`))))
-      .when(Boolean(turns), el => el.child(turns));
-  }
-
-  // A session's turns, newest first, each with its time, the start of its prompt and how many files it changed; a
-  // click shows only that turn, All turns the whole session. About five rows high, then it scrolls.
-  turnsList(t) {
-    const s = this.scope;
-    if (s?.mode !== "session") return null;
-    const turns = s.s.turns ?? [];
-    const item = (id, n, text, right, on, go) => h_flex().id(id).h(22).flex_none().px(6).gap(10).items_center().rounded(4).cursor_pointer()
-      .text_size(12).when(on, el => el.bg(t.selected)).hover(st => st.bg(t.hover)).on_click((_e, cx) => go(cx))
-      .child(div().w(30).flex_none().text_color(t.dim).child(n))
-      .child(div().flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(text))
-      .child(div().flex_none().text_size(11.5).text_color(t.dim).child(right));
-    const files = n => n ? `${n} file${n === 1 ? "" : "s"}` : "no files";
-    return v_flex().id("review-turns").flex_none().max_h(6 * 22).overflow_y_scrollbar().mt(2).pt(4).border_t(1).border_color(t.border)
-      .child(item("review-turn-all", "", "All turns", s.s.cut ? "many files" : files(s.s.paths?.length ?? 0), s.pick === null, cx => this.pickTurn(null, cx)))
-      .children(turns.map((_, i) => turns.length - 1 - i).map(i => item(`review-turn-${i}`, `#${i + 1}`,
-        `${when(turns[i].at)}   ${turns[i].prompt || "(no prompt saved)"}`, files(turns[i].files), s.pick === i, cx => this.pickTurn(i, cx))));
+      .when(!this.stream(), el => el.child(dot())
+        .child(h_flex().gap(6).items_center()
+          .child(div().w(64).h(5).flex_none().rounded(3).bg(t.border).child(div().h_full().w(Math.round(64 * share)).rounded(3).bg(t.ansi2)))
+          .child(div().child(`${viewed} of ${s.files} viewed`))))
+      .when(notes > 0, el => el.child(dot()).child(div().text_color(t.blocked).child(`${notes} note${notes === 1 ? "" : "s"} to send`))));
   }
 
   // ---- Menus ----
 
-  // The scope menu (under the header's button) and the View menu (the diff's look): a copy of this mod at the pointer.
+  // The header's session menu, the Changes toolbar's compare menu and the View menu: a copy of this mod at the pointer.
   openMenu(kind, cx) {
-    const pref = this.pref(), o = this.opts();
-    // What the agent did first: its current session, its last turn, then its other saved sessions here; git's scopes after.
-    const mode = m => ({ op: `mode:${m}`, label: MODES[m], tip: MODE_TIPS[m], on: pref.mode === m && (m !== "session" || !pref.arg) });
-    const current = this.sessionFor(""), others = Object.entries(this.sessions ?? {}).filter(([id]) => id !== current?.[0])
-      .sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 5);
+    const pref = this.pref(), o = this.opts(), mode = this.scope?.mode ?? pref.mode;
     const about = s => `${(s.turns ?? []).length} turn${(s.turns ?? []).length === 1 ? "" : "s"} · ${span(s.first, s.at)}`;
-    const rows = kind === "scope"
-      ? [{ op: "#", label: "What the agent did" },
-        ...(current ? [{ ...mode("session"), tip: `${sessionName(current[1])} · ${about(current[1])}` }] : []), mode("turn"),
-        ...(others.length ? [{ op: "#", label: "Earlier sessions here" }] : []),
-        ...others.map(([id, s]) => ({ op: `session:${id}`, label: sessionName(s), tip: about(s), on: pref.mode === "session" && pref.arg === id })),
-        { op: "#", label: "What git has" }, ...["local", "branch", "last", "commit"].map(mode),
-        { op: "-" }, { op: "here", label: "Back to the agent's folder", tip: "Review the repository this space's agent works in" }]
-      : [{ op: "split", label: "Side by side", key: "S", on: o.split }, { op: "ws", label: "Ignore whitespace", key: "W", on: o.ignoreSpace },
-        { op: "ctx", label: o.context > 1000 ? "Whole file: back to 3 lines" : `${o.context} lines around a change: more`, on: o.context > 3 }];
-    const tall = kind === "scope" ? 42 : 27;
-    const height = rows.reduce((n, r) => n + (r.op === "-" ? 9 : r.op === "#" ? 24 : tall), 12);
-    openOverlay({ mod: "review", kind: "popup", width: kind === "scope" ? 320 : 260, height, props: { menu: { kind, rows, from: this.id } } });
+    let rows;
+    if (kind === "session") {
+      const current = this.sessionFor(""), picked = this.store.sess?.[this.root] ?? "";
+      const others = Object.entries(this.sessions ?? {}).filter(([id]) => id !== current?.[0]).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 6);
+      rows = [{ op: "#", label: "This space's agent" },
+        current ? { op: "sess:", label: sessionName(current[1]), tip: `Its current session · ${about(current[1])}`, on: !picked || picked === current[0] } : { op: "#", label: "No session saved here yet" },
+        ...(others.length ? [{ op: "#", label: "Earlier sessions here" }, ...others.map(([id, s]) => ({ op: `sess:${id}`, label: sessionName(s), tip: about(s), on: picked === id }))] : []),
+        { op: "-" }, { op: "here", label: "Back to the agent's folder", tip: "Review the repository this space's agent works in" }];
+    } else if (kind === "compare") {
+      const s = this.session?.[1], turns = s?.turns ?? [];
+      rows = [...(s ? [{ op: "cmp:session", label: "Claude's edits", tip: `Every turn of the session (${turns.length})`, on: mode === "session" && this.turnPick === null },
+          ...turns.map((_, i) => turns.length - 1 - i).slice(0, 8).map(i => ({ op: `cmp:turn:${i}`, label: `Turn ${i + 1} · ${when(turns[i].at)}`,
+            tip: turns[i].prompt || "(no prompt saved)", on: mode === "session" && this.turnPick === i })),
+          { op: "-" }] : [{ op: "#", label: "No agent session here yet" }]),
+        ...["local", "branch", "last", "commit"].map(m => ({ op: `cmp:${m}`, label: MODES[m], tip: MODE_TIPS[m], on: mode === m }))];
+    } else rows = [{ op: "stream", label: "One scroll: every file", on: this.stream() }, { op: "single", label: "One file at a time", on: !this.stream() }, { op: "-" },
+      { op: "split", label: "Side by side", key: "S", on: o.split }, { op: "ws", label: "Ignore whitespace", key: "W", on: o.ignoreSpace },
+      { op: "ctx", label: o.context > 1000 ? "Whole file: back to 3 lines" : `${o.context} lines around a change: more`, on: o.context > 3 }];
+    const two = kind !== "view";
+    const height = rows.reduce((n, r) => n + (r.op === "-" ? 9 : r.op === "#" ? 24 : two ? 42 : 27), 12);
+    openOverlay({ mod: "review", kind: "popup", width: two ? 340 : 260, height, props: { menu: { kind, rows, from: this.id } } });
     cx.notify();
   }
 
   // The menu copy's view: a click asks the tab (answer) and closes the menu.
   menuView(t) {
-    const { menu, overlay } = props(), scope = menu.kind === "scope";
-    const go = (op, _cx) => {
+    const { menu, overlay } = props(), scope = menu.kind !== "view" && menu.kind !== "file";
+    const go = (op, cx) => {
+      if (op.startsWith("copy:")) { cx.write_to_clipboard(op.slice(5)); closeOverlay(overlay); return; }
       setShared("review", { ...(shared("review") ?? {}), ask: { id: `${Date.now()}:${Math.random()}`, to: menu.from, op } });
       closeOverlay(overlay);
     };
@@ -1127,14 +1429,27 @@ export default class Review extends View {
     this.answered = ask.id;
     if (Date.now() - parseInt(ask.id, 10) > 10000) return;
     const pref = this.pref();
-    // The agent's session is the current one; an earlier session is kept by its id.
-    if (ask.op === "mode:session") { if (pref.mode !== "session" || pref.arg) this.setBase("session", "", cx); }
-    else if (ask.op.startsWith("session:")) this.setBase("session", ask.op.slice(8), cx);
-    else if (ask.op.startsWith("mode:")) { const m = ask.op.slice(5); if (m !== pref.mode) this.setBase(m, pref.args?.[m] ?? "", cx); }
+    // The session: "" is the agent's current one. Compare: Claude's edits, one turn, or one of git's.
+    if (ask.op.startsWith("sess:")) this.pickSession(ask.op.slice(5), cx);
+    else if (ask.op === "cmp:session") this.compareSession(cx);
+    else if (ask.op.startsWith("cmp:turn:")) this.compareTurn(Number(ask.op.slice(9)), cx);
+    else if (ask.op.startsWith("cmp:")) { const m = ask.op.slice(4); if (m !== pref.mode) this.setBase(m, pref.args?.[m] ?? "", cx); }
     else if (ask.op === "here") this.target(this.here(this.space), cx);
     else if (ask.op === "split") this.toggleSplit(cx);
     else if (ask.op === "ws") this.toggleSpace(cx);
     else if (ask.op === "ctx") this.moreContext(cx);
+    else if (ask.op === "stream" || ask.op === "single") {
+      this.store.stream = ask.op === "stream"; this.save(); this.streamVer++;
+      if (!this.stream()) { const f = this.current ?? this.rows.find(r => r.file)?.file; if (f) this.load(f, cx); }
+      else if (this.current) this.jumpTo(this.current.path, cx);
+    }
+    else if (ask.op.startsWith("file-")) {
+      const at = ask.op.indexOf(":"), verb = ask.op.slice(5, at), path = ask.op.slice(at + 1), file = this.files.find(x => x.path === path);
+      if (!file) return;
+      if (verb === "viewed") this.toggleViewed(file, cx);
+      else if (verb === "open") openFile(`${this.root}/${file.path}`, null, null);
+      else if (verb === "fold") { this.folded.set(file.path, !this.isOpen(file)); this.streamVer++; }
+    }
   }
 
   async close() { for (const s of [this.filter, ...Object.values(this.baseInputs ?? {}), this.noteInput, this.planState]) s?.release(); }
