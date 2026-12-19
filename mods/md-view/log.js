@@ -95,13 +95,13 @@ async function sizeOf(t, file) {
 
 // What was added since, or all again when the file got shorter (rotated or cleared). Each check starts a process
 // (wc), so: each second while the tab is in front and the log grows, each 3 seconds once it has been quiet for half a
-// minute, each 10 while the tab is not in front. A folder watch cannot stand in: on Windows a file that grows behind
+// minute, each 30 while the tab is not in front (it catches up when it comes back). A folder watch cannot stand in: on Windows a file that grows behind
 // an open handle is reported late, if at all.
 export function pollLog(view, file, cx) {
   const L = view.log;
   if (L.busy || !L.lines.length && L.note) return;
   const front = window()?.active !== false && focused()?.tab === shared("md-view")?.tabs?.[tabKey(file, machine())];
-  const every = !front ? 10 : Date.now() - (L.grewAt ?? 0) > 30000 ? 3 : 1;
+  const every = !front ? 30 : Date.now() - (L.grewAt ?? 0) > 30000 ? 3 : 1;
   if (++L.tick % every) return;
   L.busy = true;
   cx.spawn(async cx => {

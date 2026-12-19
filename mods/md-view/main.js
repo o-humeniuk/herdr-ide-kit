@@ -5,7 +5,7 @@
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
-import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared, watchFolder } from "herdr";
+import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared, watchFolder, home } from "herdr";
 import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId, quoteOf } from "./notes.js";
@@ -242,11 +242,16 @@ export default class MdView extends View {
       if (machine() ? ++tick % 3 === 0 : !this.watching) this.followFile(file, cx);
     });
     // The tab in front watches its file's folder and reads the file when a change names it: one watch at a time, of
-    // the 64 Herdr shares among all mods. Leaving the front cancels it (the timer above).
+    // the 64 Herdr shares among all mods. Leaving the front cancels it (the timer above). On Windows the watch takes
+    // in every folder below (a build's target/, .git), so a batch is narrowed by the file's name before anything else,
+    // and a file in a home folder or a drive's root, always busy, is left to the timed read.
     if (file && !machine()) cx.spawn(async cx => {
       const dir = file.replace(/\\/g, "/").replace(/\/[^/]*$/, ""), me = file.replace(/\\/g, "/").toLowerCase();
-      for (let failed = 0, gap = true; failed < 3;) {
-        if (!front) { gap = true; await cx.sleep(500); continue; }
+      const busy = /^[a-z]:$|^$/i.test(dir) || dir.toLowerCase() === home().replace(/\\/g, "/").replace(/\/$/, "").toLowerCase();
+      const name = me.slice(me.lastIndexOf("/") + 1);
+      let folderRead = 0;
+      for (let failed = busy ? 3 : 0, gap = true; failed < 3;) {
+        if (!front) { gap = true; await cx.sleep(1500); continue; }
         this.watch = watchFolder(dir); this.watching = true;
         // What changed while nothing watched: the tab was behind, or the watch failed.
         if (gap) { gap = false; this.followFile(file, cx); }
@@ -255,9 +260,16 @@ export default class MdView extends View {
         if (!paths.length) gap = true; // cancelled: the tab left the front
         this.watching = false; this.watch = null;
         // Windows gives the paths as \\?\C:\...: compared without that prefix.
-        const named = paths.some(p => { const q = p.replace(/\\/g, "/").replace(/^\/\/\?\//, "").toLowerCase(); return q === me || q === dir.toLowerCase(); });
+        const seen = paths.filter(p => p.length <= dir.length + 8 || p.toLowerCase().endsWith(name))
+          .map(p => p.replace(/\\/g, "/").replace(/^\/\/\?\//, "").toLowerCase());
         // An agent writes a file in bursts: let it finish before reading.
-        if (named) { await cx.sleep(150); this.followFile(file, cx); }
+        if (seen.includes(me)) { await cx.sleep(150); this.followFile(file, cx); continue; }
+        // The folder itself: too many changes at once to list them. Read, but at most once in 1.5 s.
+        if (seen.includes(dir.toLowerCase())) {
+          const wait = 1500 - (Date.now() - folderRead);
+          if (wait > 0) await cx.sleep(wait);
+          folderRead = Date.now(); this.followFile(file, cx);
+        }
       }
     });
     // Opened from the Files panel or a link, the keyboard is still there: take it, so Ctrl+F works at once.
