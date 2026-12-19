@@ -11,9 +11,9 @@ import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quote
 // Reads that write nothing under .git and start no fsmonitor daemon.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
 const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-// The scopes, in the order of the scope menu, with the line under each there.
-const MODES = { turn: "Agent's last turn", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit" };
-const MODE_TIPS = { turn: "What its last prompt changed, commands included",
+// The scopes, each with the line under it in the scope menu.
+const MODES = { session: "Agent's session", turn: "Agent's last turn", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit" };
+const MODE_TIPS = { session: "Every turn of its session", turn: "What its last prompt changed, commands included",
   local: "What is not committed yet, new files included", branch: "Everything since the branch left its base",
   last: "The last commits and what is not committed", commit: "One commit, by hash or name" };
 // Test files by their usual folders and names, code by its extension: code that changed with no test is marked.
@@ -21,7 +21,7 @@ const TEST_DIR = /(^|\/)(tests?|__tests__|specs?|e2e)\//i;
 const TEST_NAME = /\.(test|spec)\.[^/]+$|(Test|Tests|IT)\.(java|kt|scala|groovy)$|_test\.(go|py)$|(^|\/)test_[^/]+\.py$/;
 const CODE = /\.(java|kt|kts|scala|groovy|js|mjs|cjs|jsx|ts|tsx|py|go|rb|php|cs|c|cc|cpp|h|hpp|rs|swift|drl)$/i;
 // What an empty base field means, shown in it.
-const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", local: "", turn: "" };
+const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", local: "", turn: "", session: "" };
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed", "?": "new, not in git" };
 const zero = sha => /^0+$/.test(sha ?? "");
 const clock = ms => new Date(ms).toTimeString().slice(0, 5);
@@ -65,15 +65,33 @@ function whose(terminal) {
 }
 const turnOf = terminal => whose(terminal) ? `the last turn of ${whose(terminal)}` : "the last turn";
 
-async function lastTurn(root, on) {
+// The repository's entry in the hook's turns.json: { last, file, at }, or null.
+async function turnsEntry(root, on) {
   const where = await homeOf(on);
   if (!where) return null;
   try {
     const all = JSON.parse(await readTextFile(`${where}/.claude/run/herdr-recent/turns.json`, { on }) ?? "{}");
     const key = Object.keys(all).find(k => k.toLowerCase() === root.replace(/\\/g, "/").toLowerCase());
-    return key ? all[key]?.last ?? null : null;
+    return key ? all[key] ?? null : null;
   } catch { return null; }
 }
+
+// The repository's sessions from the hook's sessions file: id -> { start, end, first, at, terminal, turns, paths, cut }.
+async function sessionsOf(entry, on) {
+  const where = entry?.file ? await homeOf(on) : null;
+  if (!where) return {};
+  try { return JSON.parse(await readTextFile(`${where}/.claude/run/herdr-recent/sessions/${entry.file}`, { on }) ?? "{}").sessions ?? {}; }
+  catch { return {}; }
+}
+
+// A session by its agent's name while that runs, else by its first prompt, else by when it began.
+function sessionName(s) {
+  const a = s?.terminal ? agents().find(a => a.address === s.terminal || a.address.endsWith(`/${s.terminal}`)) : null;
+  const name = a?.pane_name || a?.title || s?.turns?.[0]?.prompt || "";
+  return name ? (name.length > 48 ? `${name.slice(0, 47)}…` : name) : `Session of ${when(s?.first ?? 0)}`;
+}
+// From one time to another, the second without its date on the same day.
+const span = (from, to) => `${when(from)}–${new Date(from).toDateString() === new Date(to).toDateString() ? clock(to) : when(to)}`;
 
 // The new (untracked) files in `git status --porcelain=v1 -z` output: "?? path". A rename or copy carries its old
 // path as one more field. git status is about twice as fast as `ls-files --others` in a large repository.
@@ -101,6 +119,8 @@ export default class Review extends View {
     // `scope`: what the list shows, for the summary's sentence; `stats`: its numbers; `defaults`: the scope of a
     // repository none was picked for; `id`: this copy, for the answers of its menus.
     this.scope = null; this.stats = null; this.defaults = {}; this.id = `${Date.now()}:${Math.random()}`;
+    // The repository's saved agent sessions, and the turn of one picked in the summary (null: all its turns).
+    this.sessions = {}; this.sessionsFor = null; this.turnPick = null;
     this.current = null; this.view = null; this.diffNote = ""; this.sel = null; this.shift = false;
     this.notes = []; this.notesAt = 0; this.editing = null; this.noting = false; this.typing = false;
     this.listScroll = VirtualListScrollHandle.new(); this.diffScroll = VirtualListScrollHandle.new();
@@ -195,6 +215,7 @@ export default class Review extends View {
     this.override = null;
     this.wantPath = where?.path ?? null; // and a file of it to open
     this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = []; this.listed = null; this.scope = null; this.stats = null;
+    this.turnPick = null;
     this.refresh(cx);
   }
 
@@ -202,11 +223,27 @@ export default class Review extends View {
     if (!this.root) return;
     // What was typed is kept for each mode: a branch typed in Branch is there again after a look at Uncommitted.
     const was = this.pref(), stored = this.store.base[this.root];
-    this.override = null;
+    this.override = null; this.turnPick = null;
     const args = { ...(stored?.args ?? {}), ...(stored ? { [stored.mode]: stored.arg } : {}), ...(was !== stored ? { [was.mode]: was.arg } : {}), [mode]: arg };
     this.store.base[this.root] = { mode, arg, args };
     this.save();
     this.baseInputs[mode].set_value(arg);
+    this.refresh(cx);
+    cx.notify();
+  }
+
+  // [id, session] by its id; with none, the newest of this space's agent, else the repository's newest.
+  sessionFor(id) {
+    const list = Object.entries(this.sessions ?? {}).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0));
+    if (id) return list.find(([k]) => k === id) ?? null;
+    const here = agents().filter(a => a.space === this.space).map(a => a.address);
+    return list.find(([, s]) => s.terminal && here.some(at => at === s.terminal || at.endsWith(`/${s.terminal}`))) ?? list[0] ?? null;
+  }
+
+  // One turn of the session on show (null: all of them).
+  pickTurn(i, cx) {
+    if (this.turnPick === i) return;
+    this.turnPick = i; this.listed = null;
     this.refresh(cx);
     cx.notify();
   }
@@ -230,8 +267,12 @@ export default class Review extends View {
           this.override = { root, mode: m, arg: a, args: { ...(was?.args ?? {}), ...(was ? { [was.mode]: was.arg } : {}), [m]: a } };
           this.baseInputs[m].set_value(a); this.wantBase = null;
         }
-        // A repository with no scope picked yet: the agent's last turn when the hook saved one, else the branch.
-        if (!this.store.base[root] && this.override?.root !== root && !(root in this.defaults)) this.defaults[root] = await lastTurn(root, this.on) ? "turn" : "branch";
+        // What the hook saved here: the last turn, and the sessions (read again only when the hook wrote since).
+        const entry = await turnsEntry(root, this.on);
+        if (this.sessionsFor?.root !== root || this.sessionsFor.at !== entry?.at) { this.sessions = await sessionsOf(entry, this.on); this.sessionsFor = { root, at: entry?.at }; }
+        // A repository with no scope picked yet: the agent's session, else its last turn, else the branch.
+        if (!this.store.base[root] && this.override?.root !== root && !(root in this.defaults))
+          this.defaults[root] = Object.keys(this.sessions).length ? "session" : entry?.last ? "turn" : "branch";
         const { mode, arg } = this.pref();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
@@ -239,7 +280,7 @@ export default class Review extends View {
         // again. The base branch's name is the one found last time for this base.
         const ref = mode === "commit" ? arg || "HEAD" : mode === "branch" ? (arg || (this.refFor === root ? this.refName : null)) : null;
         const last = this.listed?.root === root ? this.listed : null;
-        const turn = mode === "turn" ? await lastTurn(root, this.on) : null;
+        const turn = mode === "turn" ? entry?.last ?? null : null, session = mode === "session" ? this.sessionFor(arg) : null;
         const [branchRun, headRun, refRun, status, counts] = await Promise.all([
           this.git(["branch", "--show-current"]), this.git(["rev-parse", "HEAD"]),
           ref ? this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) : null,
@@ -247,15 +288,27 @@ export default class Review extends View {
           last ? this.git(["diff", "-z", "--numstat", "-M", ...last.range], 60000) : null]);
         const branch = branchRun.stdout?.trim() ?? "", head = headRun.stdout?.trim().slice(0, 9) ?? "";
         this.branch = branch || (head ? `detached at ${head}` : "");
-        const known = mode === "last" || mode === "local" || mode === "turn" || ref !== null;
-        const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout, turn?.after].join("\n") : null;
+        const known = mode === "last" || mode === "local" || mode === "turn" || mode === "session" || ref !== null;
+        const saved = session ? `${session[0]}|${session[1].end}|${this.turnPick}` : turn?.after;
+        const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout, saved].join("\n") : null;
         if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
           if (this.current) this.load(this.current, cx, { keep: true });
           return;
         }
-        let base = null, tip = null, label = "", scope = { mode };
+        // `only`: the paths a session's turns changed; what only others changed between its turns is left out.
+        let base = null, tip = null, label = "", scope = { mode }, only = null;
         const verify = async ref => { const r = await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); return r.code === 0 ? r.stdout.trim() : null; };
-        if (mode === "turn") {
+        if (mode === "session") {
+          if (!session) throw new Error(arg ? "This session is no longer saved: pick another in the menu" : "No agent session saved here yet: the kit's Claude Code hook saves one as an agent works in this repository");
+          const [id, s] = session, pick = this.turnPick !== null ? s.turns?.[this.turnPick] ?? null : null;
+          // The whole session: its first turn's start to its last turn's end; a picked turn: that turn.
+          base = pick ? pick.before : s.start; tip = pick ? pick.after : s.end;
+          const ok = await this.git(["cat-file", "-e", `${base}^{tree}`]), ok2 = await this.git(["cat-file", "-e", `${tip}^{tree}`]);
+          if (ok.code !== 0 || ok2.code !== 0) throw new Error("This session's saved work trees are gone from git (cleaned up)");
+          label = pick ? `turn ${this.turnPick + 1} of the session "${sessionName(s)}"` : `the session "${sessionName(s)}"`;
+          scope = { mode, id, s, pick: pick ? this.turnPick : null };
+          if (!pick && !s.cut) only = new Set(s.paths ?? []);
+        } else if (mode === "turn") {
           // Two trees the hook saved: the work tree when the person's last prompt went in, and when the turn ended.
           if (!turn) throw new Error("No turn saved for this repository yet: the kit's Claude Code hook saves one when an agent's turn ends here");
           const ok = await this.git(["cat-file", "-e", `${turn.before}^{tree}`]), ok2 = await this.git(["cat-file", "-e", `${turn.after}^{tree}`]);
@@ -325,6 +378,7 @@ export default class Review extends View {
         if (others) {
           for (const path of others) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
         }
+        if (only) files.splice(0, files.length, ...files.filter(f => only.has(f.path) || (f.old && only.has(f.old))));
         // By folder, then name: each folder heads the list once (by path, a root file after docs/ made a second one).
         const folder = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
         files.sort((a, b) => folder(a.path).localeCompare(folder(b.path)) || a.path.localeCompare(b.path));
@@ -676,7 +730,7 @@ export default class Review extends View {
   listPanel(t) {
     // The totals are in the summary; here only how many the filter leaves.
     const rows = this.rows, shownFiles = rows.filter(r => r.file).length, filtering = Boolean((this.filter?.value() ?? "").trim());
-    const empty = { turn: "Its last turn changed no files", local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files" };
+    const empty = { session: this.scope?.pick != null ? "This turn changed no files" : "The session changed no files", turn: "Its last turn changed no files", local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files" };
     return v_flex().w(LIST).flex_none().min_h(0).border_r(1).border_color(t.border)
       .child(h_flex().h(34).flex_none().px(10).gap(8).items_center().border_b(1).border_color(t.border)
         .child(Input.new(this.filter).flex_1().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
@@ -775,8 +829,10 @@ export default class Review extends View {
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
         .child(h_flex().id("review-scope").h(26).px(10).gap(6).flex_none().items_center().rounded(6).border_1().border_color(t.input).cursor_pointer()
           .text_size(12.5).hover(s => s.bg(t.hover)).tooltip("What to review").on_click((_e, cx) => this.openMenu("scope", cx))
-          .child(MODES[pref.mode] ?? pref.mode).child(div().text_color(t.dim).child("▾")))
-        .when(pref.mode !== "local" && pref.mode !== "turn", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+          // An earlier session by its name; the current one as "Agent's session".
+          .child(div().max_w(260).truncate().child(pref.mode === "session" && pref.arg && this.sessions?.[pref.arg] ? sessionName(this.sessions[pref.arg]) : MODES[pref.mode] ?? pref.mode))
+          .child(div().text_color(t.dim).child("▾")))
+        .when(pref.mode !== "local" && pref.mode !== "turn" && pref.mode !== "session", el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
         .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
         .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)")))
@@ -791,6 +847,11 @@ export default class Review extends View {
   sentence() {
     const s = this.scope;
     if (!s) return this.loading ? "Reading the changes…" : "";
+    if (s.mode === "session") {
+      const turns = s.s.turns ?? [], n = turns.length, pick = s.pick !== null ? turns[s.pick] : null;
+      if (pick) return `Turn ${s.pick + 1} of ${n}, ${span(pick.from, pick.at)}: ${pick.prompt || "(no prompt saved)"}`;
+      return `What “${sessionName(s.s)}” did here in ${n} turn${n === 1 ? "" : "s"}, ${span(s.s.first, s.s.at)}${s.s.cut ? ", with all else that changed (too many files to tell apart)" : ""}`;
+    }
     if (s.mode === "turn") return `What ${s.who ?? "the agent"} changed in its last turn, ${when(s.from)}–${clock(s.at)}`;
     if (s.mode === "local") return "What is not committed yet";
     if (s.mode === "last") return `The last ${s.n === 1 ? "commit" : `${s.n} commits`} and what is not committed yet`;
@@ -815,7 +876,8 @@ export default class Review extends View {
       .when(Boolean(agent), el => el.child(h_flex().flex_none().max_w(320).gap(6).items_center().text_size(12).text_color(t.dim)
         .child(div().w(7).h(7).flex_none().rounded(4).bg(agent.color)).child(div().min_w(0).truncate().child(agent.text))));
     const box = v_flex().flex_none().px(12).py(8).gap(5).border_b(1).border_color(t.border).child(top);
-    if (!s || !s.files) return box;
+    const turns = this.turnsList(t);
+    if (!s || !s.files) return turns ? box.child(turns) : box;
     const dot = () => div().text_color(t.dim).child("·");
     const kinds = [[s.added, "new"], [s.changed, "changed"], [s.deleted, "deleted"], [s.renamed, "renamed"]].filter(([n]) => n).map(([n, w]) => `${n} ${w}`).join(", ");
     const viewed = this.files.filter(f => f.viewed).length, share = viewed / s.files;
@@ -831,7 +893,26 @@ export default class Review extends View {
       .child(h_flex().gap(6).items_center()
         .child(div().w(64).h(5).flex_none().rounded(3).bg(t.border).child(div().h_full().w(Math.round(64 * share)).rounded(3).bg(t.ansi2)))
         .child(div().child(`${viewed} of ${s.files} viewed`)))
-      .when(notes > 0, el => el.child(dot()).child(div().text_color(t.blocked).child(`${notes} note${notes === 1 ? "" : "s"} to send`))));
+      .when(notes > 0, el => el.child(dot()).child(div().text_color(t.blocked).child(`${notes} note${notes === 1 ? "" : "s"} to send`))))
+      .when(Boolean(turns), el => el.child(turns));
+  }
+
+  // A session's turns, newest first, each with its time, the start of its prompt and how many files it changed; a
+  // click shows only that turn, All turns the whole session. About five rows high, then it scrolls.
+  turnsList(t) {
+    const s = this.scope;
+    if (s?.mode !== "session") return null;
+    const turns = s.s.turns ?? [];
+    const item = (id, n, text, right, on, go) => h_flex().id(id).h(22).flex_none().px(6).gap(10).items_center().rounded(4).cursor_pointer()
+      .text_size(12).when(on, el => el.bg(t.selected)).hover(st => st.bg(t.hover)).on_click((_e, cx) => go(cx))
+      .child(div().w(30).flex_none().text_color(t.dim).child(n))
+      .child(div().flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(text))
+      .child(div().flex_none().text_size(11.5).text_color(t.dim).child(right));
+    const files = n => n ? `${n} file${n === 1 ? "" : "s"}` : "no files";
+    return v_flex().id("review-turns").flex_none().max_h(6 * 22).overflow_y_scrollbar().mt(2).pt(4).border_t(1).border_color(t.border)
+      .child(item("review-turn-all", "", "All turns", s.s.cut ? "many files" : files(s.s.paths?.length ?? 0), s.pick === null, cx => this.pickTurn(null, cx)))
+      .children(turns.map((_, i) => turns.length - 1 - i).map(i => item(`review-turn-${i}`, `#${i + 1}`,
+        `${when(turns[i].at)}   ${turns[i].prompt || "(no prompt saved)"}`, files(turns[i].files), s.pick === i, cx => this.pickTurn(i, cx))));
   }
 
   // ---- Menus ----
@@ -839,13 +920,22 @@ export default class Review extends View {
   // The scope menu (under the header's button) and the View menu (the diff's look): a copy of this mod at the pointer.
   openMenu(kind, cx) {
     const pref = this.pref(), o = this.opts();
+    // What the agent did first: its current session, its last turn, then its other saved sessions here; git's scopes after.
+    const mode = m => ({ op: `mode:${m}`, label: MODES[m], tip: MODE_TIPS[m], on: pref.mode === m && (m !== "session" || !pref.arg) });
+    const current = this.sessionFor(""), others = Object.entries(this.sessions ?? {}).filter(([id]) => id !== current?.[0])
+      .sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 5);
+    const about = s => `${(s.turns ?? []).length} turn${(s.turns ?? []).length === 1 ? "" : "s"} · ${span(s.first, s.at)}`;
     const rows = kind === "scope"
-      ? [...Object.keys(MODES).map(m => ({ op: `mode:${m}`, label: MODES[m], tip: MODE_TIPS[m], on: pref.mode === m })),
+      ? [{ op: "#", label: "What the agent did" },
+        ...(current ? [{ ...mode("session"), tip: `${sessionName(current[1])} · ${about(current[1])}` }] : []), mode("turn"),
+        ...(others.length ? [{ op: "#", label: "Earlier sessions here" }] : []),
+        ...others.map(([id, s]) => ({ op: `session:${id}`, label: sessionName(s), tip: about(s), on: pref.mode === "session" && pref.arg === id })),
+        { op: "#", label: "What git has" }, ...["local", "branch", "last", "commit"].map(mode),
         { op: "-" }, { op: "here", label: "Back to the agent's folder", tip: "Review the repository this space's agent works in" }]
       : [{ op: "split", label: "Side by side", key: "S", on: o.split }, { op: "ws", label: "Ignore whitespace", key: "W", on: o.ignoreSpace },
         { op: "ctx", label: o.context > 1000 ? "Whole file: back to 3 lines" : `${o.context} lines around a change: more`, on: o.context > 3 }];
     const tall = kind === "scope" ? 42 : 27;
-    const height = rows.reduce((n, r) => n + (r.op === "-" ? 9 : tall), 12);
+    const height = rows.reduce((n, r) => n + (r.op === "-" ? 9 : r.op === "#" ? 24 : tall), 12);
     openOverlay({ mod: "review", kind: "popup", width: kind === "scope" ? 320 : 260, height, props: { menu: { kind, rows, from: this.id } } });
     cx.notify();
   }
@@ -860,6 +950,8 @@ export default class Review extends View {
     return v_flex().id("review-menu").size_full().p(5).gap(1).text_color(t.foreground).text_size(12.5)
       .children(menu.rows.map((r, i) => r.op === "-"
         ? h_flex().id(`menu-line-${i}`).h(8).flex_none().px(6).items_center().child(div().flex_1().h(1).bg(t.border))
+        : r.op === "#"
+        ? h_flex().id(`menu-head-${i}`).h(23).flex_none().px(8).items_end().pb(2).text_size(11).text_color(t.dim).child(r.label)
         : h_flex().id(`menu-${i}`).h(scope ? 41 : 26).flex_none().px(8).gap(8).rounded(5).items_center().cursor_pointer()
           .hover(s => s.bg(t.hover)).on_click((_e, cx) => go(r.op, cx))
           .child(div().w(12).flex_none().text_color(t.accent).child(r.on ? "✓" : ""))
@@ -876,7 +968,10 @@ export default class Review extends View {
     this.answered = ask.id;
     if (Date.now() - parseInt(ask.id, 10) > 10000) return;
     const pref = this.pref();
-    if (ask.op.startsWith("mode:")) { const m = ask.op.slice(5); if (m !== pref.mode) this.setBase(m, pref.args?.[m] ?? "", cx); }
+    // The agent's session is the current one; an earlier session is kept by its id.
+    if (ask.op === "mode:session") { if (pref.mode !== "session" || pref.arg) this.setBase("session", "", cx); }
+    else if (ask.op.startsWith("session:")) this.setBase("session", ask.op.slice(8), cx);
+    else if (ask.op.startsWith("mode:")) { const m = ask.op.slice(5); if (m !== pref.mode) this.setBase(m, pref.args?.[m] ?? "", cx); }
     else if (ask.op === "here") this.target(this.here(this.space), cx);
     else if (ask.op === "split") this.toggleSplit(cx);
     else if (ask.op === "ws") this.toggleSpace(cx);

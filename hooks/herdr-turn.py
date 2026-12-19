@@ -7,7 +7,9 @@ changed since the last snapshot are read: a fresh copy of the real index holds n
 all again took 1.6 s on 50,000 files with 3,000 untracked; a kept one, about 0.3 s.
 The hook answers Claude Code at once and takes the snapshot in a detached copy of itself, so a prompt is not held up.
 At a turn's end it also keeps what the session left running (Claude Code's `background_tasks`: shells, subagents),
-per terminal, in background.json, for the kit's Agents overview. A Claude Code without that field records nothing."""
+per terminal, in background.json, for the kit's Agents overview. A Claude Code without that field records nothing.
+Each repository's sessions are kept in sessions/<name>.json (named in its turns.json entry): per session its turns, with
+the start of each prompt, and the paths they changed, for Review's sessions. A file of its own, as Herdr reads 1 MiB."""
 import hashlib
 import json
 import os
@@ -19,6 +21,7 @@ import time
 
 KEEP = 50  # repositories remembered
 INDEXES = 20  # kept index copies (one per repository; a few MB each on a large one)
+SESSIONS, TURNS, PATHS, PROMPT = 8, 60, 500, 160  # per repository file: about 400 KB at most
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -137,7 +140,50 @@ def prune(kept_dir):
         pass
 
 
-def record(target, root, tree, event, session, now):
+def changed_paths(root, before, after):
+    """The paths that differ between two trees; [] when there are none or git cannot tell."""
+    if before == after:
+        return []
+    r = git(["diff-tree", "-r", "--name-only", "-z", "--no-renames", before, after], root)
+    return [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
+
+
+def keep_session(folder, entry, root, session, begun, tree, now):
+    """Adds the turn to its session in the repository's sessions file; the SESSIONS used last are kept."""
+    name = entry.get("file") or hashlib.sha1(root.lower().encode()).hexdigest()[:16] + ".json"
+    target = os.path.join(folder, "sessions", name)
+    try:
+        with open(target, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    sessions = data.get("sessions") if isinstance(data, dict) and isinstance(data.get("sessions"), dict) else {}
+    s = sessions.get(session) if isinstance(sessions.get(session), dict) else {"start": begun["before"], "first": begun["at"]}
+    paths = changed_paths(root, begun["before"], tree)
+    s["turns"] = (s.get("turns") or [])[-(TURNS - 1):] + [{"from": begun["at"], "at": now, "before": begun["before"],
+                                                           "after": tree, "prompt": begun.get("prompt", ""), "files": len(paths)}]
+    every = set(s.get("paths") or []) | set(paths)
+    # More paths than are kept: Review then shows all the session changed, not only its turns' files.
+    s["cut"] = bool(s.get("cut")) or len(every) > PATHS
+    s["paths"] = sorted(every)[:PATHS]
+    s["end"], s["at"], s["terminal"] = tree, now, os.environ.get("HC_TERMINAL_ID")
+    sessions[session] = s
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    write_json(target, {"root": root, "sessions": dict(sorted(sessions.items(), key=lambda kv: kv[1].get("at", 0))[-SESSIONS:])})
+    entry["file"] = name
+
+
+def prune_sessions(folder, keep):
+    """Session files of repositories no longer in turns.json go."""
+    try:
+        for f in os.listdir(os.path.join(folder, "sessions")):
+            if f.endswith(".json") and f not in keep:
+                os.remove(os.path.join(folder, "sessions", f))
+    except OSError:
+        pass
+
+
+def record(target, root, tree, event, session, now, prompt=""):
     try:
         with open(target, encoding="utf-8") as f:
             turns = json.load(f)
@@ -151,7 +197,7 @@ def record(target, root, tree, event, session, now):
         # A snapshot that finishes after the turn's end was recorded belongs to no turn.
         if (entry.get("last") or {}).get("session") == session and entry["last"].get("at", 0) > now:
             return
-        started[session] = {"before": tree, "at": now}
+        started[session] = {"before": tree, "at": now, "prompt": prompt}
     else:
         begun = started.get(session)
         if not begun or begun.get("at", 0) > now:
@@ -159,6 +205,10 @@ def record(target, root, tree, event, session, now):
         del started[session]
         entry["last"] = {"before": begun["before"], "after": tree, "from": begun["at"], "at": now, "session": session,
                          "terminal": os.environ.get("HC_TERMINAL_ID")}
+        try:
+            keep_session(os.path.dirname(target), entry, root, session, begun, tree, now)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
     entry["at"] = max(entry.get("at", 0), now)
     turns[root] = entry
     # The repositories used last; a turn that never ended is forgotten after a day.
@@ -167,6 +217,8 @@ def record(target, root, tree, event, session, now):
             e["open"] = {s: o for s, o in (e.get("open") or {}).items() if now - o.get("at", 0) < 86400000}
     kept = sorted(turns.items(), key=lambda kv: kv[1].get("at", 0) if isinstance(kv[1], dict) else 0)[-KEEP:]
     write_json(target, dict(kept))
+    if event != "UserPromptSubmit":
+        prune_sessions(os.path.dirname(target), {e.get("file") for _, e in kept if isinstance(e, dict)})
 
 
 FINISHED = {"completed", "complete", "done", "failed", "error", "killed", "stopped", "cancelled", "canceled", "exited"}
@@ -213,7 +265,7 @@ def snap(job):
         return
     os.makedirs(folder, exist_ok=True)
     target = os.path.join(folder, "turns.json")
-    locked(target, lambda: record(target, found[0], found[1], job["event"], job["session"], job["at"]))
+    locked(target, lambda: record(target, found[0], found[1], job["event"], job["session"], job["at"], job.get("prompt", "")))
 
 
 def main():
@@ -229,6 +281,8 @@ def main():
         return
     job = {"event": name, "cwd": event.get("cwd") or os.getcwd(), "session": event.get("session_id") or "?", "at": int(time.time() * 1000),
            "terminal": os.environ.get("HC_TERMINAL_ID")}
+    if name == "UserPromptSubmit":
+        job["prompt"] = " ".join(str(event.get("prompt") or "").split())[:PROMPT]
     if name == "Stop" and "background_tasks" in event:
         job["tasks"] = running(event.get("background_tasks"))
     # Detached: Claude Code does not wait for it, and it outlives this process.
