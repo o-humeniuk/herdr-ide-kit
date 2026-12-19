@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.10.0
+
+Review (Ctrl+Shift+D), as the Claude app shows a session:
+
+- Overview, Changes and Plan are always there, about the session named in the header (the space's agent's current
+  one, or an earlier one). What Changes compares is picked in its toolbar: Claude's edits, one turn by its prompt,
+  Uncommitted, Branch, Last commits or Commit. The last turn is no choice of its own any more.
+- Changes in one scroll: every file's diff under a bar with its path, + / −, New / Deleted, a Viewed box and ⋯.
+  Viewed folds a file to its bar. ≡ shows the file list and the notes; View has One file at a time. F7 / Shift+F7 go
+  from change to change across the files, each at the top.
+- A session that worked in several repositories shows each under its name and branch, in the Overview and in
+  Changes; a turn shows the same turn in each.
+- Risk marks from the path and size alone (migrations, security, dependencies, build and deploy, deleted code, large
+  changes high; configuration, shared code, code with no test medium): on each file's bar, counted in the summary,
+  "Where to look first" in the Overview, Riskiest files first in the View menu.
+- Reviewer's view, on Sonnet, Opus or Fable, only when asked: a quick review by a fresh Claude that reads the diff,
+  the goal and the prompts with no tools; or Claude Code's own /code-review at a level from low to max, in the
+  background and read only. Their points show per file, and Add as notes makes review notes of them.
+
+The turn hook snapshots every repository a session works in (`session-repos.json`), and the kit's hooks pass over
+the reviews. Run the installer again to get them.
+
 ## 1.9.0
 
 Review (Ctrl+Shift+D), what an agent did:
