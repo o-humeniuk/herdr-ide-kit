@@ -242,19 +242,25 @@ export default class Review extends View {
     const range = this.range, root = this.root, on = this.on, o = this.opts();
     cx.spawn(async cx => {
       let view = null, note = "";
+      // A large diff is built in parts; the pane says how far it got. A newer file or refresh stops this one.
+      const pause = async (done, total) => {
+        if (this.current !== file) throw new Error("stale");
+        if (!keep || !this.view) { this.diffNote = `Loading… ${Math.round(done * 100 / total)}%`; cx.notify(); }
+        await cx.sleep(1);
+      };
       try {
         if (file.fresh) {
           const text = await readTextFile(`${root}/${file.path}`, { on }).catch(() => null);
           if (text === null) note = "Cannot read this file (too large or unreadable)";
           else if (text.includes("\0")) note = "A binary file: no text to compare";
-          else { view = addedFile(text, file.path); file.add = view.unified.length - 1; }
+          else { view = await addedFile(text, file.path, pause); file.add = view.unified.length - 1; }
         } else {
           const paths = file.old ? [file.old, file.path] : [file.path];
           const r = await this.git([...diffArgs(o), "-M", ...range, "--", ...paths], 60000);
           const lines = r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, at = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
           if (!lines) note = r.stderr || "git could not compare this file";
           else if (at < 0) note = file.binary ? "A binary file changed" : o.ignoreSpace ? "Only whitespace changed" : file.old ? `Renamed from ${file.old}, content unchanged` : "No text changes";
-          else { const all = lines.slice(at); if (all[all.length - 1] === "") all.pop(); view = build(all, file.path); }
+          else { const all = lines.slice(at); if (all[all.length - 1] === "") all.pop(); view = await build(all, file.path, pause); }
         }
       } catch (e) { note = String(e?.message ?? e); }
       if (this.current !== file) return;

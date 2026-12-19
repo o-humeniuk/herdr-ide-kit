@@ -482,7 +482,7 @@ export default class MdView extends View {
         else {
           const all = lines.slice(first);
           if (all[all.length - 1] === "") all.pop();
-          rows = build(all, file);
+          rows = await build(all, file, async (done, total) => { this.diffNote = `Loading… ${Math.round(done * 100 / total)}%`; cx.notify(); await cx.sleep(1); });
         }
       }
       this.diff = rows; this.diffNote = note;

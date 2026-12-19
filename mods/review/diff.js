@@ -154,10 +154,14 @@ function changedPart(a, b) {
 // Builds both views from the lines of a git diff, starting at its first "@@". Each line becomes a side
 // { kind, n, text, tokens, mark } numbered in its own file; `unified` lists them, `split` pairs them up.
 // `hunks` holds the index of each "@@" row in either list, for moving from change to change.
-export function build(lines, path) {
-  const lang = languageOf(path), stOld = {}, stNew = {}, unified = [];
-  let old = 0, next = 0;
+// Built in parts: a background step that runs past some 700 ms is stopped by Herdr, and a diff costs about 90 ms per
+// 1,000 lines. `pause(done, total)` is awaited between parts (a cx.sleep, and a progress note).
+const PART = 1000;
+export async function build(lines, path, pause = async () => {}) {
+  const lang = languageOf(path), stOld = {}, stNew = {}, unified = [], total = lines.length * 2;
+  let old = 0, next = 0, done = 0;
   for (const raw of lines) {
+    if (++done % PART === 0) await pause(done, total);
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(raw);
     if (hunk) {
       old = +hunk[1]; next = +hunk[2]; stOld.block = stNew.block = false; stOld.tag = stNew.tag = false;
@@ -171,7 +175,8 @@ export function build(lines, path) {
   }
   // Pair each run of removed lines with the added lines after it: the changed words get marked.
   const split = [];
-  for (let i = 0; i < unified.length;) {
+  for (let i = 0, step = 0; i < unified.length;) {
+    if (i >= step) { step = i + PART; await pause(lines.length + i, total); }
     const row = unified[i];
     if (row.kind === "@" || row.kind === " ") { split.push(row.kind === "@" ? row : { left: row, right: row, kind: " " }); i++; continue; }
     const gone = [], added = [];
@@ -190,9 +195,9 @@ export function build(lines, path) {
 }
 
 // The rows of a new file that git does not know yet: all of it added.
-export function addedFile(text, path) {
+export function addedFile(text, path, pause) {
   const lines = text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
-  return build([`@@ -0,0 +1,${lines.length} @@`, ...lines.map(l => "+" + l)], path);
+  return build([`@@ -0,0 +1,${lines.length} @@`, ...lines.map(l => "+" + l)], path, pause);
 }
 
 // The new-side line a row stands for: its own number, or for a removed line the line after it in the new file.
