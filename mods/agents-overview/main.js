@@ -35,6 +35,10 @@ const untrackedIn = out => {
   return found;
 };
 
+// Whether the saved turn is this agent's: the hook records the terminal (HC_TERMINAL_ID); a turn saved without it
+// is shown on every row of the repository, as before.
+const mine = (agent, by) => !by || agent.address === by || agent.address.endsWith(`/${by}`);
+
 // What one repository holds: { root, branch, base, changed, turn: { files, at } | null, notes }, or null outside git.
 async function repoFacts(cwd, on) {
   const git = (args, timeout = 30000) => exec("git", [...READ, ...args], { cwd, on, timeout }).catch(() => ({ code: -1, stdout: "" }));
@@ -56,7 +60,7 @@ async function repoFacts(cwd, on) {
     const key = Object.keys(all).find(k => k.toLowerCase() === root.toLowerCase()), last = key ? all[key]?.last : null;
     if (last) {
       const d = await git(["diff", "--name-only", "-z", last.before, last.after]);
-      if (d.code === 0) turn = { files: count(d.stdout, "\0"), at: last.at };
+      if (d.code === 0) turn = { files: count(d.stdout, "\0"), at: last.at, by: last.terminal ?? null };
     }
   } catch { /* no turn saved */ }
   const branch = branchRun.stdout.trim();
@@ -115,7 +119,8 @@ export default class AgentsOverview extends View {
         .child(cell(110, r.agent.space_name))
         .child(cell(110, wait ? "…" : f ? (f.branch || "detached") : "not in git", f ? t.accent : t.dim))
         .child(cell(160, wait || !f ? "" : f.changed === null ? "no base found" : `${f.changed} file${f.changed === 1 ? "" : "s"}${f.base ? ` vs ${f.base}` : ""}`))
-        .child(cell(110, wait || !f ? "" : f.turn ? `${f.turn.files} file${f.turn.files === 1 ? "" : "s"} · ${clock(f.turn.at)}` : "none saved"))
+        // The hook keeps one turn per repository: it shows on the row of the agent that had it, "–" on the others.
+        .child(cell(110, wait || !f ? "" : !f.turn ? "none saved" : !mine(r.agent, f.turn.by) ? "–" : `${f.turn.files} file${f.turn.files === 1 ? "" : "s"} · ${clock(f.turn.at)}`))
         .child(div().flex_1().truncate().text_color(f?.notes ? t.blocked : t.dim).child(wait || !f ? "" : f.notes === null ? "" : f.notes ? `${f.notes} not sent` : "none"));
     });
     return v_flex().size_full().bg(t.background).text_color(t.foreground)

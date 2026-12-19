@@ -35,6 +35,13 @@ async function homeOf(on) {
 }
 
 // The last finished turn the kit's hook (herdr-turn.py) saved for a repository: { before, after, from, at }, or null.
+// Whose turn the saved one is: the hook keeps one per repository, so with two agents in a checkout it is the one that
+// ended last. Named by the agent's space and tab, while it is open.
+function turnOf(terminal) {
+  const a = terminal ? agents().find(a => a.address === terminal || a.address.endsWith(`/${terminal}`)) : null;
+  return a ? `the last turn of the agent in ${a.space_name} / ${a.tab_name}` : "the last turn";
+}
+
 async function lastTurn(root, on) {
   const where = await homeOf(on);
   if (!where) return null;
@@ -208,7 +215,7 @@ export default class Review extends View {
           const ok = await this.git(["cat-file", "-e", `${turn.before}^{tree}`]), ok2 = await this.git(["cat-file", "-e", `${turn.after}^{tree}`]);
           if (ok.code !== 0 || ok2.code !== 0) throw new Error("The saved turn is gone from git (cleaned up): it shows again after the next turn");
           base = turn.before; tip = turn.after;
-          label = `the last turn, ${clock(turn.from)}–${clock(turn.at)}`;
+          label = `${turnOf(turn.terminal)}, ${clock(turn.from)}–${clock(turn.at)}`;
         } else if (mode === "local") {
           // The work tree against HEAD (nothing committed yet: against nothing).
           base = await verify("HEAD") ?? EMPTY_TREE;
@@ -238,7 +245,7 @@ export default class Review extends View {
           const mb = await this.git(["merge-base", "HEAD", ref]);
           if (mb.code !== 0) throw new Error(`${ref} and HEAD have no commit in common`);
           base = mb.stdout.trim();
-          label = `${ref} (merge base ${base.slice(0, 9)})`;
+          label = `against ${ref} (merge base ${base.slice(0, 9)})`;
         }
         const range = tip ? [base, tip] : [base];
         // New files come from the git status read above: no second walk of the work tree.
@@ -619,14 +626,14 @@ export default class Review extends View {
         .child(div().text_color(t.ansi2).child(`+${add}`)).child(div().text_color(t.ansi1).child(`−${del}`)))
       // What the files are compared with: here and not in the header, where a narrow window cut it off first.
       .when(Boolean(this.label), el => el.child(div().h(20).flex_none().px(10).truncate().text_size(11.5).text_color(t.dim)
-        .tooltip(`Against ${this.label}`).child(`against ${this.label}`)))
+        .tooltip(`Showing ${this.label}`).child(this.label)))
       .child(div().flex_1().min_h(0).relative().px(4)
         .child(rows.length
           ? v_virtual_list("review-files", rows.length, FILE_ROW, i => rows[i].file ? `f:${rows[i].file.path}` : `d:${rows[i].dir}`,
               range => rows.slice(range.start, range.end).map(r => this.fileRow(r, t, r.file && r.file === this.current)))
               .track_scroll(this.listScroll).size_full()
               .on_item_click((key, cx) => { if (key.startsWith("f:")) this.pick(key.slice(2), cx); })
-          : div().p(10).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? (this.loading ? "Reading the changes…" : this.root ? "No changes against the base" : "No repository")))
+          : div().p(10).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? (this.loading ? "Reading the changes…" : this.root ? `No changes${this.label ? ` · ${this.label}` : ""}` : "No repository")))
         .child(Scrollbar.vertical("review-files").viewport_from_layout().absolute().inset_0()))
       .child(this.notesPanel(t));
   }
@@ -709,7 +716,7 @@ export default class Review extends View {
       .child(h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().flex_none().child(repo ? `Review · ${repo}` : "Review"))
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
-        .child(div().flex_none().text_size(12).text_color(t.dim).child("against"))
+        .child(div().flex_none().text_size(12).text_color(t.dim).child("show"))
         .children(Object.entries(MODES).map(([m, label]) => this.button(`review-mode-${m}`, label, t, (_e, cx) => {
           if (m !== pref.mode) this.setBase(m, "", cx);
         }, pref.mode === m, MODE_TIPS[m])))
