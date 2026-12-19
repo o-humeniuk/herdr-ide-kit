@@ -51,7 +51,10 @@ text patches in `TABS_PATCHES` (`src/kit.py`). After changing `chip.js` or a pat
 These cost a day each to find. Keep to them.
 
 - **`render` has about 50 ms.** Past that Herdr stops it and shows "This view could not be re-rendered … interrupted".
-  30 ms passes, 60 ms fails. Background tasks (`cx.spawn`) have no such limit.
+  30 ms passes, 60 ms fails. `init` is cut off the same way.
+- **A background step has about 700 ms.** In a `cx.spawn` task the code between two `await`s is one step: 500 ms
+  finishes, about 700 ms is interrupted. Split long work with `await cx.sleep(1)` (Review and the viewer's diff build
+  in parts of 1,000 lines). An `exec` round trip costs about 45 ms on Windows and about 100 ms on a remote machine.
 - **Long lists go through `v_virtual_list`.** A plain column of a few hundred rows of elements is already too slow.
   Inside its row renderer no handlers are allowed: take clicks with `on_item_click` and `on_item_secondary_click` on
   the list, and put buttons outside it.
