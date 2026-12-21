@@ -142,12 +142,13 @@ function mdParts(text) {
   return parts.filter(p => p.trim());
 }
 
-// A session by its agent's name while that runs, else by its first prompt, else by when it began.
-function sessionName(s) {
-  const a = s?.terminal ? agents().find(a => a.address === s.terminal || a.address.endsWith(`/${s.terminal}`)) : null;
+// A session by its running agent's name (`a`, from agentOf), else by its first prompt, else by when it began.
+function sessionName(s, a) {
   const name = a?.pane_name || a?.title || s?.turns?.[0]?.prompt || "";
   return name ? (name.length > 48 ? `${name.slice(0, 47)}…` : name) : `Session of ${when(s?.first ?? 0)}`;
 }
+// A plan file among the paths Claude wrote: under a plans/ folder, or a superpowers spec (as the turn hook finds them).
+const PLAN_FILE = /(^|\/)(plans|superpowers\/specs)\/([^/]+\/){0,3}[^/]+\.md$/i;
 // From one time to another, the second without its date on the same day.
 const span = (from, to) => `${when(from)}–${new Date(from).toDateString() === new Date(to).toDateString() ? clock(to) : when(to)}`;
 
@@ -383,7 +384,7 @@ export default class Review extends View {
           base = pick ? pick.before : s.start; tip = pick ? pick.after : s.end;
           const ok = await this.git(["cat-file", "-e", `${base}^{tree}`]), ok2 = await this.git(["cat-file", "-e", `${tip}^{tree}`]);
           if (ok.code !== 0 || ok2.code !== 0) throw new Error("This session's saved work trees are gone from git (cleaned up)");
-          label = pick ? `turn ${this.turnPick + 1} of the session "${sessionName(s)}"` : `the session "${sessionName(s)}"`;
+          label = pick ? `turn ${this.turnPick + 1} of the session "${sessionName(s, this.agentOf(s))}"` : `the session "${sessionName(s, this.agentOf(s))}"`;
           scope = { mode, id, s, pick: pick ? this.turnPick : null };
           if (!pick && !s.cut) only = new Set(s.paths ?? []);
         } else if (mode === "local") {
@@ -903,7 +904,7 @@ export default class Review extends View {
       .child(h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().flex_none().child(repo ? `Review · ${repo}` : "Review"))
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
-        .when(Boolean(this.root), el => el.child(this.dropdown("review-session", this.session ? sessionName(this.session[1]) : "No agent session", t, cx => this.openMenu("session", cx), "The agent session the pages are about")))
+        .when(Boolean(this.root), el => el.child(this.dropdown("review-session", this.session ? sessionName(this.session[1], this.agentOf(this.session[1])) : "No agent session", t, cx => this.openMenu("session", cx), "The agent session the pages are about")))
         .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
         .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)")))
@@ -1440,9 +1441,19 @@ export default class Review extends View {
       .child(tab("overview", "Overview")).child(tab("changes", this.files.length ? `Changes · ${this.files.length}` : "Changes")).child(tab("plan", "Plan"));
   }
 
-  // The agent of a session while it runs.
+  // The agent of a session while it runs. An earlier session of the same terminal (before /clear) is not the one
+  // running there, so it gets neither the agent's name nor its status.
   agentOf(s) {
-    return s?.terminal ? agents().find(a => a.address === s.terminal || a.address.endsWith(`/${s.terminal}`)) ?? null : null;
+    if (!s?.terminal) return null;
+    if (Object.values(this.sessions ?? {}).some(o => o !== s && o.terminal === s.terminal && (o.at ?? 0) > (s.at ?? 0))) return null;
+    return agents().find(a => a.address === s.terminal || a.address.endsWith(`/${s.terminal}`)) ?? null;
+  }
+
+  // The plan files of a session, newest last: those the hook found, and plan files among what Claude wrote.
+  plansOf(s) {
+    const out = [];
+    for (const p of [...(s?.plans ?? []), ...(s?.edits ?? []).filter(p => PLAN_FILE.test(p))]) if (!out.includes(p)) out.push(p);
+    return out;
   }
 
   // What the session did and where it stands: status, goal, changes, turns, background tasks, the session itself.
@@ -1469,6 +1480,9 @@ export default class Review extends View {
     const turnFiles = t => t.files + this.others.reduce((n, o) => n + ((o.s.turns ?? []).find(x => x.from === t.from)?.files ?? 0), 0);
     const roots = [root, ...this.others.map(o => o.root)].filter(Boolean).map(r => r.toLowerCase() + "/");
     const outside = (s.edits ?? []).filter(p => !roots.some(r => p.toLowerCase().startsWith(r))).reverse();
+    // Written here but not among git's changes: git ignores it (a spec under docs/superpowers/), or it is as it was.
+    const listed = new Set(svFiles.map(x => slash(this.absOfPath(x.path)).toLowerCase()));
+    const unseen = sv ? (s.edits ?? []).filter(p => roots.some(r => p.toLowerCase().startsWith(r)) && !listed.has(p.toLowerCase())).reverse() : [];
     const groups = (sv?.groups ?? []).filter(g => g.files.length);
     const ai = this.aiReview?.session === id ? this.aiReview : null, model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet";
     const reviewing = Boolean(this.reviewing) || Boolean(ai?.running && Date.now() - ai.at < 600000), since = ai ? turns.length - (ai.turns ?? turns.length) : 0;
@@ -1481,7 +1495,7 @@ export default class Review extends View {
     const box = v_flex().w_full().max_w(980).gap(8)
       // Who and where.
       .child(v_flex().gap(4)
-        .child(div().text_size(18).font_semibold().child(sessionName(s)))
+        .child(div().text_size(18).font_semibold().child(sessionName(s, a)))
         .child(h_flex().gap(6).items_center().text_size(12.5).text_color(t.muted)
           .child(div().w(8).h(8).flex_none().rounded(4).bg(dotColor)).child(status)
           .child(div().text_color(t.dim).child(`· ${this.on ? this.on : "This computer"}${this.branch ? ` · ${this.branch}` : ""}${this.others.length ? ` · ${this.others.length + 1} repositories` : ""}${s.model ? ` · ${s.model}` : ""}`))))
@@ -1495,7 +1509,8 @@ export default class Review extends View {
       .child(section("Changes", st?.files ? h_flex().gap(6).text_size(12.5).when(st.add > 0, el => el.child(div().text_color(t.ansi2).child(`+${st.add}`))).when(st.del > 0, el => el.child(div().text_color(t.ansi1).child(`−${st.del}`))) : null))
       .child(card()
         .when(!svFiles.length, el => el.child(div().p(6).text_size(12.5).text_color(t.dim)
-          .child(!sv ? "Reading the changes…" : sv.gone ? "Its saved work trees are gone from git (cleaned up)" : "No files changed in this repository")))
+          .child(!sv ? "Reading the changes…" : sv.gone ? "Its saved work trees are gone from git (cleaned up)"
+            : unseen.length ? "No change git tracks: what Claude wrote here is below" : "No files changed in this repository")))
         // Several repositories: each under its name and branch.
         .children((groups.length > 1 ? groups : [{ files: svFiles }]).flatMap(g => [
           ...(groups.length > 1 ? [h_flex().id(`ov-repo-${g.i}`).h(26).flex_none().px(8).gap(8).items_center().mt(g.i ? 6 : 0)
@@ -1505,6 +1520,10 @@ export default class Review extends View {
             `${x.add ? `+${x.add}` : ""}${x.del ? ` −${x.del}` : ""}`, cx => this.openFromOverview(x.path, cx)))]))
         .when(svFiles.length > 0, el => el.child(line("ov-files-all", "", svFiles.length > 10 ? `All ${svFiles.length} files in Changes` : "Open in Changes", null,
           cx => { this.setPage("changes", cx); this.compareSession(cx); }, t.accent))))
+      // The turn under way is saved when it ends: until then its changes are not here.
+      .when(a?.status === "working", el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("The turn under way shows here when it ends")))
+      .when(unseen.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Written by Claude here, not in git's changes: ignored by git, or back as it was"))
+        .child(card().children(unseen.slice(0, 10).map((p, i) => line(`ov-unseen-${i}`, "", p.slice((roots.find(r => p.toLowerCase().startsWith(r)) ?? "").length), null, () => openFile(p, null, null))))))
       .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
         .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
       // Two reviews on request, on the model chosen here: a fresh Claude on the diff, or Claude Code's own /code-review.
@@ -1585,10 +1604,10 @@ export default class Review extends View {
 
   // The plan prepared for the session: the plan files it wrote, read or was pointed at, newest first.
   planPage(t, cx) {
-    const plans = [...(this.session?.[1].plans ?? [])].reverse();
+    const plans = this.plansOf(this.session?.[1]).reverse();
     if (!plans.length) return v_flex().flex_1().p(20).gap(6).text_size(12.5).text_color(t.dim)
       .child(div().text_color(t.foreground).text_size(14).child("No plan for this session yet"))
-      .child(div().child("A plan it writes or reads shows here: a Markdown file under a plans/ folder, or plan mode's plan."));
+      .child(div().child("A plan it writes or reads shows here: a Markdown file under a plans/ folder, a superpowers spec, or plan mode's plan."));
     const path = plans.includes(this.planPick) ? this.planPick : plans[0];
     if (path !== this.planPath) this.loadPlan(path, cx);
     const name = p => p.split("/").pop();
@@ -1640,7 +1659,7 @@ export default class Review extends View {
       const turns = s.s.turns ?? [], n = turns.length, pick = s.pick !== null ? turns[s.pick] : null;
       if (pick) return `Turn ${s.pick + 1} of ${n}, ${span(pick.from, pick.at)}: ${pick.prompt || "(no prompt saved)"}`;
       const repos = this.multi ? new Set(this.files.map(f => f.repo ?? 0)).size : 1;
-      return `What “${sessionName(s.s)}” did ${repos > 1 ? `in ${repos} repositories` : "here"} in ${n} turn${n === 1 ? "" : "s"}, ${span(s.s.first, s.s.at)}${s.s.cut ? ", with all else that changed (too many files to tell apart)" : ""}`;
+      return `What “${sessionName(s.s, this.agentOf(s.s))}” did ${repos > 1 ? `in ${repos} repositories` : "here"} in ${n} turn${n === 1 ? "" : "s"}, ${span(s.s.first, s.s.at)}${s.s.cut ? ", with all else that changed (too many files to tell apart)" : ""}`;
     }
     if (s.mode === "local") return "What is not committed yet";
     if (s.mode === "last") return `The last ${s.n === 1 ? "commit" : `${s.n} commits`} and what is not committed yet`;
@@ -1697,10 +1716,16 @@ export default class Review extends View {
     let rows;
     if (kind === "session") {
       const current = this.sessionFor(""), picked = this.store.sess?.[this.root] ?? "";
-      const others = Object.entries(this.sessions ?? {}).filter(([id]) => id !== current?.[0]).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, 6);
-      rows = [{ op: "#", label: "This space's agent" },
-        current ? { op: "sess:", label: sessionName(current[1]), tip: `Its current session · ${about(current[1])}`, on: !picked || picked === current[0] } : { op: "#", label: "No session saved here yet" },
-        ...(others.length ? [{ op: "#", label: "Earlier sessions here" }, ...others.map(([id, s]) => ({ op: `sess:${id}`, label: sessionName(s), tip: about(s), on: picked === id }))] : []),
+      // Each agent of the space with the session it runs now; the default one (the newest) picks with an empty id.
+      const byAt = Object.entries(this.sessions ?? {}).sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0));
+      const live = byAt.filter(([, s]) => { const a = this.agentOf(s); return a && a.space === this.space; });
+      const others = byAt.filter(([id]) => !live.some(([l]) => l === id)).slice(0, 6);
+      rows = [{ op: "#", label: live.length > 1 ? "This space's agents" : "This space's agent" },
+        ...(live.length ? live.map(([id, s]) => id === current?.[0]
+          ? { op: "sess:", label: sessionName(s, this.agentOf(s)), tip: `Its current session · ${about(s)}`, on: !picked || picked === id }
+          : { op: `sess:${id}`, label: sessionName(s, this.agentOf(s)), tip: `Its current session · ${about(s)}`, on: picked === id })
+          : [current ? { op: "sess:", label: sessionName(current[1], this.agentOf(current[1])), tip: `Its current session · ${about(current[1])}`, on: !picked || picked === current[0] } : { op: "#", label: "No session saved here yet" }]),
+        ...(others.length ? [{ op: "#", label: "Earlier sessions here" }, ...others.map(([id, s]) => ({ op: `sess:${id}`, label: sessionName(s, this.agentOf(s)), tip: about(s), on: picked === id }))] : []),
         { op: "-" }, { op: "here", label: "Back to the agent's folder", tip: "Review the repository this space's agent works in" }];
     } else if (kind === "compare") {
       const s = this.session?.[1], turns = s?.turns ?? [];

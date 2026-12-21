@@ -35,8 +35,9 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # A command that changes a repository through git, and the folders it names (cd X, git -C X).
 GIT_WRITES = re.compile(r'\bgit\b[^|;&\n]*\b(commit|add|am|apply|checkout|switch|merge|rebase|reset|restore|rm|mv|stash|cherry-pick|revert)\b')
 FOLDERS = re.compile(r'(?:\b(?:cd|pushd)|\bgit\s+-C)\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;&|)]+))')
-# A plan file named anywhere: …/plans/<name>.md, absolute or relative to the session's folder.
-PLAN = re.compile(r'(?:[A-Za-z]:)?(?:[^\s\x22\x27`<>|*?:;,()\[\]]*[\\/])?plans[\\/][^\s\x22\x27`<>|*?:;,()\[\]\\/]+\.md', re.I)
+# A plan file named anywhere: …/plans/[<folders>/]<name>.md or a superpowers spec, absolute or relative to the session's folder.
+PLAN = re.compile(r'(?:[A-Za-z]:)?(?:[^\s\x22\x27`<>|*?:;,()\[\]]*[\\/])?(?:plans|superpowers[\\/]specs)[\\/]'
+                  r'(?:[^\s\x22\x27`<>|*?:;,()\[\]\\/]+[\\/]){0,3}[^\s\x22\x27`<>|*?:;,()\[\]\\/]+\.md', re.I)
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
@@ -169,7 +170,13 @@ def strings(value):
 
 def plans_in(text):
     """Plan files named in a text; a long one (a file's content) is not searched, the pattern would take too long."""
-    return PLAN.findall(text) if len(text) <= 20000 and "plans" in text.lower() else []
+    low = text.lower()
+    if len(text) > 20000 or not ("plans" in low or "specs" in low):
+        return []
+    # A tool's path argument is one path, spaces and all: the pattern alone would cut it at "Registry Office".
+    if "\n" not in text and low.endswith(".md") and any(text.endswith(m) for m in PLAN.findall(text)):
+        return [text.strip()]
+    return PLAN.findall(text)
 
 
 def read_transcript(path, offset):
