@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.11.0
+
+Review (Ctrl+Shift+D):
+
+- The Overview has a Plan section: the session's superpowers spec, its plan and the task ledger of a subagent-driven
+  run (`.superpowers/sdd/<plan>/progress.md`), each opening in the Plan tab. The ledger on show there is read again
+  as tasks finish.
+- Plans are found under `plans/` with subfolders (`.claude/plans/<topic>/plan.md`), in `docs/superpowers/specs/`,
+  and in paths with spaces.
+- Files Claude wrote that git ignores are listed in the Overview, which no longer says nothing changed. While the
+  agent works it says that the turn under way shows when it ends.
+- An earlier session of a terminal (before `/clear`) keeps its own name and no longer shows as working. The session
+  menu lists every agent of the space with its current session.
+
+The turn hook changed: run the installer again to get it.
+
 ## 1.10.0
 
 Review (Ctrl+Shift+D), as the Claude app shows a session:

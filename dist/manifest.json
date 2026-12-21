@@ -1,7 +1,7 @@
 {
-  "version": "1.10.0",
-  "sha256": "fe0fd9c60a9a96640620bdd1493704ae348e0534a1f7b6d3cb2955577c000f04",
-  "bytes": 625893,
+  "version": "1.11.0",
+  "sha256": "6f8be5cf02bd893e6971b62a88286c61fd5145f964033d484ce392e1ee300c62",
+  "bytes": 631990,
   "files": {
     "mods/md-view/diff.js": 18802,
     "mods/md-view/edit.js": 3220,
@@ -43,7 +43,7 @@
     "mods/claude-usage/mod.json": 385,
     "mods/claude-usage/usage.py": 6988,
     "mods/review/diff.js": 18802,
-    "mods/review/main.js": 125291,
+    "mods/review/main.js": 130770,
     "mods/review/mod.json": 369,
     "mods/review/notes.js": 5578,
     "mods/review/open.js": 10375,
@@ -65,6 +65,6 @@
     "mods/history/open.js": 10375,
     "hooks/herdr-recent-file.py": 3902,
     "hooks/herdr-usage-statusline.py": 4947,
-    "hooks/herdr-turn.py": 24732
+    "hooks/herdr-turn.py": 25155
   }
 }
