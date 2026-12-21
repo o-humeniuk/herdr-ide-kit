@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Herdr IDE kit: an IDE-like file workflow for the Herdr desktop app (herdr-app) used with Claude Code.
+"""Herdr IDE kit: an IDE-like file workflow for the Herdr desktop app (herdr-app) used with Claude Code and Codex.
 
   python herdr-ide-kit.py status              what is installed here
   python herdr-ide-kit.py install --dry-run   what an install would change, changing nothing
@@ -12,6 +12,7 @@ The files it installs are carried at the end of this script, in the lines that s
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,10 @@ MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
 # Saves the work tree before and after each turn, for Review's agent sessions.
 TURN_HOOK = "herdr-turn.py"
 TURN_EVENTS = ("UserPromptSubmit", "Stop", "SessionStart")
+# The agents the kit works with: the file their hooks are in (the same form in both) and the file their rules are in.
+# Codex takes the matcher's Write and Edit for its own edit tool, apply_patch.
+AGENTS = {"claude": {"name": "Claude Code", "hooks": "settings.json", "rules": "CLAUDE.md"},
+          "codex": {"name": "Codex", "hooks": "hooks.json", "rules": "AGENTS.md"}}
 MD_START, MD_END = "<!-- herdr-ide-kit:start -->", "<!-- herdr-ide-kit:end -->"
 MD_HEADING = "## Markdown file paths"
 MD_RULE = """%s
@@ -82,6 +87,9 @@ class Kit:
                                     or os.path.join(os.path.expanduser("~"), ".config", "herdr-app"))
         self.claude = os.path.abspath(args.claude_home or os.environ.get("CLAUDE_CONFIG_DIR")
                                       or os.path.join(os.path.expanduser("~"), ".claude"))
+        self.codex = os.path.abspath(args.codex_home or os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex"))
+        self.agents = self.chosen()
+        self.trust = False
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
         self.pending = []
         self.files = None
@@ -89,6 +97,25 @@ class Kit:
         # What installs made in the agent's home that was not there before: uninstall removes it once it is empty again.
         recorded = self.read_json(os.path.join(self.home, VERSION_FILE)) or {}
         self.made = [p for p in recorded.get("made") or [] if isinstance(p, str)]
+
+    def chosen(self):
+        """The agents to set up: those named, else those whose home was given, else those found here."""
+        args = self.args
+        if args.agent:
+            return ["claude", "codex"] if args.agent == "both" else [args.agent]
+        given = [a for a, home in (("claude", args.claude_home), ("codex", args.codex_home)) if home]
+        if given:
+            return given
+        # Uninstall looks in both: a home without the kit is left alone.
+        if args.command == "uninstall":
+            return ["claude", "codex"]
+        # Not by the folder alone: the hooks keep their records in ~/.claude/run, whichever agent runs them.
+        signs = {"claude": ("settings.json", "projects", "CLAUDE.md", ".credentials.json"), "codex": ("config.toml", "sessions", "auth.json")}
+        found = [a for a in AGENTS if shutil.which(a) or any(os.path.exists(os.path.join(self.home_of(a), n)) for n in signs[a])]
+        return found or ["claude"]
+
+    def home_of(self, agent):
+        return self.codex if agent == "codex" else self.claude
 
     # ---- small tools -------------------------------------------------------------------------------------------
 
@@ -450,72 +477,126 @@ class Kit:
                 keys.setdefault(key[0], {})[key[1]] = KEYS[key]
             self.write_json(path, keys)
 
-    def hook_command(self):
-        script = os.path.join(self.claude, "hooks", HOOK).replace("\\", "/")
+    def hook_command(self, agent, name=HOOK):
+        script = os.path.join(self.home_of(agent), "hooks", name).replace("\\", "/")
         return '%s -I "%s"' % ("python" if os.name == "nt" else "python3", script)
 
-    def install_hook(self):
-        print("Claude Code hook (%s)" % self.claude)
-        script = os.path.join(self.claude, "hooks", HOOK)
-        text = self.payload()["hooks/%s" % HOOK]
+    def install_script(self, agent, name, what):
+        home = self.home_of(agent)
+        script = os.path.join(home, "hooks", name)
+        text = self.payload()["hooks/%s" % name]
         try:
             with open(script, encoding="utf-8") as f:
                 same = f.read().replace("\r\n", "\n") == text
         except OSError:
             same = False
         if same:
-            self.say("ok", "hook script is up to date")
+            self.say("ok", "%s script is up to date" % what)
         elif self.act("write %s" % script):
-            self.backup(script, self.claude, "claude")
+            self.backup(script, home, agent)
             self.note_made(script)
             self.write_text(script, text)
-        path = os.path.join(self.claude, "settings.json")
+
+    @staticmethod
+    def runs(entry, name):
+        """Whether a hook entry runs this script of the kit."""
+        return isinstance(entry, dict) and any(name in (h.get("command") or "") for h in entry.get("hooks") or [] if isinstance(h, dict))
+
+    def adopt(self, hooks):
+        """Codex can take Claude Code's hooks over, the kit's among them: one entry of each script stays. One that runs
+        the script here stays as it is, since Codex trusts a hook by its text; one that runs another copy is replaced."""
+        here = os.path.join(self.codex, "hooks").replace("\\", "/").lower()
+        changed = []
+        for event, entries in list(hooks.items()):
+            if not isinstance(entries, list):
+                continue
+            keep, seen = [], set()
+            for e in entries:
+                name = next((n for n in (HOOK, TURN_HOOK) if self.runs(e, n)), None)
+                command = " ".join(h.get("command") or "" for h in e.get("hooks") or [] if isinstance(h, dict)) if name else ""
+                if name and (name in seen or here not in re.sub(r"[\\/]+", "/", command).lower()):
+                    changed.append("%s: %s" % (event, name))
+                    continue
+                if name:
+                    seen.add(name)
+                keep.append(e)
+            hooks[event] = keep
+        return changed
+
+    def install_hook(self, agent):
+        home, file = self.home_of(agent), AGENTS[agent]["hooks"]
+        print("%s hook (%s)" % (AGENTS[agent]["name"], home))
+        self.install_script(agent, HOOK, "hook")
+        path = os.path.join(home, file)
         settings = self.read_json(path, {}) or {}
-        entries = settings.setdefault("hooks", {}).setdefault("PostToolUse", [])
-        mine = [e for e in entries if isinstance(e, dict) and any(HOOK in (h.get("command") or "") for h in e.get("hooks") or [])]
+        hooks = settings.setdefault("hooks", {})
+        if agent == "codex":
+            twice = self.adopt(hooks)
+            if twice and self.act("take out the kit's hooks that are there twice or run another copy (%s) in %s" % ("; ".join(twice), path)):
+                self.backup(path, home, agent)
+                self.write_json(path, settings)
+        entries = hooks.setdefault("PostToolUse", [])
+        mine = [e for e in entries if self.runs(e, HOOK)]
         if mine and all(e.get("matcher") == MATCHER for e in mine):
-            self.say("ok", "settings.json already runs the hook after Write and Edit")
+            self.say("ok", "%s already runs the hook after Write and Edit" % file)
         elif mine:
             # An earlier version of the kit ran it after Write only.
             if self.act("run the hook after edits too (matcher %s) in %s" % (MATCHER, path)):
-                self.backup(path, self.claude, "claude")
+                self.backup(path, home, agent)
                 for e in mine:
                     e["matcher"] = MATCHER
                 self.write_json(path, settings)
         elif self.act("add a PostToolUse hook for Write and Edit to %s" % path):
-            self.backup(path, self.claude, "claude")
-            entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": self.hook_command(), "timeout": 10}]})
+            self.backup(path, home, agent)
+            entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": self.hook_command(agent), "timeout": 10}]})
             self.note_made(path)
             self.write_json(path, settings)
 
-    def install_turn_hook(self):
-        script = os.path.join(self.claude, "hooks", TURN_HOOK)
-        text = self.payload()["hooks/%s" % TURN_HOOK]
-        try:
-            with open(script, encoding="utf-8") as f:
-                same = f.read().replace("\r\n", "\n") == text
-        except OSError:
-            same = False
-        if same:
-            self.say("ok", "turn hook script is up to date")
-        elif self.act("write %s" % script):
-            self.backup(script, self.claude, "claude")
-            self.note_made(script)
-            self.write_text(script, text)
-        path = os.path.join(self.claude, "settings.json")
+    def install_turn_hook(self, agent):
+        home, file = self.home_of(agent), AGENTS[agent]["hooks"]
+        self.install_script(agent, TURN_HOOK, "turn hook")
+        path = os.path.join(home, file)
         settings = self.read_json(path, {}) or {}
         hooks = settings.setdefault("hooks", {})
-        missing = [e for e in TURN_EVENTS if not any(isinstance(x, dict) and any(TURN_HOOK in (h.get("command") or "") for h in x.get("hooks") or [])
-                                                    for x in hooks.get(e) or [])]
+        missing = [e for e in TURN_EVENTS if not any(self.runs(x, TURN_HOOK) for x in hooks.get(e) or [])]
         if not missing:
-            self.say("ok", "settings.json keeps the agent's sessions for Review")
+            self.say("ok", "%s keeps the agent's sessions for Review" % file)
         elif self.act("add %s hooks that keep the agent's sessions for Review to %s" % (" and ".join(missing), path)):
-            self.backup(path, self.claude, "claude")
-            command = self.hook_command().replace(HOOK, TURN_HOOK)
+            self.backup(path, home, agent)
+            command = self.hook_command(agent, TURN_HOOK)
             for event in missing:
                 hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": command, "timeout": 30}]})
             self.note_made(path)
             self.write_json(path, settings)
+        if agent == "codex":
+            # An import from Claude Code brings the status line script along: Codex has no use for it.
+            script = os.path.join(home, "hooks", STATUSLINE)
+            if os.path.isfile(script) and self.act("delete %s (Codex runs no status line command)" % script):
+                self.backup(script, home, agent)
+                os.remove(script)
+            waiting = self.untrusted()
+            if waiting:
+                self.trust = True
+                self.say("note", "Codex skips a new hook until you trust it (%s): type /hooks in Codex" % ", ".join(waiting))
+
+    def untrusted(self):
+        """The events of the kit's hooks that Codex's config.toml has no trust recorded for. The trust is the person's
+        to give, in Codex: the installer only reads it."""
+        path = os.path.join(self.codex, "hooks.json")
+        try:
+            with open(os.path.join(self.codex, "config.toml"), encoding="utf-8") as f:
+                config = f.read()
+        except OSError:
+            config = ""
+        known = {re.sub(r"[\\/]+", "/", k).lower() for _, k in re.findall(r"^\[hooks\.state\.(['\"])(.+?)\1\]\s*$", config, re.M)}
+        out = []
+        for event, entries in ((self.read_json(path) or {}).get("hooks") or {}).items():
+            for i, e in enumerate(entries if isinstance(entries, list) else []):
+                if self.runs(e, HOOK) or self.runs(e, TURN_HOOK):
+                    key = "%s:%s:%d:0" % (path, re.sub(r"(?<=[a-z])(?=[A-Z])", "_", event).lower(), i)
+                    if re.sub(r"[\\/]+", "/", key).lower() not in known:
+                        out.append(event)
+        return out
 
     def statusline_command(self, then=None):
         script = os.path.join(self.claude, "hooks", STATUSLINE).replace("\\", "/")
@@ -523,19 +604,7 @@ class Kit:
 
     def install_statusline(self):
         print("Claude Code status line (%s)" % self.claude)
-        script = os.path.join(self.claude, "hooks", STATUSLINE)
-        text = self.payload()["hooks/%s" % STATUSLINE]
-        try:
-            with open(script, encoding="utf-8") as f:
-                same = f.read().replace("\r\n", "\n") == text
-        except OSError:
-            same = False
-        if same:
-            self.say("ok", "status line script is up to date")
-        elif self.act("write %s" % script):
-            self.backup(script, self.claude, "claude")
-            self.note_made(script)
-            self.write_text(script, text)
+        self.install_script("claude", STATUSLINE, "status line")
         path = os.path.join(self.claude, "settings.json")
         settings = self.read_json(path, {}) or {}
         line = settings.get("statusLine")
@@ -556,9 +625,10 @@ class Kit:
             self.note_made(path)
             self.write_json(path, settings)
 
-    def install_rule(self):
-        print("CLAUDE.md rule (%s)" % os.path.join(self.claude, "CLAUDE.md"))
-        path = os.path.join(self.claude, "CLAUDE.md")
+    def install_rule(self, agent):
+        home, file = self.home_of(agent), AGENTS[agent]["rules"]
+        path = os.path.join(home, file)
+        print("%s rule (%s)" % (file, path))
         try:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
@@ -567,7 +637,7 @@ class Kit:
         if MD_START in text or MD_HEADING in text:
             self.say("ok", "the Markdown path rule is already there")
         elif self.act("append the Markdown path rule (full path, forward slashes, backticks)"):
-            self.backup(path, self.claude, "claude")
+            self.backup(path, home, agent)
             self.write_text(path, (text.rstrip("\n") + "\n\n" if text.strip() else "") + MD_RULE)
 
     def verify(self):
@@ -622,13 +692,14 @@ class Kit:
         self.install_layout()
         if not self.args.no_keys:
             self.install_keys()
-        if not self.args.no_hook:
-            self.install_hook()
-            self.install_turn_hook()
-        if not self.args.no_usage:
-            self.install_statusline()
-        if not self.args.no_claude_md:
-            self.install_rule()
+        for agent in self.agents:
+            if not self.args.no_hook:
+                self.install_hook(agent)
+                self.install_turn_hook(agent)
+            if agent == "claude" and not self.args.no_usage:
+                self.install_statusline()
+            if not self.args.no_rules:
+                self.install_rule(agent)
         self.install_version()
         self.verify()
         print()
@@ -640,11 +711,14 @@ class Kit:
             for line in self.pending:
                 print("  - " + line)
             return 2
-        print("Installed. Start a new Claude Code session so the hook, the status line and the CLAUDE.md rule load.")
+        names = " or ".join(AGENTS[a]["name"] for a in self.agents)
+        print("Installed. Start a new %s session so the hooks and the Markdown path rule load." % names)
+        if self.trust:
+            print("In Codex type /hooks and trust the kit's hooks: until then Codex skips the new ones.")
         print("Try it: Ctrl+click a path like src/App.java:12 in a terminal, press Shift twice (find file), Ctrl+Shift+F (find in")
         print("files, from the row clicked in Files), Ctrl+F in a terminal (find there), Ctrl+Shift+R (recent files),")
         print("Ctrl+Shift+D (review the branch), Ctrl+Shift+H (history of what is selected); right-click a file in Files;")
-        print("click the usage chip left of the Files button (it fills in after the first reply of a Claude Code session).")
+        print("click the usage chip left of the Files button (it fills in after the first reply of a session).")
         return 0
 
     def uninstall(self):
@@ -677,60 +751,47 @@ class Kit:
         path = os.path.join(self.home, VERSION_FILE)
         if os.path.isfile(path) and self.act("delete %s" % path):
             os.remove(path)
-        path = os.path.join(self.claude, "settings.json")
-        settings = self.read_json(path)
-        if settings:
-            entries = (settings.get("hooks") or {}).get("PostToolUse") or []
-            keep = [e for e in entries if not (isinstance(e, dict) and any(HOOK in (h.get("command") or "") for h in e.get("hooks") or []))]
-            if len(keep) != len(entries) and self.act("remove the hook from %s" % path):
-                self.backup(path, self.claude, "claude")
-                settings["hooks"]["PostToolUse"] = keep
-                if not keep:
-                    del settings["hooks"]["PostToolUse"]
-                if not settings["hooks"]:
-                    del settings["hooks"]
-                self.write_json(path, settings)
-        script = os.path.join(self.claude, "hooks", HOOK)
-        if os.path.isfile(script) and self.act("delete %s" % script):
-            os.remove(script)
-        settings = self.read_json(path)
-        hooks = (settings or {}).get("hooks") or {}
-        mine = lambda x: isinstance(x, dict) and any(TURN_HOOK in (h.get("command") or "") for h in x.get("hooks") or [])
-        if any(mine(x) for e in TURN_EVENTS for x in hooks.get(e) or []) and self.act("remove the turn hooks from %s" % path):
-            self.backup(path, self.claude, "claude")
-            for event in TURN_EVENTS:
-                if event in hooks:
+        for agent in self.agents:
+            self.uninstall_agent(agent)
+        print("\n%s" % ("Dry run finished." if self.dry else "Removed. Backups are in %s."
+                        % os.path.join(self.home, "herdr-ide-kit-backup", self.stamp)))
+        return 0
+
+    def uninstall_agent(self, agent):
+        home, rules = self.home_of(agent), AGENTS[agent]["rules"]
+        path = os.path.join(home, AGENTS[agent]["hooks"])
+        settings = self.read_json(path) or {}
+        hooks, touched = settings.get("hooks") or {}, False
+        mine = lambda x: self.runs(x, HOOK) or self.runs(x, TURN_HOOK)
+        if any(mine(x) for entries in hooks.values() if isinstance(entries, list) for x in entries) and self.act("remove the kit's hooks from %s" % path):
+            touched = True
+            for event in list(hooks):
+                if isinstance(hooks[event], list) and any(mine(x) for x in hooks[event]):
                     hooks[event] = [x for x in hooks[event] if not mine(x)]
                     if not hooks[event]:
                         del hooks[event]
             if not hooks:
                 settings.pop("hooks", None)
-            self.write_json(path, settings)
-        script = os.path.join(self.claude, "hooks", TURN_HOOK)
-        if os.path.isfile(script) and self.act("delete %s" % script):
-            os.remove(script)
-        settings = self.read_json(path)
-        line = (settings or {}).get("statusLine")
-        before = os.path.join(self.claude, "hooks", "herdr-usage-statusline.before.json")
-        if isinstance(line, dict) and STATUSLINE in (line.get("command") or ""):
+        line, before = settings.get("statusLine"), os.path.join(home, "hooks", "herdr-usage-statusline.before.json")
+        if agent == "claude" and isinstance(line, dict) and STATUSLINE in (line.get("command") or ""):
             old = self.read_json(before)
             if self.act("%s in %s" % ("put back the status line that was there" if old else "remove the kit's statusLine", path)):
-                self.backup(path, self.claude, "claude")
+                touched = True
                 if old:
                     settings["statusLine"] = old
                 else:
                     del settings["statusLine"]
-                self.write_json(path, settings)
-        for name in (STATUSLINE, "herdr-usage-statusline.then.txt", "herdr-usage-statusline.before.json"):
-            script = os.path.join(self.claude, "hooks", name)
+        if touched:
+            self.backup(path, home, agent)
+            self.write_json(path, settings)
+            self.restore_text(path, home, agent)
+        self.remove_made(path)
+        for name in (HOOK, TURN_HOOK, STATUSLINE, "herdr-usage-statusline.then.txt", "herdr-usage-statusline.before.json"):
+            script = os.path.join(home, "hooks", name)
             if os.path.isfile(script) and self.act("delete %s" % script):
                 os.remove(script)
-        path = os.path.join(self.claude, "settings.json")
-        if not self.dry:
-            self.restore_text(path, self.claude, "claude")
-        self.remove_made(path)
-        self.remove_made(os.path.join(self.claude, "hooks"))
-        path = os.path.join(self.claude, "CLAUDE.md")
+        self.remove_made(os.path.join(home, "hooks"))
+        path = os.path.join(home, rules)
         try:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
@@ -738,7 +799,7 @@ class Kit:
             text = ""
         if MD_START in text and MD_END in text:
             if self.act("remove the Markdown path rule from %s" % path):
-                self.backup(path, self.claude, "claude")
+                self.backup(path, home, agent)
                 head, rest = text.split(MD_START, 1)
                 left = (head.rstrip("\n") + "\n" + rest.split(MD_END, 1)[1].lstrip("\n")).lstrip("\n")
                 # Nothing but the rule was in it: the install made the file, so it goes (the backup keeps it).
@@ -746,17 +807,15 @@ class Kit:
                     self.write_text(path, left)
                 else:
                     os.remove(path)
-                self.restore_text(path, self.claude, "claude")
+                self.restore_text(path, home, agent)
         elif MD_HEADING in text:
-            self.say("note", "CLAUDE.md has a '%s' section this installer did not write: left as it is" % MD_HEADING)
-        print("\n%s" % ("Dry run finished." if self.dry else "Removed. Backups are in %s."
-                        % os.path.join(self.home, "herdr-ide-kit-backup", self.stamp)))
-        return 0
+            self.say("note", "%s has a '%s' section this installer did not write: left as it is" % (rules, MD_HEADING))
 
     def status(self):
         print("Herdr IDE kit %s (tested with %s)" % (VERSION, TESTED))
         print("  Herdr home : %s%s" % (self.home, "" if os.path.isdir(self.home) else "   (not found)"))
-        print("  Claude home: %s" % self.claude)
+        for agent in self.agents:
+            print("  %-11s: %s" % ("Claude home" if agent == "claude" else "Codex home", self.home_of(agent)))
         code, out = self.run_cli("--version", timeout=15)
         print("  herdr-app  : %s" % (out.strip().splitlines()[0] if code == 0 and out.strip() else "not found on PATH"))
         if not os.path.isdir(self.home):
@@ -776,18 +835,26 @@ class Kit:
         state = "cannot be made here (%s)" % files if isinstance(files, str) else {
             "absent": "not installed", "same": "installed", "differs": "made from another Herdr or kit version: run install again"}[self.tabs_state(files)]
         print("  usage chip : tab row copy %s%s" % (state, ", shown by the layout" if '"%s"' % TABS_COPY in text else ""))
-        line = (self.read_json(os.path.join(self.claude, "settings.json")) or {}).get("statusLine")
-        print("  status line: %s" % ("hands the limits to the kit" if isinstance(line, dict) and STATUSLINE in (line.get("command") or "")
-                                     else "not set up: the chip has no data"))
-        settings = json.dumps(self.read_json(os.path.join(self.claude, "settings.json")) or {})
-        print("  hook       : %s" % ("off" if HOOK not in settings else "on" if MATCHER in settings else "on, for new files only (older version)"))
-        print("  turn hook  : %s" % ("on (Review's sessions)" if TURN_HOOK in settings else "off"))
-        try:
-            with open(os.path.join(self.claude, "CLAUDE.md"), encoding="utf-8") as f:
-                rule = MD_HEADING in f.read()
-        except OSError:
-            rule = False
-        print("  CLAUDE.md  : %s" % ("rule present" if rule else "no rule"))
+        for agent in self.agents:
+            home = self.home_of(agent)
+            settings = self.read_json(os.path.join(home, AGENTS[agent]["hooks"])) or {}
+            print("  %s" % AGENTS[agent]["name"])
+            if agent == "claude":
+                line = settings.get("statusLine")
+                print("    status line: %s" % ("hands the limits to the kit" if isinstance(line, dict) and STATUSLINE in (line.get("command") or "")
+                                               else "not set up: the chip has no data"))
+            hooks = json.dumps(settings.get("hooks") or {})
+            print("    hook       : %s" % ("off" if HOOK not in hooks else "on" if MATCHER in hooks else "on, for new files only (older version)"))
+            print("    turn hook  : %s" % ("on (Review's sessions%s)" % ("" if agent == "claude" else ", the usage chip's limits") if TURN_HOOK in hooks else "off"))
+            waiting = self.untrusted() if agent == "codex" else []
+            if waiting:
+                print("    trust      : not given yet for %s: type /hooks in Codex" % ", ".join(waiting))
+            try:
+                with open(os.path.join(home, AGENTS[agent]["rules"]), encoding="utf-8") as f:
+                    rule = MD_HEADING in f.read()
+            except OSError:
+                rule = False
+            print("    %-11s: %s" % (AGENTS[agent]["rules"], "rule present" if rule else "no rule"))
         recorded = self.read_json(os.path.join(self.home, VERSION_FILE)) or {}
         print("  recorded   : %s" % ("version %s, installed %s" % (recorded.get("version"), recorded.get("installed"))
                                      if recorded.get("version") else "no version (installed before 1.4.0, or not installed)"))
@@ -799,11 +866,14 @@ def main():
     parser.add_argument("command", choices=["install", "uninstall", "status"])
     parser.add_argument("--dry-run", action="store_true", help="show what would change and change nothing")
     parser.add_argument("--no-keys", action="store_true", help="leave keys.json alone (the dialogs then open from the command palette only)")
-    parser.add_argument("--no-hook", action="store_true", help="leave Claude Code's settings alone (no marks on new and changed files, no agent sessions in Review)")
-    parser.add_argument("--no-claude-md", action="store_true", help="leave the user's CLAUDE.md alone")
+    parser.add_argument("--no-hook", action="store_true", help="leave the agents' hooks alone (no marks on new and changed files, no agent sessions in Review)")
+    parser.add_argument("--no-claude-md", "--no-rules", dest="no_rules", action="store_true", help="leave the user's CLAUDE.md and AGENTS.md alone")
     parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
     parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")
     parser.add_argument("--claude-home", help="Claude Code's folder (default: $CLAUDE_CONFIG_DIR or ~/.claude)")
+    parser.add_argument("--codex-home", help="Codex's folder (default: $CODEX_HOME or ~/.codex)")
+    parser.add_argument("--agent", choices=["claude", "codex", "both"],
+                        help="the agent to set up (default: the one whose folder is given, else those found on this machine)")
     args = parser.parse_args()
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
