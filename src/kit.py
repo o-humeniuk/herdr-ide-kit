@@ -23,13 +23,21 @@ TESTED = "herdr-app 0.1.21, Windows 11"
 MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame", "send-output", "agents-overview", "history"]
 # The dialogs: never a panel of the layout.
 DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame", "send-output", "agents-overview", "history")
-# The usage chip sits in the tab row, which is Herdr's own mod: the kit makes a copy of it with the chip added.
-TABS, TABS_COPY = "sheet-tabs", "ide-tabs"
+# The usage chip sits in the tab row, and a working agent's moving icon there, in the sidebar and in the pane header.
+# Those three are Herdr's own mods: the kit makes copies of them, with these text patches.
+TABS_COPY = "ide-tabs"
 TABS_PATCHES = [
     ('} from "./sidebar.js";\n',
-     '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\n'),
+     '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\nimport { working, workingStart } from "./working.js";\n'),
+    # A working agent's icon plays, and the circle stays only where there is no icon.
+    ('el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))',
+     'el.child(tab.status === "working" ? working(program, t, t.muted) : program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))'),
+    ('.child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))',
+     '.child(c.status === "working" ? working(program, t, ink, squeeze) : program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))'),
+    ('.when(tab.status === "working", el', '.when(tab.status === "working" && !program?.icon, el'),
+    ('.when(!squeeze && c.status === "working", el', '.when(!squeeze && c.status === "working" && !program?.icon, el'),
     ('    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n  }\n',
-     '    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n    usageStart(cx);\n  }\n'),
+     '    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n    usageStart(cx);\n    workingStart(cx);\n  }\n'),
     ('    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;\n',
      '    // The usage chip gets what the tabs and the panel buttons leave: it drops its bars, then goes itself,\n'
      '    // before a tab has to be hidden. The tabs as measured last; one not measured yet counts 120 px.\n'
@@ -41,6 +49,32 @@ TABS_PATCHES = [
      '        .when(usageW > 0, el => el.child(usageChip(usageW, t, stop)))\n'
      '        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files",'),
 ]
+SIDE_PATCHES = [
+    ('  constructor(cx, persist) {\n    this.persist = persist;\n', '  constructor(cx, persist) {\n    this.persist = persist;\n    workingStart(cx);\n'),
+    ('import { h_flex } from "gpui-base";\n', 'import { h_flex } from "gpui-base";\nimport { working, workingStart } from "./working.js";\n'),
+    ('function mark(t, status, compact = false) {', 'function mark(t, status, compact = false, program = null) {'),
+    ('if (status === "working") return slot.child(', 'if (status === "working") return program?.icon ? slot : slot.child('),
+    ('mark(t, a.status, byPriority && !a.pinned)', 'mark(t, a.status, byPriority && !a.pinned, a.program)'),
+    ('mark(t, status, byPriority)', 'mark(t, status, byPriority, k.program)'),
+    ('mark(t, a.status, true)', 'mark(t, a.status, true, a.program)'),
+    ('const pic = appIcon(a.program, 15, t);', 'const pic = a.status === "working" && a.program?.icon ? working(a.program, t) : appIcon(a.program, 15, t);'),
+    ('const pic = appIcon(k.program, 14, t);', 'const pic = status === "working" && k.program?.icon ? working(k.program, t) : appIcon(k.program, 14, t);'),
+    ('el.child(mark(t, top, true))',
+     'el.child(((lead) => lead ? working(lead, t, null, true) : mark(t, top, true))(top === "working" && members.find(m => m.agent.status === top && m.agent.program?.icon)?.agent.program))'),
+    ('.child(appIcon(a.program, 15, t) ??', '.child((a.status === "working" && a.program?.icon ? working(a.program, t, null, true) : appIcon(a.program, 15, t)) ??'),
+]
+PANE_PATCHES = [
+    ('import { h_flex } from "gpui-base";\n', 'import { h_flex } from "gpui-base";\nimport { breathing } from "./working.js";\n'),
+    ('const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);',
+     'const ink = p.focused ? t.foreground : t.dim;\n    const pic = p.status === "working" && p.program?.icon ? breathing(p.program, t, ink) : icon(p.program, 14, ink);'),
+    ('.when(st === "working", el', '.when(st === "working" && !p.program?.icon, el'),
+]
+# The copy: (Herdr's mod, the file patched, the patches, the kit's files put in, what it is, what the copy adds)
+COPIES = {
+    TABS_COPY: ("sheet-tabs", "main.js", TABS_PATCHES, ("chip.js", "style.js", "working.js"), "tab row", "the usage chip and the moving icon"),
+    "ide-side": ("sheet-side", "agents.js", SIDE_PATCHES, ("working.js",), "sidebar", "the moving icon of a working agent"),
+    "ide-pane": ("sheet-pane", "main.js", PANE_PATCHES, ("working.js",), "pane header", "the breathing icon of a working agent"),
+}
 # Claude Code's status line command: it saves the plan limits, the model and the effort for the chip.
 STATUSLINE = "herdr-usage-statusline.py"
 # (section of keys.json, stroke) -> action. The terminal section wins over global while a terminal has the keyboard.
@@ -93,7 +127,8 @@ class Kit:
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
         self.pending = []
         self.files = None
-        self.tabs_ready = False
+        # Per copy: True when it is there and loads, None when it cannot be made here, False when not looked at.
+        self.copy_ready = {name: False for name in COPIES}
         # What installs made in the agent's home that was not there before: uninstall removes it once it is empty again.
         recorded = self.read_json(os.path.join(self.home, VERSION_FILE)) or {}
         self.made = [p for p in recorded.get("made") or [] if isinstance(p, str)]
@@ -277,31 +312,33 @@ class Kit:
             os.replace(staging, folder)
         shutil.rmtree(os.path.join(self.home, "herdr-ide-kit-staging"), ignore_errors=True)
 
-    def tabs_build(self):
-        """The files of the kit's tab row, made from this Herdr's own: {name: text or bytes}. A string: why not."""
-        source = os.path.join(self.home, "mods", TABS)
-        try:
-            with open(os.path.join(source, "main.js"), encoding="utf-8") as f:
-                text = f.read().replace("\r\n", "\n")
-        except OSError:
-            return "this Herdr has no '%s' mod" % TABS
-        for find, put in TABS_PATCHES:
-            if text.count(find) != 1:
-                return "this Herdr's tab row is not the one the kit knows (tested with %s)" % TESTED
-            text = text.replace(find, put)
-        # The copy's own pictures and its own popup.
-        text = text.replace("mods/%s/" % TABS, "mods/%s/" % TABS_COPY).replace('mod: "%s"' % TABS, 'mod: "%s"' % TABS_COPY)
-        files = {"main.js": text, "chip.js": self.payload()["mods/claude-usage/chip.js"],
-                 "style.js": self.payload()["mods/claude-usage/style.js"]}
-        for name in sorted(os.listdir(source)):
-            path = os.path.join(source, name)
-            if name not in files and os.path.isfile(path) and name not in ("gpui-kit.d.ts", "jsconfig.json"):
-                with open(path, "rb") as f:
-                    files[name] = f.read()
+    def copy_build(self, copy):
+        """The files of the kit's copy of one of Herdr's mods, made from this Herdr's own: {name: text or bytes}. A string: why not."""
+        name, patched, patches, extras, what, _adds = COPIES[copy]
+        source = os.path.join(self.home, "mods", name)
+        if not os.path.isfile(os.path.join(source, patched)):
+            return "this Herdr has no '%s' mod" % name
+        files = {}
+        for file in sorted(os.listdir(source)):
+            path = os.path.join(source, file)
+            if not os.path.isfile(path) or file in ("gpui-kit.d.ts", "jsconfig.json"):
+                continue
+            with open(path, "rb") as f:
+                files[file] = f.read()
+            if file.endswith(".js"):
+                text = files[file].decode("utf-8").replace("\r\n", "\n")
+                for find, put in patches if file == patched else ():
+                    if text.count(find) != 1:
+                        return "this Herdr's %s is not the one the kit knows (tested with %s)" % (what, TESTED)
+                    text = text.replace(find, put)
+                # The copy's own pictures and its own popup.
+                files[file] = text.replace("mods/%s/" % name, "mods/%s/" % copy).replace('mod: "%s"' % name, 'mod: "%s"' % copy)
+        for extra in extras:
+            files[extra] = self.payload()["mods/claude-usage/%s" % extra]
         return files
 
-    def tabs_state(self, files):
-        folder = os.path.join(self.home, "mods", TABS_COPY)
+    def copy_state(self, copy, files):
+        folder = os.path.join(self.home, "mods", copy)
         if not os.path.isdir(folder):
             return "absent"
         for name, want in files.items():
@@ -314,48 +351,49 @@ class Kit:
                 return "differs"
         return "same"
 
-    def install_tabs(self):
-        print("Usage chip in the tab row (%s)" % os.path.join(self.home, "mods", TABS_COPY))
-        files = self.tabs_build()
+    def install_copy(self, copy):
+        name, _patched, _patches, _extras, what, adds = COPIES[copy]
+        folder = os.path.join(self.home, "mods", copy)
+        print("Copy of Herdr's %s (%s)" % (what, folder))
+        without = "Herdr's own %s stays, without %s%s" % (what, adds, ". The limits still open from the command palette (Agent usage)" if copy == TABS_COPY else "")
+        files = self.copy_build(copy)
         if isinstance(files, str):
-            # Without the copy the layout keeps, or goes back to, Herdr's own tab row.
-            self.tabs_ready = None
-            self.say("note", "%s: no chip in the tab row. The limits still open from the command palette (Agent usage)." % files)
+            # Without the copy the layout keeps, or goes back to, Herdr's own mod.
+            self.copy_ready[copy] = None
+            self.say("note", "%s: %s." % (files, without))
             return
-        state = self.tabs_state(files)
+        state = self.copy_state(copy, files)
         if state == "same":
-            self.tabs_ready = True
-            self.say("ok", "%s is up to date with this Herdr's tab row" % TABS_COPY)
+            self.copy_ready[copy] = True
+            self.say("ok", "%s is up to date with this Herdr's %s" % (copy, what))
             return
-        if not self.act("%s mod %s: a copy of Herdr's tab row (%s) with the usage chip left of the Files button"
-                        % ("remake" if state == "differs" else "add", TABS_COPY, TABS)):
-            self.tabs_ready = True
+        if not self.act("%s mod %s: a copy of Herdr's %s (%s) with %s" % ("remake" if state == "differs" else "add", copy, what, name, adds)):
+            self.copy_ready[copy] = True
             return
-        folder = os.path.join(self.home, "mods", TABS_COPY)
-        staging = os.path.join(self.home, "herdr-ide-kit-staging", TABS_COPY)
+        staging = os.path.join(self.home, "herdr-ide-kit-staging", copy)
         shutil.rmtree(staging, ignore_errors=True)
         os.makedirs(staging)
-        for name, value in files.items():
+        for file, value in files.items():
             if isinstance(value, str):
-                self.write_text(os.path.join(staging, name), value)
+                self.write_text(os.path.join(staging, file), value)
             else:
-                with open(os.path.join(staging, name), "wb") as f:
+                with open(os.path.join(staging, file), "wb") as f:
                     f.write(value)
-        # A tab row that does not load would take the window's buttons with it: checked before it is used.
+        # A tab row that does not load would take the window's buttons with it: a copy is checked before it is used.
         if self.cli():
             code, out = self.run_cli("check", staging)
             if code != 0 or "check passed" not in out:
                 shutil.rmtree(os.path.join(self.home, "herdr-ide-kit-staging"), ignore_errors=True)
-                self.tabs_ready = None
-                self.say("note", "the copy of the tab row does not load here: no chip in the tab row, Herdr's own row stays (%s)"
-                         % " / ".join(line.strip() for line in out.splitlines() if line.strip() and "WARN" not in line)[:300])
+                self.copy_ready[copy] = None
+                self.say("note", "the copy of the %s does not load here: %s (%s)"
+                         % (what, without, " / ".join(line.strip() for line in out.splitlines() if line.strip() and "WARN" not in line)[:300]))
                 return
         if state == "differs":
             self.backup(folder, self.home, "herdr")
             shutil.rmtree(folder)
         os.replace(staging, folder)
         shutil.rmtree(os.path.join(self.home, "herdr-ide-kit-staging"), ignore_errors=True)
-        self.tabs_ready = True
+        self.copy_ready[copy] = True
 
     def layout_name(self):
         return (self.read_json(os.path.join(self.home, "shared.json"), {}) or {}).get("layout") or "main"
@@ -368,8 +406,13 @@ class Kit:
         """Swaps the Files panel's mod and the Markdown link handler in or out. Returns what it changed."""
         changed = []
         was, now = ("files", "claude-files") if install else ("claude-files", "files")
-        # The tab row goes to the kit's copy only when that copy was made and loads.
-        row = (TABS, TABS_COPY) if install and self.tabs_ready else (TABS_COPY, TABS) if not install or self.tabs_ready is None else None
+        # Herdr's own mod gives way to the kit's copy only when that copy was made and loads.
+        swap = {}
+        for copy, (name, _file, _patches, _extras, what, _adds) in COPIES.items():
+            if install and self.copy_ready[copy]:
+                swap[name] = (copy, what)
+            elif not install or self.copy_ready[copy] is None:
+                swap[copy] = (name, what)
 
         def walk(node):
             if isinstance(node, dict):
@@ -377,9 +420,10 @@ class Kit:
                 if isinstance(content, dict) and content.get("mod") == was:
                     content["mod"] = now
                     changed.append("Files panel: %s -> %s" % (was, now))
-                if row and isinstance(content, dict) and content.get("mod") == row[0]:
-                    content["mod"] = row[1]
-                    changed.append("tab row: %s -> %s" % row)
+                if isinstance(content, dict) and isinstance(content.get("mod"), str) and content["mod"] in swap:
+                    now_mod, what = swap[content["mod"]]
+                    changed.append("%s: %s -> %s" % (what, content["mod"], now_mod))
+                    content["mod"] = now_mod
                 kids = node.get("children")
                 if isinstance(kids, list):
                     # A dialog is never a panel; Herdr adds one if it met the mod half-copied.
@@ -445,7 +489,7 @@ class Kit:
             self.write_json(path, tree)
         if "claude-files" not in json.dumps(tree):
             self.say("note", "layout '%s' has no Files panel: new-file highlighting has nowhere to show" % name)
-        if self.tabs_ready and '"%s"' % TABS_COPY not in json.dumps(tree):
+        if self.copy_ready[TABS_COPY] and '"%s"' % TABS_COPY not in json.dumps(tree):
             self.say("note", "layout '%s' does not use Herdr's sheet tab row: the usage chip has nowhere to show; "
                              "the limits open from the command palette (Agent usage)" % name)
 
@@ -649,7 +693,7 @@ class Kit:
         if not self.cli():
             self.say("note", "herdr-app is not on PATH: mods were not checked")
             return
-        for name in MODS + ([TABS_COPY] if self.tabs_ready else []):
+        for name in MODS + [copy for copy in COPIES if self.copy_ready[copy]]:
             code, out = self.run_cli("check", os.path.join(self.home, "mods", name))
             passed = code == 0 and "check passed" in out
             self.say("ok" if passed else "FAILED", "herdr-app check %s" % name)
@@ -688,8 +732,9 @@ class Kit:
         self.need_home()
         print("Herdr IDE kit %s -> %s%s\n" % (VERSION, self.home, "   (dry run: nothing is changed)" if self.dry else ""))
         self.install_mods()
-        if not self.args.no_usage:
-            self.install_tabs()
+        for copy in COPIES:
+            if not (self.args.no_usage if copy == TABS_COPY else self.args.no_working_icon):
+                self.install_copy(copy)
         self.install_layout()
         if not self.args.no_keys:
             self.install_keys()
@@ -744,7 +789,7 @@ class Kit:
                 if key in HERDR_KEYS: keys[key[0]][key[1]] = HERDR_KEYS[key][0]
                 else: del keys[key[0]][key[1]]
             self.write_json(path, keys)
-        for mod in MODS + [TABS_COPY]:
+        for mod in MODS + list(COPIES):
             folder = os.path.join(self.home, "mods", mod)
             if os.path.isdir(folder) and self.act("remove mod %s" % mod):
                 self.backup(folder, self.home, "herdr")
@@ -832,10 +877,11 @@ class Kit:
         keys = self.read_json(os.path.join(self.home, "keys.json")) or {}
         print("  keys       : %s" % (", ".join(k[1] + (" (terminal)" if k[0] == "terminal" else "") for k, a in KEYS.items()
                                                if (keys.get(k[0]) or {}).get(k[1]) == a) or "none bound"))
-        files = self.tabs_build()
-        state = "cannot be made here (%s)" % files if isinstance(files, str) else {
-            "absent": "not installed", "same": "installed", "differs": "made from another Herdr or kit version: run install again"}[self.tabs_state(files)]
-        print("  usage chip : tab row copy %s%s" % (state, ", shown by the layout" if '"%s"' % TABS_COPY in text else ""))
+        for copy, (_name, _file, _patches, _extras, what, _adds) in COPIES.items():
+            files = self.copy_build(copy)
+            state = "cannot be made here (%s)" % files if isinstance(files, str) else {
+                "absent": "not installed", "same": "installed", "differs": "made from another Herdr or kit version: run install again"}[self.copy_state(copy, files)]
+            print("  %-11s: copy %s %s%s" % (what, copy, state, ", shown by the layout" if '"%s"' % copy in text else ""))
         for agent in self.agents:
             home = self.home_of(agent)
             settings = self.read_json(os.path.join(home, AGENTS[agent]["hooks"])) or {}
@@ -870,6 +916,7 @@ def main():
     parser.add_argument("--no-hook", action="store_true", help="leave the agents' hooks alone (no marks on new and changed files, no agent sessions in Review)")
     parser.add_argument("--no-claude-md", "--no-rules", dest="no_rules", action="store_true", help="leave the user's CLAUDE.md and AGENTS.md alone")
     parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
+    parser.add_argument("--no-working-icon", action="store_true", help="leave Herdr's sidebar and pane header alone: no moving agent icon there")
     parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")
     parser.add_argument("--claude-home", help="Claude Code's folder (default: $CLAUDE_CONFIG_DIR or ~/.claude)")
     parser.add_argument("--codex-home", help="Codex's folder (default: $CODEX_HOME or ~/.codex)")
