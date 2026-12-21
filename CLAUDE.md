@@ -1,6 +1,6 @@
 # Herdr IDE kit: working on the mods
 
-Mods for the Herdr desktop app (`herdr-app`) that give it an IDE-like file workflow beside Claude Code, and the
+Mods for the Herdr desktop app (`herdr-app`) that give it an IDE-like file workflow beside Claude Code and Codex, and the
 installer that puts them on a machine. `README.md` says what each part does for its user; this file is for changing
 them.
 
@@ -9,7 +9,7 @@ them.
 | Path | What |
 |---|---|
 | `mods/<name>/` | A mod as installed: `mod.json`, `main.js` (default export, a class extending `View`), helpers |
-| `hooks/` | `herdr-recent-file.py` (PostToolUse hook), `herdr-turn.py` (UserPromptSubmit and Stop: the work tree per turn) and `herdr-usage-statusline.py` (status line) |
+| `hooks/` | `herdr-recent-file.py` (PostToolUse hook), `herdr-turn.py` (SessionStart, UserPromptSubmit and Stop: the work tree per turn, and Codex's limits), both run by Claude Code and Codex, and `herdr-usage-statusline.py` (Claude Code's status line) |
 | `src/kit.py` | The installer's code: install, status, uninstall, layout and settings changes |
 | `src/sync.py`, `pull.py`, `build.py`, `prompt.py`, `page.py` | Build scripts, see "Build and release" |
 | `dist/` | Built: `herdr-ide-kit.py`, `manifest.json`, `INSTALL-PROMPT.txt`. Never edit by hand |
@@ -35,16 +35,37 @@ by `pull.py`) makes the copies, and `build.py` refuses to build when one differs
 
 | Source | Copied to |
 |---|---|
+| `md-view/style.js` | every other mod; the installer puts it into `ide-tabs` too |
 | `md-view/open.js` | `claude-files`, `file-find`, `text-find`, `recent-files`, `review`, `stack-frame`, `send-output`, `agents-overview`, `history` |
 | `review/diff.js`, `review/notes.js` | `md-view` (the viewer's diff and its review notes); `notes.js` also `agents-overview` |
 | `md-view/frames.js`, `md-view/goto.js` | `stack-frame` (a stack frame from a terminal's selection) |
 | `file-find/main.js`, `file-find/types.js` | `text-find`, `recent-files` (the same dialog; `mode.js` says which) |
-| `claude-usage/chip.js` | `ide-tabs`, by the installer, on the user's machine |
+| `claude-usage/chip.js`, `claude-usage/working.js` | `ide-tabs`, by the installer, on the user's machine; `working.js` also `ide-side` |
 
 `file-find/types.js` repeats the file-type table of `claude-files/main.js`. Keep the two in step by hand.
 
-`ide-tabs` is not in the repository. The installer makes it from the `sheet-tabs` mod of the Herdr it finds, with the
-text patches in `TABS_PATCHES` (`src/kit.py`). After changing `chip.js` or a patch, run the installer here to remake it.
+`ide-tabs`, `ide-side` and `ide-pane` are not in the repository. The installer makes them from the `sheet-tabs`,
+`sheet-side` and `sheet-pane` mods of the Herdr it finds, with the text patches in `COPIES` (`src/kit.py`). A patch whose
+text is not found exactly once leaves Herdr's own mod in place, and so does a copy that does not load. After changing
+`chip.js`, `working.js` or a patch, run the installer here to remake them.
+
+## The look
+
+`md-view/style.js` is the only place for colours, fonts and shapes: `theme()` in place of Herdr's own, `page`, `card`,
+`pill` and `num` for the shapes, and `guard(View)` at the end of a mod, which shows a render error in the kit's own card.
+Do not write a colour into a mod, except for syntax, diffs, file types and the agents' own colours. Nothing in the tab row,
+the sidebar or the pane header may jump or move the text beside it: they are in sight all day.
+
+## Claude Code and Codex
+
+- Both agents run the same hooks and save in `~/.claude/run/` in one form, so a mod reads one format. Codex's transcript is
+  read in `herdr-turn.py` (`read_codex`), its tokens in `claude-usage/usage.py`.
+- Codex edits with `apply_patch`: the files are in the patch text, and one call can change several.
+- Codex skips a new or changed hook until its user trusts it with `/hooks`. Never write that trust for them. A changed
+  command line, not a changed script, asks for trust again: keep the command lines stable.
+- Codex runs no status line command and does not tell what it leaves running. Where it has no equivalent, hide the feature
+  or say so plainly, and add it to the table in `README.md`.
+- Text in the interface names the agent that runs (`agentKind`, `agentWord` in `md-view/open.js`), never always Claude.
 
 ## What Herdr does to a mod
 
@@ -85,14 +106,16 @@ These cost a day each to find. Keep to them.
   its `window().active` follows what the person does in their own window. A test driver makes what it needs itself.
 - To exercise a handler without a click, call the method from a `cx.spawn` in a scratch copy and show the result in
   the view.
-- Test the installer against scratch folders: `--herdr-home DIR --claude-home DIR`. Install twice (the second run
+- Test the installer against scratch folders: `--herdr-home DIR --claude-home DIR --codex-home DIR`, with Claude Code only,
+  Codex only and both. Install twice (the second run
   must change nothing), check `status`, then `uninstall` and compare with the folders before.
 
 ## The installer
 
 - It must be safe to run again, show its plan with `--dry-run`, back up everything it replaces to
   `<herdr home>/herdr-ide-kit-backup/<time>/`, and put all of it back on `uninstall`.
-- It changes the user's own files (`keys.json`, a layout, Claude Code's `settings.json` and `CLAUDE.md`). Change the
+- It changes the user's own files (`keys.json`, a layout, Claude Code's `settings.json` and `CLAUDE.md`, Codex's
+  `hooks.json` and `AGENTS.md`). Change the
   least possible, and keep what was there: a taken key is left alone, an existing status line still runs.
 - Never edit Herdr's own layouts or mods. A personal copy of the layout is made and changed instead.
 
