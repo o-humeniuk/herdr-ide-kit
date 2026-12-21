@@ -23,8 +23,8 @@ TESTED = "herdr-app 0.1.21, Windows 11"
 MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame", "send-output", "agents-overview", "history"]
 # The dialogs: never a panel of the layout.
 DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame", "send-output", "agents-overview", "history")
-# The usage chip sits in the tab row, where a working agent's icon fades and comes back; in the sidebar the icon plays
-# small acts, and the pane header says less. Those three are Herdr's own mods: the kit makes copies of them, with these
+# The usage chip sits in the tab row; a working agent's icon fades and comes back there and in the sidebar, and the pane
+# header says less. Those three are Herdr's own mods: the kit makes copies of them, with these
 # text patches.
 TABS_COPY = "ide-tabs"
 TABS_PATCHES = [
@@ -54,15 +54,15 @@ SIDE_PATCHES = [
     ('  constructor(cx, persist) {\n    this.persist = persist;\n', '  constructor(cx, persist) {\n    this.persist = persist;\n    workingStart(cx);\n'),
     ('import { h_flex } from "gpui-base";\n', 'import { h_flex } from "gpui-base";\nimport { working, workingStart } from "./working.js";\n'),
     ('function mark(t, status, compact = false) {', 'function mark(t, status, compact = false, program = null) {'),
-    ('if (status === "working") return slot.child(', 'if (status === "working") return program?.icon ? slot : slot.child('),
+    ('if (status === "working") return slot.child(', 'if (status === "working") return program?.icon ? slot.child(div().size(7).rounded_full().bg(t.working)) : slot.child('),
     ('mark(t, a.status, byPriority && !a.pinned)', 'mark(t, a.status, byPriority && !a.pinned, a.program)'),
     ('mark(t, status, byPriority)', 'mark(t, status, byPriority, k.program)'),
     ('mark(t, a.status, true)', 'mark(t, a.status, true, a.program)'),
     ('const pic = appIcon(a.program, 15, t);', 'const pic = a.status === "working" && a.program?.icon ? working(a.program, t) : appIcon(a.program, 15, t);'),
     ('const pic = appIcon(k.program, 14, t);', 'const pic = status === "working" && k.program?.icon ? working(k.program, t) : appIcon(k.program, 14, t);'),
     ('el.child(mark(t, top, true))',
-     'el.child(((lead) => lead ? working(lead, t, null, true) : mark(t, top, true))(top === "working" && members.find(m => m.agent.status === top && m.agent.program?.icon)?.agent.program))'),
-    ('.child(appIcon(a.program, 15, t) ??', '.child((a.status === "working" && a.program?.icon ? working(a.program, t, null, true) : appIcon(a.program, 15, t)) ??'),
+     'el.child(((lead) => lead ? working(lead, t) : mark(t, top, true))(top === "working" && members.find(m => m.agent.status === top && m.agent.program?.icon)?.agent.program))'),
+    ('.child(appIcon(a.program, 15, t) ??', '.child((a.status === "working" && a.program?.icon ? working(a.program, t) : appIcon(a.program, 15, t)) ??'),
 ]
 # Right under the tab, which shows the agent's icon and title: an agent alone in its tab gets its folder and branch only.
 # In a split tab each pane keeps its icon and name, and a still dot says which one works.
@@ -78,7 +78,7 @@ PANE_PATCHES = [
 # The copy: (Herdr's mod, the file patched, the patches, the kit's files put in, what it is, what the copy adds)
 COPIES = {
     TABS_COPY: ("sheet-tabs", "main.js", TABS_PATCHES, ("chip.js", "style.js", "working.js"), "tab row", "the usage chip and the fading icon of a working agent"),
-    "ide-side": ("sheet-side", "agents.js", SIDE_PATCHES, ("working.js",), "sidebar", "the moving icon of a working agent"),
+    "ide-side": ("sheet-side", "agents.js", SIDE_PATCHES, ("working.js",), "sidebar", "the fading icon of a working agent"),
     "ide-pane": ("sheet-pane", "main.js", PANE_PATCHES, (), "pane header", "less in it: the folder and branch of an agent alone in its tab"),
 }
 # Claude Code's status line command: it saves the plan limits, the model and the effort for the chip.
