@@ -58,7 +58,7 @@ VERSION_FILE = "herdr-ide-kit.json"
 HOOK = "herdr-recent-file.py"
 # The Claude Code tools after which the hook runs: a new file is highlighted, a changed one marked.
 MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
-# Saves the work tree before and after each turn, for Review's "Last turn".
+# Saves the work tree before and after each turn, for Review's agent sessions.
 TURN_HOOK = "herdr-turn.py"
 TURN_EVENTS = ("UserPromptSubmit", "Stop", "SessionStart")
 MD_START, MD_END = "<!-- herdr-ide-kit:start -->", "<!-- herdr-ide-kit:end -->"
@@ -452,8 +452,8 @@ class Kit:
         missing = [e for e in TURN_EVENTS if not any(isinstance(x, dict) and any(TURN_HOOK in (h.get("command") or "") for h in x.get("hooks") or [])
                                                     for x in hooks.get(e) or [])]
         if not missing:
-            self.say("ok", "settings.json saves the work tree before and after each turn")
-        elif self.act("add %s hooks that save the work tree for Review's Last turn to %s" % (" and ".join(missing), path)):
+            self.say("ok", "settings.json keeps the agent's sessions for Review")
+        elif self.act("add %s hooks that keep the agent's sessions for Review to %s" % (" and ".join(missing), path)):
             self.backup(path, self.claude, "claude")
             command = self.hook_command().replace(HOOK, TURN_HOOK)
             for event in missing:
@@ -715,7 +715,7 @@ class Kit:
                                      else "not set up: the chip has no data"))
         settings = json.dumps(self.read_json(os.path.join(self.claude, "settings.json")) or {})
         print("  hook       : %s" % ("off" if HOOK not in settings else "on" if MATCHER in settings else "on, for new files only (older version)"))
-        print("  turn hook  : %s" % ("on (Review's Last turn)" if TURN_HOOK in settings else "off"))
+        print("  turn hook  : %s" % ("on (Review's sessions)" if TURN_HOOK in settings else "off"))
         try:
             with open(os.path.join(self.claude, "CLAUDE.md"), encoding="utf-8") as f:
                 rule = MD_HEADING in f.read()
@@ -733,7 +733,7 @@ def main():
     parser.add_argument("command", choices=["install", "uninstall", "status"])
     parser.add_argument("--dry-run", action="store_true", help="show what would change and change nothing")
     parser.add_argument("--no-keys", action="store_true", help="leave keys.json alone (the dialogs then open from the command palette only)")
-    parser.add_argument("--no-hook", action="store_true", help="leave Claude Code's settings alone (no marks on new and changed files, no Last turn in Review)")
+    parser.add_argument("--no-hook", action="store_true", help="leave Claude Code's settings alone (no marks on new and changed files, no agent sessions in Review)")
     parser.add_argument("--no-claude-md", action="store_true", help="leave the user's CLAUDE.md alone")
     parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
     parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")

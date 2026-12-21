@@ -1,5 +1,5 @@
 """UserPromptSubmit, Stop and SessionStart hook: saves the work tree of the agent's git repository before and after
-each turn, for the "Last turn" of Herdr's Review tab. Nothing in the repository changes: a copy of the index takes in
+each turn, for the agent sessions of Herdr's Review tab. Nothing in the repository changes: a copy of the index takes in
 the files (`git add -A` on the copy) and `git write-tree` stores them as a tree object. The tree has no ref, so git's
 gc removes it after some weeks. Ignored files are left out, as git leaves them out.
 That copy is kept per repository between snapshots (in run/herdr-recent/index, the INDEXES used last), so only files
