@@ -5,7 +5,7 @@ gc removes it after some weeks. Ignored files are left out, as git leaves them o
 That copy is kept per repository between snapshots (in run/herdr-recent/index, the INDEXES used last), so only files
 changed since the last snapshot are read: a fresh copy of the real index holds no untracked files, and hashing them
 all again took 1.6 s on 50,000 files with 3,000 untracked; a kept one, about 0.3 s.
-The hook answers Claude Code at once and takes the snapshot in a detached copy of itself, so a prompt is not held up.
+The hook answers the agent at once and takes the snapshot in a detached copy of itself, so a prompt is not held up.
 At a turn's end it also keeps what the session left running (Claude Code's `background_tasks`: shells, subagents),
 per terminal, in background.json, for the kit's Agents overview. A Claude Code without that field records nothing.
 Each repository's sessions are kept in sessions/<name>.json (named in its turns.json entry): per session its turns, with
@@ -17,7 +17,10 @@ session), and a turn's end adds those it wrote files in or committed in (`cd` / 
 is compared with its last commit for that turn, which is then marked approximate.
 On SessionStart (a new claude, or /clear) the session is kept at once with no turns, so Review shows it before its first
 turn ends. The transcript's names are kept too: a /rename (`title`), Claude's title (`ai_title`), and the name /clear
-carried over from the session before (`inherited`), which is not this session's."""
+carried over from the session before (`inherited`), which is not this session's.
+Codex runs the same hook. Its transcript is another format (read_codex); its goal is in a database of its own and its
+thread names in an index, both in the Codex home. It has no status line command, so the plan limits, model and effort
+its transcript reports are kept here too, in run/herdr-usage/codex.json, for the usage chip."""
 import hashlib
 import json
 import os
@@ -32,6 +35,7 @@ KEEP = 50  # repositories remembered
 INDEXES = 20  # kept index copies (one per repository; a few MB each on a large one)
 SESSIONS, TURNS, PATHS, PROMPT = 8, 60, 500, 160  # per repository file: about 400 KB at most
 GOAL, PLANS, EDITS, TASKS = 4000, 10, 100, 20  # kept per session from its transcript
+USAGE_SESSIONS, USAGE_AGE = 12, 2 * 86400000  # sessions in codex.json, as the status line script keeps Claude's
 FIRST_READ = 32 << 20  # a transcript read the first time: at most its last 32 MB
 REPOS, REPOS_KEPT, NEW_ROOTS = "session-repos.json", 50, 8  # each session's repositories; at most 8 new ones a turn
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -182,16 +186,12 @@ def plans_in(text):
     return PLAN.findall(text)
 
 
-def read_transcript(path, offset):
-    """What the transcript added from offset: {goal, plans, edits, model, title, ai_title, inherited, scan}, plans and
-    edits newest last."""
-    found = {"plans": [], "edits": [], "dirs": []}
-    # A /rename name written before the session's first prompt was taken over at /clear from the session before.
-    begun = offset > 0
+def added_lines(path, offset):
+    """(the JSON lines a transcript added from offset, where it was read to); None for the second when it is gone."""
     try:
         size = os.path.getsize(path)
     except OSError:
-        return found
+        return [], None
     if offset > size:
         offset = 0  # the file was written anew
     offset = max(offset, size - FIRST_READ)
@@ -199,21 +199,46 @@ def read_transcript(path, offset):
         f.seek(offset)
         data = f.read()
     end = data.rfind(b"\n") + 1  # a line still being written is read next time
-    found["scan"] = offset + end
-
-    def note(kind, p, cwd):
-        p = os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd or "", p))
-        if kind == "plans" and not os.path.isfile(p):
-            return
-        found[kind].append(p.replace("\\", "/"))
-
+    out = []
     for line in data[:end].splitlines():
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(e, dict):
-            continue
+        if isinstance(e, dict):
+            out.append(e)
+    return out, offset + end
+
+
+def note(found, kind, p, cwd):
+    p = os.path.normpath(p if os.path.isabs(p) else os.path.join(cwd or "", p))
+    if kind == "plans" and not os.path.isfile(p):
+        return
+    found[kind].append(p.replace("\\", "/"))
+
+
+def note_dirs(found, command):
+    """A repository changed through git in a command: the folders it names. True when it changes one."""
+    if not isinstance(command, str) or len(command) > 20000 or not GIT_WRITES.search(command):
+        return False
+    for m in FOLDERS.findall(command):
+        d = next(x for x in m if x)
+        if os.path.isabs(d) or re.match(r"^[A-Za-z]:", d):
+            found["dirs"].append(os.path.normpath(d).replace("\\", "/"))
+    return True
+
+
+def read_transcript(path, offset):
+    """What the transcript added from offset: {goal, plans, edits, model, title, ai_title, inherited, scan}, plans and
+    edits newest last."""
+    found = {"plans": [], "edits": [], "dirs": []}
+    # A /rename name written before the session's first prompt was taken over at /clear from the session before.
+    begun = offset > 0
+    lines, scan = added_lines(path, offset)
+    if scan is None:
+        return found
+    found["scan"] = scan
+    for e in lines:
         cwd, att, msg = e.get("cwd"), e.get("attachment"), e.get("message")
         kind = e.get("type")
         if kind == "user":
@@ -232,7 +257,7 @@ def read_transcript(path, offset):
         # The person's own words can point at a plan ("carry out plans/x.md").
         if e.get("type") == "user" and isinstance(content, str):
             for m in plans_in(content):
-                note("plans", m, cwd)
+                note(found, "plans", m, cwd)
         for block in content if isinstance(content, list) else []:
             if not isinstance(block, dict) or block.get("type") != "tool_use":
                 continue
@@ -240,18 +265,139 @@ def read_transcript(path, offset):
             if name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
                 p = data_in.get("file_path") or data_in.get("notebook_path")
                 if isinstance(p, str):
-                    note("edits", p, cwd)
-            # A repository changed through git in a command: the folders it names.
-            command = data_in.get("command") if name in ("Bash", "PowerShell") else None
-            if isinstance(command, str) and len(command) <= 20000 and GIT_WRITES.search(command):
-                for m in FOLDERS.findall(command):
-                    d = next(x for x in m if x)
-                    if os.path.isabs(d) or re.match(r"^[A-Za-z]:", d):
-                        found["dirs"].append(os.path.normpath(d).replace("\\", "/"))
+                    note(found, "edits", p, cwd)
+            if name in ("Bash", "PowerShell"):
+                note_dirs(found, data_in.get("command"))
             for text in strings(data_in):
                 for m in plans_in(text):
-                    note("plans", m, cwd)
+                    note(found, "plans", m, cwd)
     return found
+
+
+def codex_home(path):
+    """The Codex home a transcript is in: <home>/sessions/<year>/<month>/<day>/rollout-….jsonl."""
+    for _ in range(5):
+        path = os.path.dirname(path)
+    return path
+
+
+def read_codex(path, offset, session):
+    """read_transcript for Codex (0.179): what its transcript added, with the goal and the name kept beside it, and
+    `usage`: {limits, effort, context} as it reported them last."""
+    found = {"plans": [], "edits": [], "dirs": []}
+    lines, scan = added_lines(path, offset)
+    if scan is None:
+        return found
+    found["scan"] = scan
+    cwd, usage = None, {}
+    for e in lines:
+        p = e.get("payload")
+        if not isinstance(p, dict):
+            continue
+        if e.get("type") == "session_meta":
+            cwd = p.get("cwd") or cwd
+        elif e.get("type") == "turn_context":
+            cwd = p.get("cwd") or cwd
+            found["model"], usage["effort"] = p.get("model") or found.get("model"), p.get("effort")
+        elif p.get("type") == "token_count":
+            limits, info = p.get("rate_limits"), p.get("info")
+            if isinstance(limits, dict):
+                for w in (limits.get("primary"), limits.get("secondary")):
+                    # Told by its length: which of the two a window is reported as is Codex's own business.
+                    name = {300: "five_hour", 10080: "seven_day"}.get(w.get("window_minutes")) if isinstance(w, dict) else None
+                    if name:
+                        usage.setdefault("limits", {})[name] = {"used_percentage": w.get("used_percent"), "resets_at": w.get("resets_at")}
+            if isinstance(info, dict) and info.get("model_context_window"):
+                last = (info.get("last_token_usage") or {}).get("total_tokens") or 0
+                usage["context"] = min(100, 100 * last / info["model_context_window"])
+        elif p.get("type") == "item_completed" and isinstance(p.get("item"), dict):
+            item = p["item"]
+            if item.get("type") == "UserMessage":
+                for block in item.get("content") or []:
+                    for m in plans_in(str(block.get("text") or "")) if isinstance(block, dict) else []:
+                        note(found, "plans", m, cwd)
+            elif item.get("type") == "FileChange" and item.get("status") == "completed":
+                for name, change in (item.get("changes") or {}).items():
+                    if isinstance(change, dict) and change.get("type") != "delete":
+                        name = change.get("move_path") or name
+                        note(found, "edits", name, cwd)
+                        for m in plans_in(name):
+                            note(found, "plans", m, cwd)
+            elif item.get("type") == "CommandExecution":
+                # The shell and its flag come first, the command last. It ran in a folder of its own.
+                command, where = (item.get("command") or [""])[-1], item.get("cwd") or cwd
+                if note_dirs(found, command) and where:
+                    found["dirs"].append(os.path.normpath(where).replace("\\", "/"))
+                for m in plans_in(str(command)):
+                    note(found, "plans", m, where)
+    if usage:
+        found["usage"] = usage
+    home = codex_home(path)
+    goal, name = codex_goal(home, session), codex_name(home, session)
+    if goal:
+        found["goal"] = goal
+    if name:
+        found["title"] = name
+    return found
+
+
+def codex_goal(home, session):
+    """The goal set with /goal: Codex keeps it in goals_<n>.sqlite, not in the transcript. Its own format, so any
+    surprise there means no goal."""
+    try:
+        import sqlite3
+        names = [n for n in os.listdir(home) if re.fullmatch(r"goals_\d+\.sqlite", n)]
+        if not names:
+            return None
+        newest = max(names, key=lambda n: int(re.search(r"\d+", n).group()))
+        db = sqlite3.connect("file:%s?mode=ro" % os.path.join(home, newest).replace("\\", "/").replace("?", "%3f").replace("#", "%23"), uri=True, timeout=2)
+        try:
+            row = db.execute("select objective, status, updated_at_ms from thread_goals where thread_id = ?", (session,)).fetchone()
+        finally:
+            db.close()
+        return {"text": str(row[0])[:GOAL], "met": row[1] == "complete", "at": row[2]} if row else None
+    except Exception:
+        return None
+
+
+def codex_name(home, session):
+    """The thread's name: the last line about it in session_index.jsonl."""
+    name = None
+    try:
+        with open(os.path.join(home, "session_index.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                if session in line:
+                    name = json.loads(line).get("thread_name") or name
+    except (OSError, ValueError, AttributeError):
+        pass
+    return str(name)[:PROMPT] if name else None
+
+
+def keep_codex_usage(job, extra):
+    """run/herdr-usage/codex.json, in the form of the status.json the status line script keeps for Claude Code."""
+    usage = extra.pop("usage", None) or {}
+    folder = os.path.join(os.path.expanduser("~"), ".claude", "run", "herdr-usage")
+    os.makedirs(folder, exist_ok=True)
+    target = os.path.join(folder, "codex.json")
+
+    def change():
+        try:
+            with open(target, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = {}
+        old = old if isinstance(old, dict) else {}
+        limits, sessions = dict(old.get("rate_limits") or {}), dict(old.get("sessions") or {})
+        limits.update(usage.get("limits") or {})
+        was = sessions.get(job["session"]) or {}
+        sessions[job["session"]] = {"at": job["at"], "model": extra.get("model") or job.get("model") or was.get("model"),
+                                    "effort": usage.get("effort") or was.get("effort"), "name": extra.get("title") or was.get("name"),
+                                    "cwd": job["cwd"], "project": job["cwd"], "context": usage.get("context", was.get("context")),
+                                    "terminal": job.get("terminal")}
+        fresh = sorted(((k, v) for k, v in sessions.items() if job["at"] - (v.get("at") or 0) < USAGE_AGE), key=lambda kv: -kv[1]["at"])
+        write_json(target, {"at": job["at"] if usage.get("limits") else old.get("at"), "rate_limits": limits,
+                            "sessions": dict(fresh[:USAGE_SESSIONS])})
+    locked(target, change)
 
 
 def inherited_of(path):
@@ -376,17 +522,17 @@ def write_sessions(target, entry, root, sessions):
     entry["file"] = os.path.basename(target)
 
 
-def begin_session(folder, entry, root, session, tree, now):
+def begin_session(folder, entry, root, session, tree, now, agent):
     """A session that has just started (/clear, a new claude): kept with no turns yet, so Review shows it at once."""
     target, sessions = sessions_file(folder, entry, root)
     if isinstance(sessions.get(session), dict):
         return
     sessions[session] = {"start": tree, "end": tree, "first": now, "at": now, "terminal": os.environ.get("HC_TERMINAL_ID"),
-                         "turns": [], "paths": []}
+                         "agent": agent, "turns": [], "paths": []}
     write_sessions(target, entry, root, sessions)
 
 
-def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
+def keep_session(folder, entry, root, session, begun, tree, now, extra=None, agent="claude"):
     """Adds the turn to its session in the repository's sessions file; the SESSIONS used last are kept."""
     target, sessions = sessions_file(folder, entry, root)
     s = sessions.get(session) if isinstance(sessions.get(session), dict) else {"start": begun["before"], "first": begun["at"]}
@@ -400,6 +546,7 @@ def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
     s["cut"] = bool(s.get("cut")) or len(every) > PATHS
     s["paths"] = sorted(every)[:PATHS]
     s["end"], s["at"], s["terminal"] = tree, now, os.environ.get("HC_TERMINAL_ID")
+    s["agent"] = agent
     # What the transcript and the Stop event told: lists grow, the rest is the latest.
     for key, value in (extra or {}).items():
         if key == "dirs":
@@ -422,7 +569,7 @@ def prune_sessions(folder, keep):
         pass
 
 
-def record(target, root, tree, event, session, now, prompt="", extra=None, first=None):
+def record(target, root, tree, event, session, now, prompt="", extra=None, first=None, agent="claude"):
     try:
         with open(target, encoding="utf-8") as f:
             turns = json.load(f)
@@ -434,7 +581,7 @@ def record(target, root, tree, event, session, now, prompt="", extra=None, first
     started = entry.setdefault("open", {})
     if event == "SessionStart":
         try:
-            begin_session(os.path.dirname(target), entry, root, session, tree, now)
+            begin_session(os.path.dirname(target), entry, root, session, tree, now, agent)
         except (OSError, ValueError):
             pass
     elif event == "UserPromptSubmit":
@@ -449,9 +596,9 @@ def record(target, root, tree, event, session, now, prompt="", extra=None, first
             return
         started.pop(session, None)
         entry["last"] = {"before": begun["before"], "after": tree, "from": begun["at"], "at": now, "session": session,
-                         "terminal": os.environ.get("HC_TERMINAL_ID")}
+                         "terminal": os.environ.get("HC_TERMINAL_ID"), "agent": agent}
         try:
-            keep_session(os.path.dirname(target), entry, root, session, begun, tree, now, extra)
+            keep_session(os.path.dirname(target), entry, root, session, begun, tree, now, extra, agent)
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
     entry["at"] = max(entry.get("at", 0), now)
@@ -509,6 +656,8 @@ def snap(job):
     known = (index.get(job["session"]) or {}).get("roots") or []
     found = snapshot(job["cwd"], folder)
     extra = session_extra(folder, found[0] if found else None, job, index) if job["event"] == "Stop" else None
+    if extra is not None and job["agent"] == "codex":
+        keep_codex_usage(job, extra)
     trees = dict([found]) if found else {}
     # The session's other repositories: those met before, and at a turn's end those it wrote in or committed in.
     asked = [r for r in known if r not in trees] + (new_roots(extra, known + list(trees)) if extra else [])
@@ -531,7 +680,7 @@ def snap(job):
             first = None
             if root in firsts:
                 first = {"before": firsts[root], "at": started.get("at", job["at"]), "prompt": started.get("prompt", ""), "approx": True}
-            record(target, root, tree, job["event"], job["session"], job["at"], job.get("prompt", ""), extra, first)
+            record(target, root, tree, job["event"], job["session"], job["at"], job.get("prompt", ""), extra, first, job["agent"])
         keep_index(folder, job["session"], list(trees), job["at"], (extra or {}).get("scan"))
     locked(target, change)
 
@@ -566,15 +715,22 @@ def session_extra(folder, root, job, index):
         except (OSError, ValueError, AttributeError):
             offset = 0
     try:
-        extra.update(read_transcript(path, offset))
+        codex = job["agent"] == "codex"
+        extra.update(read_codex(path, offset, job["session"]) if codex else read_transcript(path, offset))
         extra["transcript"] = path.replace("\\", "/")
-        if offset > 0 and "inherited" not in extra:
+        if not codex and offset > 0 and "inherited" not in extra:
             taken = inherited_of(path)
             if taken:
                 extra["inherited"] = taken
     except (OSError, ValueError):
         pass
     return extra
+
+
+def of_codex(event):
+    """Whether Codex sent this event: its transcripts are named rollout-…; without one, its turns have an id."""
+    path = event.get("transcript_path")
+    return os.path.basename(str(path).replace("\\", "/")).startswith("rollout-") if path else "turn_id" in event
 
 
 def main():
@@ -592,10 +748,10 @@ def main():
     if name not in ("UserPromptSubmit", "Stop", "SessionStart"):
         return
     # A resumed or compacted session is the one already kept.
-    if name == "SessionStart" and event.get("source") not in ("startup", "clear"):
+    if name == "SessionStart" and event.get("source") not in ("startup", "clear", "fork"):
         return
     job = {"event": name, "cwd": event.get("cwd") or os.getcwd(), "session": event.get("session_id") or "?", "at": int(time.time() * 1000),
-           "terminal": os.environ.get("HC_TERMINAL_ID")}
+           "terminal": os.environ.get("HC_TERMINAL_ID"), "agent": "codex" if of_codex(event) else "claude", "model": event.get("model")}
     if name == "UserPromptSubmit":
         job["prompt"] = " ".join(str(event.get("prompt") or "").split())[:PROMPT]
     if name == "Stop" and "background_tasks" in event:
@@ -603,7 +759,7 @@ def main():
         job["background"] = described(event.get("background_tasks"))
     if name == "Stop" and event.get("transcript_path"):
         job["transcript"] = event["transcript_path"]
-    # Detached: Claude Code does not wait for it, and it outlives this process.
+    # Detached: the agent does not wait for it, and it outlives this process.
     flags = (0x00000200 | 0x08000000) if os.name == "nt" else 0  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--snap", json.dumps(job)], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, creationflags=flags,
