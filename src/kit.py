@@ -86,6 +86,9 @@ class Kit:
         self.pending = []
         self.files = None
         self.tabs_ready = False
+        # What installs made in the agent's home that was not there before: uninstall removes it once it is empty again.
+        recorded = self.read_json(os.path.join(self.home, VERSION_FILE)) or {}
+        self.made = [p for p in recorded.get("made") or [] if isinstance(p, str)]
 
     # ---- small tools -------------------------------------------------------------------------------------------
 
@@ -125,11 +128,61 @@ class Kit:
     def write_json(self, path, value):
         self.write_text(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
 
+    def note_made(self, path):
+        """Called before a file in the agent's home is written: remembers it, and its folder, when they are new."""
+        for p in (os.path.dirname(path), path):
+            if not os.path.exists(p) and p not in self.made:
+                self.made.append(p)
+
+    def remove_made(self, path):
+        """Removes a file or folder an install made, now that nothing of anyone's is left in it."""
+        if path not in self.made:
+            return
+        if os.path.isdir(path):
+            left = [n for n in os.listdir(path) if n != "__pycache__"]
+            if not left and self.act("delete the empty folder %s (the install made it)" % path):
+                shutil.rmtree(path)
+        elif os.path.isfile(path) and self.read_json(path) == {} and self.act("delete the empty %s (the install made it)" % path):
+            os.remove(path)
+
+    def was_text(self, path, root, label, same):
+        """The text of a backed-up copy of this file that `same` accepts, the newest first, or None: with it uninstall
+        puts back the file as its owner wrote it, not only what it means."""
+        kept = os.path.join(self.home, "herdr-ide-kit-backup")
+        for stamp in sorted(os.listdir(kept) if os.path.isdir(kept) else [], reverse=True):
+            try:
+                with open(os.path.join(kept, stamp, label, os.path.relpath(path, root)), encoding="utf-8", newline="") as f:
+                    text = f.read()
+                if same(text):
+                    return text
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def restore_text(self, path, root, label):
+        """After uninstall changed a file: its text from before the kit, when that says the same."""
+        try:
+            with open(path, encoding="utf-8") as f:
+                now = f.read()
+        except OSError:
+            return
+        if path.endswith(".json"):
+            value = json.loads(now)
+            was = self.was_text(path, root, label, lambda text: json.loads(text) == value)
+        else:
+            was = self.was_text(path, root, label, lambda text: text.replace("\r\n", "\n").rstrip("\n") == now.rstrip("\n"))
+        if was is not None:
+            with open(path, "w", encoding="utf-8", newline="") as f:
+                f.write(was)
+
     def backup(self, path, root, label):
         """Copies a file or folder aside before it is changed. `root`: the folder its kept path is relative to."""
         if not os.path.exists(path):
             return
         target = os.path.join(self.home, "herdr-ide-kit-backup", self.stamp, label, os.path.relpath(path, root))
+        # One run changes settings.json more than once: the copy kept is the one from before the first change.
+        if os.path.exists(target):
+            return
         os.makedirs(os.path.dirname(target), exist_ok=True)
         if os.path.isdir(path):
             shutil.copytree(path, target, ignore=shutil.ignore_patterns("gpui-kit.d.ts"))
@@ -414,6 +467,7 @@ class Kit:
             self.say("ok", "hook script is up to date")
         elif self.act("write %s" % script):
             self.backup(script, self.claude, "claude")
+            self.note_made(script)
             self.write_text(script, text)
         path = os.path.join(self.claude, "settings.json")
         settings = self.read_json(path, {}) or {}
@@ -431,6 +485,7 @@ class Kit:
         elif self.act("add a PostToolUse hook for Write and Edit to %s" % path):
             self.backup(path, self.claude, "claude")
             entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": self.hook_command(), "timeout": 10}]})
+            self.note_made(path)
             self.write_json(path, settings)
 
     def install_turn_hook(self):
@@ -445,6 +500,7 @@ class Kit:
             self.say("ok", "turn hook script is up to date")
         elif self.act("write %s" % script):
             self.backup(script, self.claude, "claude")
+            self.note_made(script)
             self.write_text(script, text)
         path = os.path.join(self.claude, "settings.json")
         settings = self.read_json(path, {}) or {}
@@ -458,6 +514,7 @@ class Kit:
             command = self.hook_command().replace(HOOK, TURN_HOOK)
             for event in missing:
                 hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": command, "timeout": 30}]})
+            self.note_made(path)
             self.write_json(path, settings)
 
     def statusline_command(self, then=None):
@@ -477,6 +534,7 @@ class Kit:
             self.say("ok", "status line script is up to date")
         elif self.act("write %s" % script):
             self.backup(script, self.claude, "claude")
+            self.note_made(script)
             self.write_text(script, text)
         path = os.path.join(self.claude, "settings.json")
         settings = self.read_json(path, {}) or {}
@@ -495,6 +553,7 @@ class Kit:
         elif self.act("set statusLine in %s to the kit's script (it prints nothing: Claude Code shows no extra line)" % path):
             self.backup(path, self.claude, "claude")
             settings["statusLine"] = {"type": "command", "command": self.statusline_command()}
+            self.note_made(path)
             self.write_json(path, settings)
 
     def install_rule(self):
@@ -548,10 +607,11 @@ class Kit:
 
     def install_version(self):
         path = os.path.join(self.home, VERSION_FILE)
-        if (self.read_json(path) or {}).get("version") == VERSION:
+        was = self.read_json(path) or {}
+        if was.get("version") == VERSION and (was.get("made") or []) == self.made:
             self.say("ok", "version %s recorded" % VERSION)
         elif self.act("record version %s in %s" % (VERSION, path)):
-            self.write_json(path, {"version": VERSION, "installed": time.strftime("%Y-%m-%d")})
+            self.write_json(path, dict({"version": VERSION, "installed": time.strftime("%Y-%m-%d")}, **({"made": self.made} if self.made else {})))
 
     def install(self):
         self.need_home()
@@ -665,6 +725,11 @@ class Kit:
             script = os.path.join(self.claude, "hooks", name)
             if os.path.isfile(script) and self.act("delete %s" % script):
                 os.remove(script)
+        path = os.path.join(self.claude, "settings.json")
+        if not self.dry:
+            self.restore_text(path, self.claude, "claude")
+        self.remove_made(path)
+        self.remove_made(os.path.join(self.claude, "hooks"))
         path = os.path.join(self.claude, "CLAUDE.md")
         try:
             with open(path, encoding="utf-8") as f:
@@ -681,6 +746,7 @@ class Kit:
                     self.write_text(path, left)
                 else:
                     os.remove(path)
+                self.restore_text(path, self.claude, "claude")
         elif MD_HEADING in text:
             self.say("note", "CLAUDE.md has a '%s' section this installer did not write: left as it is" % MD_HEADING)
         print("\n%s" % ("Dry run finished." if self.dry else "Removed. Backups are in %s."
