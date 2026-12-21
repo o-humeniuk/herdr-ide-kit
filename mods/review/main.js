@@ -352,6 +352,7 @@ export default class Review extends View {
         if (mode === "session" && !this.session) mode = "local";
         await this.readOthers();
         await this.readSessionFiles();
+        await this.readLedgers();
         await this.readAiReview();
         await this.readCodeReview();
         // What the list depends on, read at once (the timer refreshes every 15 seconds): the branch, HEAD, the base
@@ -1449,11 +1450,43 @@ export default class Review extends View {
     return agents().find(a => a.address === s.terminal || a.address.endsWith(`/${s.terminal}`)) ?? null;
   }
 
-  // The plan files of a session, newest last: those the hook found, and plan files among what Claude wrote.
-  plansOf(s) {
-    const out = [];
+  // The plan files of a session, newest last: those the hook found, and plan files among what Claude wrote. The shown
+  // session's progress ledgers (readLedgers) come first, so that the plan itself is what the Plan tab opens.
+  plansOf(s, ledgers = true) {
+    const out = ledgers && s && s === this.session?.[1] ? [...(this.ledgers ?? [])] : [];
     for (const p of [...(s?.plans ?? []), ...(s?.edits ?? []).filter(p => PLAN_FILE.test(p))]) if (!out.includes(p)) out.push(p);
     return out;
+  }
+
+  // superpowers' subagent-driven runs keep a plan's ledger in .superpowers/sdd/<plan name>[-<its folder>]/progress.md,
+  // written by shell commands the hook does not see: found here from the plan files, by the plan its first line names.
+  async readLedgers() {
+    const want = this.plansOf(this.session?.[1], false), key = want.join("|");
+    // A ledger starts when the run does: looked for again until each plan has one (specs never do; a few small reads).
+    if (key === this.ledgersKey && (this.ledgers?.length ?? 0) >= want.length) return this.readLedgerShown();
+    const roots = [this.root, ...this.others.map(o => o.root)].filter(Boolean).map(slash), found = [];
+    for (const p of want) {
+      const root = roots.find(r => p.toLowerCase().startsWith(`${r.toLowerCase()}/`));
+      if (!root) continue;
+      const slug = p.split("/").pop().replace(/\.md$/i, ""), parent = p.split("/").slice(-2, -1)[0];
+      for (const dir of [slug, `${slug}-${parent}`]) {
+        const at = `${root}/.superpowers/sdd/${dir}/progress.md`;
+        const text = await readTextFile(at, { on: this.on }).catch(() => null);
+        if (text && text.split("\n", 1)[0].includes(p.slice(root.length + 1))) { found.push(at); break; }
+      }
+    }
+    this.ledgersKey = key; this.ledgers = found;
+    await this.readLedgerShown();
+  }
+
+  // The ledger on show in the Plan tab grows as tasks finish: its text is read again with each refresh.
+  async readLedgerShown() {
+    const path = this.planPath;
+    if (!path || !(this.ledgers ?? []).includes(path) || this.planText === null) return;
+    const text = await readTextFile(path, { on: this.on }).catch(() => null);
+    if (text === null || text === this.planText || this.planPath !== path) return;
+    this.planText = text; this.planParts = mdParts(text); this.planSeq = (this.planSeq ?? 0) + 1;
+    this.planState?.release(); this.planState = this.store.planSource ? EditorState.new({ language: "markdown", readonly: true, value: text, soft_wrap: true }) : null;
   }
 
   // What the session did and where it stands: status, goal, changes, turns, background tasks, the session itself.
@@ -1481,7 +1514,8 @@ export default class Review extends View {
     const roots = [root, ...this.others.map(o => o.root)].filter(Boolean).map(r => r.toLowerCase() + "/");
     const outside = (s.edits ?? []).filter(p => !roots.some(r => p.toLowerCase().startsWith(r))).reverse();
     // Written here but not among git's changes: git ignores it (a spec under docs/superpowers/), or it is as it was.
-    const listed = new Set(svFiles.map(x => slash(this.absOfPath(x.path)).toLowerCase()));
+    const plans = this.plansOf(s).reverse(), rel = p => p.slice((roots.find(r => p.toLowerCase().startsWith(r)) ?? "").length);
+    const listed = new Set([...svFiles.map(x => slash(this.absOfPath(x.path))), ...plans].map(p => p.toLowerCase()));
     const unseen = sv ? (s.edits ?? []).filter(p => roots.some(r => p.toLowerCase().startsWith(r)) && !listed.has(p.toLowerCase())).reverse() : [];
     const groups = (sv?.groups ?? []).filter(g => g.files.length);
     const ai = this.aiReview?.session === id ? this.aiReview : null, model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet";
@@ -1505,6 +1539,10 @@ export default class Review extends View {
           .children((goalShort ? goalLines.slice(0, 8) : goalLines).map((l, i) => div().id(`goal-${i}`).min_h(16).child(l || " ")))
           .when(goalLines.length > 8, el => el.child(h_flex().id("review-goal-more").mt(4).text_size(12).text_color(t.accent).cursor_pointer()
             .on_click((_e, cx) => { this.goalOpen = !this.goalOpen; cx.notify(); }).child(goalShort ? `Show all ${goalLines.length} lines` : "Show less")))))
+      // The plan it worked from (a superpowers spec, a plan file), newest first: one opens in the Plan tab.
+      .when(plans.length > 0, el => el.child(section("Plan", div().text_size(11.5).text_color(t.dim).child("the specs, plans and task ledgers it wrote or read")))
+        .child(card().children(plans.slice(0, 6).map((p, i) => line(`ov-plan-${i}`, /superpowers\/specs\//i.test(p) ? "spec" : /\/\.superpowers\/sdd\//i.test(p) ? "tasks" : "plan",
+          p.split("/").pop(), rel(p).split("/").slice(0, -1).join("/"), cx => { this.planPick = p; this.setPage("plan", cx); })))))
       // What changed: the numbers, the files, and what Claude wrote outside the repository.
       .child(section("Changes", st?.files ? h_flex().gap(6).text_size(12.5).when(st.add > 0, el => el.child(div().text_color(t.ansi2).child(`+${st.add}`))).when(st.del > 0, el => el.child(div().text_color(t.ansi1).child(`−${st.del}`))) : null))
       .child(card()
@@ -1523,7 +1561,7 @@ export default class Review extends View {
       // The turn under way is saved when it ends: until then its changes are not here.
       .when(a?.status === "working", el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("The turn under way shows here when it ends")))
       .when(unseen.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Written by Claude here, not in git's changes: ignored by git, or back as it was"))
-        .child(card().children(unseen.slice(0, 10).map((p, i) => line(`ov-unseen-${i}`, "", p.slice((roots.find(r => p.toLowerCase().startsWith(r)) ?? "").length), null, () => openFile(p, null, null))))))
+        .child(card().children(unseen.slice(0, 10).map((p, i) => line(`ov-unseen-${i}`, "", rel(p), null, () => openFile(p, null, null))))))
       .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
         .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
       // Two reviews on request, on the model chosen here: a fresh Claude on the diff, or Claude Code's own /code-review.
