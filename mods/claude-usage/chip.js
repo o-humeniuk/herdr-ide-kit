@@ -22,6 +22,10 @@ export async function readJson(name) {
 
 export async function usageRead() {
   for (const agent of Object.keys(AGENTS)) status[agent] = await readJson(AGENTS[agent].file) ?? status[agent];
+  // What usage.py found in Codex's transcripts fills in what its hooks have not told: the newer limits count.
+  const read = (await readJson(AGENTS.codex.tokens))?.status, told = status.codex;
+  if (read) status.codex = { ...((read.at ?? 0) > (told?.at ?? 0) ? { at: read.at, rate_limits: read.rate_limits } : { at: told?.at, rate_limits: told?.rate_limits }),
+    sessions: { ...read.sessions, ...told?.sessions } };
 }
 
 // Keeps the status fresh for the view that called it: on every change of the folder, and once a minute for the clock.
@@ -49,7 +53,7 @@ export function heat(share, t = theme()) {
 function limit(w) {
   if (!w || typeof w.used_percentage !== "number") return null;
   const reset = typeof w.resets_at === "number" && w.resets_at > 0 ? w.resets_at : null;
-  return reset !== null && reset * 1000 <= Date.now() ? { pct: 0, reset: null } : { pct: Math.max(0, Math.min(100, w.used_percentage)), reset };
+  return reset !== null && reset * 1000 <= Date.now() ? { pct: 0, reset: null } : { pct: Math.max(0, Math.min(100, w.used_percentage)), reset, reached: Boolean(w.reached) || w.used_percentage >= 100 };
 }
 export const limits = agent => { const s = status[agent]; return { five: limit(s?.rate_limits?.five_hour), seven: limit(s?.rate_limits?.seven_day), at: s?.at ?? null }; };
 

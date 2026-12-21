@@ -212,8 +212,10 @@ export default class ClaudeUsage extends View {
     const t = theme();
     const agent = AGENTS[this.agent], { five, seven, at } = limits(this.agent), usage = this.usage;
     const quiet = (id, label, tip, act) => h_flex().id(id).px(8).h(26).flex_none().rounded(7).items_center().cursor_pointer().text_size(12).text_color(t.muted).hover(s => s.bg(t.hover)).tooltip(tip).on_click(act).child(label);
-    const note = this.error || (at ? "" : this.agent === "codex" ? "No limits yet: they are read at the end of a Codex turn, with a ChatGPT plan only. The kit's hooks must be trusted (/hooks in Codex)."
+    const note = this.error || (at ? "" : this.agent === "codex" ? "No limits yet: Codex reports them with a reply, to ChatGPT plans only. None of its sessions of the last week on this computer has any."
       : "No limits yet: Claude Code reports them with a reply, to subscription accounts only.");
+    // The limit that holds the agent up: the later one when both are reached.
+    const full = [five, seven].filter(w => w?.reached && w.reset).sort((a, b) => b.reset - a.reset)[0];
     return page(v_flex(), t).id("claude-usage-details").track_focus(this.handle).on_key_down(e => { if (e.key === "escape") closeOverlay(props()?.overlay); }).size_full().min_h(0).text_size(13)
       .child(h_flex().h(48).flex_none().px(14).gap(4).items_center()
         .children(Object.entries(AGENTS).map(([id, a]) => pill(h_flex(), this.agent === id, t).id(`usage-agent-${id}`).px(10).h(28).gap(7).flex_none().items_center().cursor_pointer().text_size(12.5)
@@ -224,6 +226,8 @@ export default class ClaudeUsage extends View {
       .child(v_flex().id("claude-usage-body").flex_1().min_h(0).overflow_y_scrollbar().px(14).pb(8).gap(8)
         .child(this.current(t))
         .child(h_flex().flex_none().gap(8).child(this.limitCard("5 hours", five, t)).child(this.limitCard("7 days", seven, t)))
+        .when(Boolean(full), el => el.child(h_flex().flex_none().px(2).gap(8).items_center().text_size(12.5)
+          .child(div().size(7).flex_none().rounded(4).bg(t.blocked)).child(`${agent.name}'s limit is reached. It works again at ${clock(full?.reset)}, in ${left(full?.reset)}.`)))
         .when(Boolean(note), el => el.child(div().flex_none().px(2).text_size(11.5).text_color(this.error ? t.blocked : t.dim).child(note)))
         .children([this.sessions(t)].filter(Boolean))
         .children(usage ? [this.tokens(t)] : [])

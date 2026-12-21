@@ -310,6 +310,9 @@ def read_codex(path, offset, session):
             if isinstance(info, dict) and info.get("model_context_window"):
                 last = (info.get("last_token_usage") or {}).get("total_tokens") or 0
                 usage["context"] = min(100, 100 * last / info["model_context_window"])
+        elif p.get("type") == "task_complete":
+            # A turn refused at the plan's limit; the next that is answered clears it.
+            usage["refused"] = isinstance(p.get("error"), dict) and p["error"].get("codex_error_info") == "usage_limit_exceeded"
         elif p.get("type") == "item_completed" and isinstance(p.get("item"), dict):
             item = p["item"]
             if item.get("type") == "UserMessage":
@@ -389,13 +392,17 @@ def keep_codex_usage(job, extra):
         old = old if isinstance(old, dict) else {}
         limits, sessions = dict(old.get("rate_limits") or {}), dict(old.get("sessions") or {})
         limits.update(usage.get("limits") or {})
+        waiting = [w for w in limits.values() if (w.get("resets_at") or 0) > time.time()]
+        if usage.get("refused") and waiting:
+            # Which limit it was is not said: the one used most.
+            max(waiting, key=lambda w: w.get("used_percentage") or 0).update(used_percentage=100, reached=True)
         was = sessions.get(job["session"]) or {}
         sessions[job["session"]] = {"at": job["at"], "model": extra.get("model") or job.get("model") or was.get("model"),
                                     "effort": usage.get("effort") or was.get("effort"), "name": extra.get("title") or was.get("name"),
                                     "cwd": job["cwd"], "project": job["cwd"], "context": usage.get("context", was.get("context")),
                                     "terminal": job.get("terminal")}
         fresh = sorted(((k, v) for k, v in sessions.items() if job["at"] - (v.get("at") or 0) < USAGE_AGE), key=lambda kv: -kv[1]["at"])
-        write_json(target, {"at": job["at"] if usage.get("limits") else old.get("at"), "rate_limits": limits,
+        write_json(target, {"at": job["at"] if usage.get("limits") or usage.get("refused") else old.get("at"), "rate_limits": limits,
                             "sessions": dict(fresh[:USAGE_SESSIONS])})
     locked(target, change)
 

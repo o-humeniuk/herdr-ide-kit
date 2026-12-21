@@ -5,6 +5,8 @@ claude-usage mod.
 
 Writes <claude home>/run/herdr-usage/usage.json, for Codex codex-usage.json beside it. A transcript is read once and then only where it grew: what was
 counted is kept in scan.json beside it. Only token counts, model names, times and project folder names are kept.
+For Codex the last limits and sessions are taken from the transcripts too: its hooks report them only at a turn's end,
+once they are trusted, and not for a turn that was refused.
 """
 import argparse
 import glob
@@ -89,7 +91,8 @@ def scan_codex(path, known, cutoff):
     """scan for a Codex transcript. Each response has a token_usage_record; in transcripts of an earlier Codex without
     them the token_count events are taken. Its input count holds the cached tokens: they are told apart here."""
     size = os.path.getsize(path)
-    rec = known if known and known.get("offset", 0) <= size else {"offset": 0, "slots": {}, "project": None, "model": None, "records": False}
+    rec = known if known and "status" in known and known.get("offset", 0) <= size else {
+        "offset": 0, "slots": {}, "project": None, "model": None, "records": False, "status": {}}
     if rec["offset"] == size:
         return rec
     slots = rec["slots"]
@@ -100,7 +103,7 @@ def scan_codex(path, known, cutoff):
     if end < 0:
         return rec
     for raw in data[:end].split(b"\n"):
-        if not any(mark in raw for mark in (b'"session_meta"', b'"turn_context"', b'"token_usage_record"', b'"token_count"')):
+        if not any(mark in raw for mark in (b'"session_meta"', b'"turn_context"', b'"token_usage_record"', b'"token_count"', b'"task_complete"')):
             continue
         try:
             line = json.loads(raw)
@@ -113,7 +116,9 @@ def scan_codex(path, known, cutoff):
             if rec["project"] is None and p.get("cwd"):
                 rec["project"] = os.path.basename(p["cwd"].replace("\\", "/").rstrip("/")) or p["cwd"]
             rec["model"] = p.get("model") or rec["model"]
+            codex_session(rec["status"], kind, p, line)
             continue
+        codex_limits(rec["status"], p, line)
         if kind == "token_usage_record":
             if not rec["records"]:
                 rec["records"] = True
@@ -134,6 +139,51 @@ def scan_codex(path, known, cutoff):
     rec["offset"] += end + 1
     rec["slots"] = {k: v for k, v in slots.items() if int(k.split("|", 1)[0]) >= cutoff}
     return rec
+
+
+def codex_session(status, kind, p, line):
+    if kind == "session_meta":
+        status["id"] = p.get("id") or status.get("id")
+        # Its helpers' (reviewers, subagents) and codex exec runs: their limits count, they are no session to show.
+        status["helper"] = isinstance(p.get("source"), dict) or p.get("source") == "exec"
+    status["cwd"] = p.get("cwd") or status.get("cwd")
+    status["model"], status["effort"] = p.get("model") or status.get("model"), p.get("effort") or status.get("effort")
+    status["at"] = (parse_time(line.get("timestamp")) or 0) * 1000 or status.get("at")
+
+
+def codex_limits(status, p, line):
+    """The plan's limits as this transcript reported them last, in the form of the status line's, and a turn refused."""
+    at = (parse_time(line.get("timestamp")) or 0) * 1000
+    if p.get("type") == "token_count":
+        status["at"] = at or status.get("at")
+        info, limits = p.get("info"), p.get("rate_limits")
+        if isinstance(info, dict) and info.get("model_context_window"):
+            status["context"] = min(100, 100 * ((info.get("last_token_usage") or {}).get("total_tokens") or 0) / info["model_context_window"])
+        for w in (limits.get("primary"), limits.get("secondary")) if isinstance(limits, dict) else ():
+            name = {300: "five_hour", 10080: "seven_day"}.get(w.get("window_minutes")) if isinstance(w, dict) else None
+            if name:
+                status.setdefault("limits", {})[name] = {"used_percentage": w.get("used_percent"), "resets_at": w.get("resets_at")}
+                status["limits_at"] = at
+    elif p.get("type") == "task_complete" and isinstance(p.get("error"), dict) and p["error"].get("codex_error_info") == "usage_limit_exceeded":
+        status["refused_at"] = at
+
+
+def codex_status(files, now):
+    """What the hooks keep in codex.json, put together from the transcripts: the newest limits and the sessions of two days."""
+    seen = [rec["status"] for rec in files.values() if rec.get("status")]
+    newest = max((s for s in seen if s.get("limits")), key=lambda s: s["limits_at"], default={})
+    limits, at = {k: dict(v) for k, v in (newest.get("limits") or {}).items()}, newest.get("limits_at")
+    refused = max((s.get("refused_at") or 0 for s in seen), default=0)
+    if refused > (at or 0):
+        at = refused
+        # A refusal does not say which limit it was: the one used most, of those that have not started over since.
+        open_ = [w for w in limits.values() if (w.get("resets_at") or 0) > refused / 1000]
+        if open_:
+            max(open_, key=lambda w: w.get("used_percentage") or 0).update(used_percentage=100, reached=True)
+    sessions = {s["id"]: {"at": s["at"], "model": s.get("model"), "effort": s.get("effort"), "cwd": s.get("cwd"), "project": s.get("cwd"),
+                          "context": s.get("context")}
+                for s in seen if s.get("id") and s.get("model") and not s.get("helper") and s.get("at") and now * 1000 - s["at"] < 2 * 86400000}
+    return {"at": at, "rate_limits": limits, "sessions": sessions}
 
 
 def add(total, counts):
@@ -222,6 +272,7 @@ def main():
     }
     if codex:
         out["models"] = codex_models(args.codex_home)
+        out["status"] = codex_status(files, now)
     for path, value in ((state_path, files), (out_path, out)):
         tmp = "%s.%d.tmp" % (path, os.getpid())
         with open(tmp, "w", encoding="utf-8") as f:
