@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
 import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared, watchFolder, home } from "herdr";
-import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo } from "./open.js";
+import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo, agentPane, agentWord } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId, quoteOf } from "./notes.js";
 import { goToDeclaration, findUsages, wordAt } from "./goto.js";
@@ -1112,7 +1112,7 @@ export default class MdView extends View {
         .when(!this.isLog && !this.cut && this.text !== null && !machine(), el => el.child(this.button("md-edit", this.editing ? "Done" : "Edit", t,
           (_e, cx) => { if (this.editing) escapeEdit(this, cx); else startEdit(this, cx); cx.notify(); }, this.editing,
           this.editing ? "Stop editing · Esc" : "Edit the file here · F4, save with Ctrl+S")))
-        .child(this.button("md-send", "Send to Claude", t, (_e, cx) => this.send(cx), false, "The file, with the selected lines, into the agent's prompt (Ctrl+Enter)"))
+        .child(this.button("md-send", `Send to ${agentWord(agentPane(file))}`, t, (_e, cx) => this.send(cx), false, "The file, with the selected lines, into the agent's prompt (Ctrl+Enter)"))
         .child(Popover.new("md-more").anchor("top_right").open(this.more)
           .on_open_change((open, cx) => { this.more = open; cx.notify(); })
           .trigger(this.button("md-more-button", "More ▾", t, null, this.more, "Copy, note, go to line, Back and Forward, recent files, close"))

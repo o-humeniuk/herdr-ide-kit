@@ -134,6 +134,16 @@ export function agentPane(file) {
 // The name a person knows an agent's terminal by.
 export const paneName = pane => pane?.name || spaces().flatMap(s => s.tabs).find(t => t.id === pane?.tab)?.name || pane?.title || "the agent";
 
+// "claude" or "codex": the agent in a pane (or an agent of agents()), from its own report or the program it runs. Null
+// for a terminal with neither.
+export function agentKind(pane) {
+  const what = `${pane?.app ?? ""} ${pane?.program?.key ?? ""}`;
+  return /codex/i.test(what) ? "codex" : /claude/i.test(what) ? "claude" : null;
+}
+export const AGENT = { claude: "Claude", codex: "Codex" };
+// What a button that sends to an agent calls it: its name when it is one the kit knows, else "agent".
+export const agentWord = pane => AGENT[agentKind(pane)] ?? (pane?.status ? pane.program?.name : null) ?? "agent";
+
 // Puts `make(cwd)` into the prompt of that terminal without sending it: shows the terminal and pastes. The text is
 // left on the clipboard too. `file` picks the agent working on it. Returns { text, pane }, { text, pane, blocked } when
 // the agent waits for an answer (a paste could answer its question: nothing is pasted, the text is on the clipboard),

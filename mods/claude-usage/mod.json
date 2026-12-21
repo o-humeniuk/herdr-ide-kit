@@ -1,6 +1,6 @@
 {
   "place": "none",
-  "title": "Claude usage",
+  "title": "Agent usage",
   "focusable": true,
   "overlay": {
     "kind": "dialog",
@@ -9,12 +9,12 @@
   },
   "palette": [
     {
-      "title": "Claude usage: limits and tokens",
+      "title": "Agent usage: limits and tokens",
       "command": "mod.open",
       "args": {
         "name": "claude-usage"
       },
-      "words": "claude usage limits tokens session week model effort"
+      "words": "claude codex usage limits tokens session week model effort"
     }
   ]
 }

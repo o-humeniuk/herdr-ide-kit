@@ -4,7 +4,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, panes, spaces, terminals, exec, readTextFile, home, run, props, closeOverlay, checking, theme } from "herdr";
-import { paneName } from "./open.js";
+import { paneName, agentKind } from "./open.js";
 import { notesKey, loadNotes } from "./notes.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
@@ -49,6 +49,8 @@ function runningOf(agent, background) {
   for (const t of tasks) kinds.set(t.type, (kinds.get(t.type) ?? 0) + 1);
   if (helpers.length) kinds.set("terminal", helpers.length);
   const n = tasks.length + helpers.length;
+  // Codex's hooks say nothing about what it leaves running: only its helper terminals are known.
+  if (!n && agentKind(agent) === "codex") return { text: "not reported", tip: "Codex does not tell what it leaves running; its helper terminals (hc run) would show here", any: false };
   if (!n) return { text: entry ? "nothing" : "no record", tip: entry ? `Nothing left running at ${clock(entry.at)}` : "No record: the turn hook keeps one at each turn's end", any: false };
   const word = (k, c) => `${c} ${k}${c === 1 ? "" : "s"}`;
   const text = kinds.size > 2 ? `${n} running` : [...kinds].map(([k, c]) => word(k, c)).join(" · ");

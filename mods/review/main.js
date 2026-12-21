@@ -3,8 +3,8 @@
 // space's Review tab and points it at the agent's folder, then closes.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, Editor, EditorState, TextView } from "gpui-base";
-import { exec, readTextFile, writeTextFile, appHome, home, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window } from "herdr";
-import { agentPane, sendToAgent, reference, openFile, paneName, navGo } from "./open.js";
+import { exec, readTextFile, writeTextFile, appHome, home, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window, knownAgents } from "herdr";
+import { agentPane, sendToAgent, reference, openFile, paneName, navGo, agentKind, agentWord, AGENT } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
 
@@ -15,14 +15,17 @@ const LIST = 340, FILE_ROW = 24, EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288f
 const BAR = 46, VIEWED_W = 86, MORE_W = 30, BAR_PAD = 10, REPO_BAR = 50;
 // The most diff lines a fresh reviewer gets; the files left over are named only.
 const REVIEW_LINES = 3000;
-// The models a review can run on (claude --model), as the Reviewer's view offers them.
+// Who a review can run on, as the Reviewer's view offers them: a Claude model (claude --model), or Codex with the model
+// and effort of its own configuration. Only those whose program is installed are shown.
 const REVIEWERS = { sonnet: { name: "Sonnet", tip: "Claude Sonnet: quick, and spares your plan's limits" },
-  opus: { name: "Opus", tip: "Claude Opus: looks deeper, uses more of your plan" }, fable: { name: "Fable", tip: "Claude Fable" } };
+  opus: { name: "Opus", tip: "Claude Opus: looks deeper, uses more of your plan" }, fable: { name: "Fable", tip: "Claude Fable" },
+  codex: { name: "Codex", tip: "Codex, with the model and effort set in it; uses your Codex plan" } };
 const reviewer = m => REVIEWERS[m]?.name ?? m;
 // /code-review's levels, cheapest first, and its findings' severities in the view.
 const CODE_LEVELS = { low: "Few findings, the surest ones; quickest", medium: "A balanced review", high: "More findings, some less certain",
   xhigh: "Many findings; takes longer", max: "Every finding it can make: starts many reviewer agents, the costliest" };
-const SEVERITY_COLOR = (t, sev) => sev === "important" ? t.ansi1 : sev === "pre_existing" || sev === "pre-existing" ? t.blocked : sev === "nit" ? t.dim : t.muted;
+// Codex names its findings P0 (the worst) to P3.
+const SEVERITY_COLOR = (t, sev) => sev === "important" || sev === "p0" || sev === "p1" ? t.ansi1 : sev === "pre_existing" || sev === "pre-existing" || sev === "p2" ? t.blocked : sev === "nit" || sev === "p3" ? t.dim : t.muted;
 const LEVEL_COLOR = (t, level) => level === "high" ? t.ansi1 : level === "medium" ? t.blocked : t.dim;
 const slash = p => p.replace(/\\/g, "/");
 // Files by folder, then name: each folder heads a list once.
@@ -30,7 +33,8 @@ const folderOf = p => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "";
 const byFolder = (a, b) => folderOf(a.path).localeCompare(folderOf(b.path)) || a.path.localeCompare(b.path);
 const thousands = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 // What Changes compares, each with the line under it in the compare menu ("turn" is kept for what 1.9.0 stored).
-const MODES = { session: "Claude's edits", turn: "Claude's edits", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit" };
+// "The agent's edits" gets its name where it is shown (compareLabel).
+const MODES = { session: "The agent's edits", turn: "The agent's edits", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit" };
 const MODE_TIPS = { session: "Every turn of its session", turn: "Every turn of its session",
   local: "What is not committed yet, new files included", branch: "Everything since the branch left its base",
   last: "The last commits and what is not committed", commit: "One commit, by hash or name" };
@@ -144,7 +148,7 @@ function mdParts(text) {
 
 // A terminal title without the marks Claude Code puts before it (✳, a spinner).
 const bare = t => String(t ?? "").replace(/^[^\p{L}\p{N}/]+/u, "").trim();
-// A plan file among the paths Claude wrote: under a plans/ folder, or a superpowers spec (as the turn hook finds them).
+// A plan file among the paths the agent wrote: under a plans/ folder, or a superpowers spec (as the turn hook finds them).
 const PLAN_FILE = /(^|\/)(plans|superpowers\/specs)\/([^/]+\/){0,3}[^/]+\.md$/i;
 // From one time to another, the second without its date on the same day.
 const span = (from, to) => `${when(from)}–${new Date(from).toDateString() === new Date(to).toDateString() ? clock(to) : when(to)}`;
@@ -198,13 +202,18 @@ export default class Review extends View {
       const input = this.baseInputs[m] = InputState.new({ placeholder: EMPTY[m] });
       input.on("submit", (_e, cx) => this.setBase(m, input.value().trim(), cx));
     }
-    this.noteInput = InputState.new({ placeholder: "Note for Claude, Enter saves" });
+    this.noteInput = InputState.new({ placeholder: "Note for the agent, Enter saves" });
     this.noteInput.on("submit", (_e, cx) => this.saveNote(cx));
     for (const input of [this.filter, ...Object.values(this.baseInputs), this.noteInput]) {
       input.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
       input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     }
+    // The programs a review can run with (null until known: then all are offered).
+    this.clis = null;
     if (checking()) return;
+    cx.spawn(async cx => {
+      try { this.clis = new Set((await knownAgents()).filter(a => a.installed).map(a => a.key)); cx.notify(); } catch { /* all are offered */ }
+    });
     this.handle.focus();
     // The space this tab belongs to, given by the launcher: a copy cannot see its own pane, and it reloads.
     const want = shared("review")?.want;
@@ -832,11 +841,24 @@ export default class Review extends View {
       .child(this.notesPanel(t));
   }
 
+  // Whose session the pages are about ("Claude" or "Codex"): sessions saved before 1.12.0 are Claude's.
+  who() { return AGENT[this.session?.[1]?.agent] ?? "Claude"; }
+  // The reviewers there are here, and the one a review runs on: the one picked, else the session's own agent's.
+  reviewers() {
+    const all = Object.keys(REVIEWERS).filter(m => !this.clis || this.clis.has(m === "codex" ? "codex" : "claude"));
+    return all.length ? all : Object.keys(REVIEWERS);
+  }
+  reviewModel() {
+    const all = this.reviewers(), own = this.session?.[1]?.agent === "codex" ? "codex" : "sonnet";
+    return all.includes(this.store.reviewModel) ? this.store.reviewModel : all.includes(own) ? own : all[0];
+  }
+
   notesPanel(t) {
+    const word = agentWord(this.root ? agentPane(this.root) : null), to = word === "agent" ? "the agent" : word;
     const notes = [...this.notes].sort((a, b) => a.path.localeCompare(b.path) || a.from - b.from);
     return v_flex().flex_none().max_h(260).border_t(1).border_color(t.border)
       .child(h_flex().h(32).flex_none().px(10).gap(6).items_center()
-        .child(div().flex_1().font_semibold().text_size(12.5).child(notes.length ? `Notes for Claude (${notes.length})` : "Notes for Claude"))
+        .child(div().flex_1().font_semibold().text_size(12.5).child(notes.length ? `Notes for ${to} (${notes.length})` : `Notes for ${to}`))
         .when(Boolean(this.sel), el => el.child(this.button("review-note-add", "Add note", t, (_e, cx) => this.startNote(cx), false, "A note on the selected lines (N)")))
         .when(!notes.length && this.sentCount > 0, el => el.child(this.button("review-restore", "Restore sent", t, (_e, cx) => this.restoreSent(cx), false, "Bring back the notes sent last")))
         .when(notes.length > 0, el => el.child(this.button("review-send", "Send review", t, (_e, cx) => this.sendReview(cx), false, "Put the notes into the agent's prompt, without sending it", true))))
@@ -854,7 +876,7 @@ export default class Review extends View {
             .child(this.button(`review-del-${n.id}`, "✕", t, (_e, cx) => this.removeNote(n.id, cx), false, "Delete this note")))
           .child(div().text_size(12).text_color(t.foreground).child(n.text))))))
       .when(!notes.length, el => el.child(div().px(10).pb(8).text_size(11.5).text_color(t.dim)
-        .child("Click a line in the diff (Shift+click the last) and press N. Send review puts all notes into Claude's prompt.")));
+        .child(`Click a line in the diff (Shift+click the last) and press N. Send review puts all notes into ${to}'s prompt.`)));
   }
 
   diffPanel(t, dark) {
@@ -1009,7 +1031,7 @@ export default class Review extends View {
   askReview(cx) {
     const got = this.session, sv = this.sessionView;
     if (!got || !sv || this.reviewing || this.on) return;
-    const [id, s] = got, model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet";
+    const [id, s] = got, model = this.reviewModel();
     this.reviewing = { at: Date.now(), model }; this.reviewError = null; cx.notify();
     cx.spawn(async cx => {
       try {
@@ -1088,7 +1110,7 @@ export default class Review extends View {
   runCodeReview(cx) {
     const id = this.session?.[0];
     if (!id || !this.root || this.on || this.codeStarting || this.codeReview?.running) return;
-    const model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet", level = CODE_LEVELS[this.store.codeLevel] ? this.store.codeLevel : "medium";
+    const model = this.reviewModel(), level = CODE_LEVELS[this.store.codeLevel] ? this.store.codeLevel : "medium";
     this.codeStarting = true; cx.notify();
     cx.spawn(async cx => {
       try {
@@ -1097,7 +1119,7 @@ export default class Review extends View {
         const python = window()?.platform === "windows" ? "python" : "python3";
         const r = await exec(python, ["-I", `${slash(appHome())}/mods/review/reviewer.py`, "--detach", req], { timeout: 30000 });
         if (r.code !== 0) throw new Error(r.stderr.trim() || "the review did not start");
-      } catch (e) { this.note(`No /code-review: ${String(e?.message ?? e)}`, cx); }
+      } catch (e) { this.note(`No code review: ${String(e?.message ?? e)}`, cx); }
       finally { this.codeStarting = false; await this.readCodeReview(); cx.notify(); }
     });
   }
@@ -1128,7 +1150,7 @@ export default class Review extends View {
     if (this.scope?.mode === "session" && this.turnPick === null && this.files.some(f => f.path === path)) return this.pick(path, cx);
     this.wantPath = path; this.compareSession(cx);
   }
-  compareLabel(mode) { return mode === "session" ? (this.turnPick === null ? "Claude's edits" : `Turn ${this.turnPick + 1}`) : MODES[mode] ?? mode; }
+  compareLabel(mode) { return mode === "session" ? (this.turnPick === null ? `${this.who()}'s edits` : `Turn ${this.turnPick + 1}`) : MODES[mode] ?? mode; }
 
   dropdown(id, label, t, open, tip) {
     return h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(6).border_1().border_color(t.input).cursor_pointer()
@@ -1454,7 +1476,7 @@ export default class Review extends View {
     return agents().find(a => a.address === s.terminal || a.address.endsWith(`/${s.terminal}`)) ?? null;
   }
 
-  // A session's name: its own /rename, else its running agent's name, else Claude's title for it, else its first
+  // A session's name: its own /rename (in Codex the thread's name), else its running agent's name, else Claude's title for it, else its first
   // prompt, else "New session" with when it began. A name /clear carried over from the session before is none of
   // these: Claude Code writes it into the new session again and again, and the terminal keeps showing it.
   nameOf(s) {
@@ -1510,7 +1532,7 @@ export default class Review extends View {
   overview(t) {
     if (!this.session) return v_flex().flex_1().p(24).gap(8).text_size(12.5).text_color(t.dim)
       .child(div().text_size(16).text_color(t.foreground).child("No agent session saved here yet"))
-      .child(div().child("The kit's turn hook saves one as Claude works in this repository. Until then Changes shows what is not committed."));
+      .child(div().child("The kit's turn hook saves one as Claude or Codex works in this repository. Until then Changes shows what is not committed."));
     const [id, s] = this.session, sv = this.sessionView, st = sv?.stats, svFiles = sv?.files ?? [];
     const root = (this.root ?? "").replace(/\\/g, "/"), a = this.agentOf(s);
     const status = a ? ({ working: "Working", blocked: "Waits for your answer", done: "Done", idle: "Idle" }[a.status] ?? a.status) : "Not running";
@@ -1535,7 +1557,7 @@ export default class Review extends View {
     const listed = new Set([...svFiles.map(x => slash(this.absOfPath(x.path))), ...plans].map(p => p.toLowerCase()));
     const unseen = sv ? (s.edits ?? []).filter(p => roots.some(r => p.toLowerCase().startsWith(r)) && !listed.has(p.toLowerCase())).reverse() : [];
     const groups = (sv?.groups ?? []).filter(g => g.files.length);
-    const ai = this.aiReview?.session === id ? this.aiReview : null, model = REVIEWERS[this.store.reviewModel] ? this.store.reviewModel : "sonnet";
+    const ai = this.aiReview?.session === id ? this.aiReview : null, model = this.reviewModel(), who = this.who(), byCodex = model === "codex";
     const reviewing = Boolean(this.reviewing) || Boolean(ai?.running && Date.now() - ai.at < 600000), since = ai ? turns.length - (ai.turns ?? turns.length) : 0;
     const code = this.codeReview?.session === id ? this.codeReview : null, findings = code?.findings ?? [];
     const level = CODE_LEVELS[this.store.codeLevel] ? this.store.codeLevel : "medium", codeRunning = this.codeStarting || Boolean(code?.running);
@@ -1560,12 +1582,12 @@ export default class Review extends View {
       .when(plans.length > 0, el => el.child(section("Plan", div().text_size(11.5).text_color(t.dim).child("the specs, plans and task ledgers it wrote or read")))
         .child(card().children(plans.slice(0, 6).map((p, i) => line(`ov-plan-${i}`, /superpowers\/specs\//i.test(p) ? "spec" : /\/\.superpowers\/sdd\//i.test(p) ? "tasks" : "plan",
           p.split("/").pop(), rel(p).split("/").slice(0, -1).join("/"), cx => { this.planPick = p; this.setPage("plan", cx); })))))
-      // What changed: the numbers, the files, and what Claude wrote outside the repository.
+      // What changed: the numbers, the files, and what the agent wrote outside the repository.
       .child(section("Changes", st?.files ? h_flex().gap(6).text_size(12.5).when(st.add > 0, el => el.child(div().text_color(t.ansi2).child(`+${st.add}`))).when(st.del > 0, el => el.child(div().text_color(t.ansi1).child(`−${st.del}`))) : null))
       .child(card()
         .when(!svFiles.length, el => el.child(div().p(6).text_size(12.5).text_color(t.dim)
           .child(!sv ? "Reading the changes…" : sv.gone ? "Its saved work trees are gone from git (cleaned up)"
-            : unseen.length ? "No change git tracks: what Claude wrote here is below" : "No files changed in this repository")))
+            : unseen.length ? `No change git tracks: what ${who} wrote here is below` : "No files changed in this repository")))
         // Several repositories: each under its name and branch.
         .children((groups.length > 1 ? groups : [{ files: svFiles }]).flatMap(g => [
           ...(groups.length > 1 ? [h_flex().id(`ov-repo-${g.i}`).h(26).flex_none().px(8).gap(8).items_center().mt(g.i ? 6 : 0)
@@ -1577,19 +1599,19 @@ export default class Review extends View {
           cx => { this.setPage("changes", cx); this.compareSession(cx); }, t.accent))))
       // The turn under way is saved when it ends: until then its changes are not here.
       .when(a?.status === "working", el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("The turn under way shows here when it ends")))
-      .when(unseen.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Written by Claude here, not in git's changes: ignored by git, or back as it was"))
+      .when(unseen.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child(`Written by ${who} here, not in git's changes: ignored by git, or back as it was`))
         .child(card().children(unseen.slice(0, 10).map((p, i) => line(`ov-unseen-${i}`, "", rel(p), null, () => openFile(p, null, null))))))
-      .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child("Also written by Claude, outside this repository"))
+      .when(outside.length > 0, el => el.child(div().text_size(12).text_color(t.dim).mt(2).child(`Also written by ${who}, outside this repository`))
         .child(card().children(outside.slice(0, 10).map((p, i) => line(`ov-out-${i}`, "", p, null, () => openFile(p, null, null))))))
       // Two reviews on request, on the model chosen here: a fresh Claude on the diff, or Claude Code's own /code-review.
       .child(section("Reviewer's view", h_flex().gap(4).items_center()
-        .children(Object.entries(REVIEWERS).map(([m, r]) => this.button(`review-ai-model-${m}`, r.name, t, (_e, _cx) => { this.store.reviewModel = m; this.save(); }, model === m, r.tip)))))
+        .children(this.reviewers().map(m => this.button(`review-ai-model-${m}`, REVIEWERS[m].name, t, (_e, _cx) => { this.store.reviewModel = m; this.save(); }, model === m, REVIEWERS[m].tip)))))
       .child(v_flex().id("review-ai").p(10).gap(8).rounded(8).border_1().border_color(t.border).text_size(12.5)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_none().font_medium().child("Quick review"))
-          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child("a fresh Claude reads the diff, the goal and the prompts, with no tools"))
+          .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(byCodex ? "a fresh Codex reads the diff, the goal and the prompts, read only" : "a fresh Claude reads the diff, the goal and the prompts, with no tools"))
           .child(this.button("review-ai-ask", reviewing ? "Reviewing…" : ai ? "Ask again" : "Ask for a review", t, (_e, cx) => this.askReview(cx), false,
-            "A fresh Claude, not the agent, says what is risky and what to check. Uses your plan.", !reviewing && !this.on)))
+            `A fresh ${byCodex ? "Codex" : "Claude"}, not the agent, says what is risky and what to check. Uses your plan.`, !reviewing && !this.on)))
         .when(reviewing, el => el.child(div().text_color(t.muted).child(`Reviewing with ${reviewer(this.reviewing?.model ?? ai?.model)}, started ${when(this.reviewing?.at ?? ai.at)}: a minute or so.`)))
         .when(!reviewing && Boolean(this.reviewError || ai?.error), el => el.child(div().text_color(t.ansi1).child(`No review: ${this.reviewError || ai.error}`)))
         .when(!reviewing && !ai && !this.reviewError && Boolean(this.on), el => el.child(div().text_color(t.dim).child("On this computer only for now.")))
@@ -1606,15 +1628,16 @@ export default class Review extends View {
           .when((ai?.files?.length ?? 0) > 0, el => el.child(this.button("review-ai-notes", "Add as notes", t, (_e, cx) => this.aiNotes(cx), false, "Make review notes of its points, for Send review"))))))
       .child(v_flex().id("review-code").p(10).gap(8).rounded(8).border_1().border_color(t.border).text_size(12.5)
         .child(h_flex().gap(4).items_center()
-          .child(div().flex_none().font_medium().mr(6).child("/code-review"))
-          .children(Object.entries(CODE_LEVELS).map(([l, tip]) => this.button(`review-code-${l}`, l, t, (_e, _cx) => { this.store.codeLevel = l; this.save(); }, level === l, tip)))
+          .child(div().flex_none().font_medium().mr(6).child(byCodex ? "codex review" : "/code-review"))
+          // Codex's review has no levels: it looks as hard as its own effort says.
+          .children(byCodex ? [] : Object.entries(CODE_LEVELS).map(([l, tip]) => this.button(`review-code-${l}`, l, t, (_e, _cx) => { this.store.codeLevel = l; this.save(); }, level === l, tip)))
           .child(div().flex_1())
-          .child(this.button("review-code-run", codeRunning ? "Reviewing…" : code?.done ? "Run again" : "Run /code-review", t, (_e, cx) => this.runCodeReview(cx), false,
-            "Claude Code's own review, in the agent's repository: the branch against origin/HEAD and what is not committed. Read only; uses your plan, more at a higher level.", !codeRunning && !this.on)))
-        .when(codeRunning, el => el.child(div().text_color(t.muted).child(`Running /code-review ${code?.level ?? level} with ${reviewer(code?.model ?? model)}${code?.at ? `, started ${when(code.at)}` : ""}. A high or max review can take many minutes; it goes on if this tab closes.`)))
+          .child(this.button("review-code-run", codeRunning ? "Reviewing…" : code?.done ? "Run again" : byCodex ? "Run codex review" : "Run /code-review", t, (_e, cx) => this.runCodeReview(cx), false,
+            `${byCodex ? "Codex" : "Claude Code"}'s own review, in the agent's repository: the branch against origin/HEAD and what is not committed. Read only; uses your plan${byCodex ? "" : ", more at a higher level"}.`, !codeRunning && !this.on)))
+        .when(codeRunning, el => el.child(div().text_color(t.muted).child(`Running ${(code?.model ?? model) === "codex" ? "codex review" : `/code-review ${code?.level ?? level} with ${reviewer(code?.model ?? model)}`}${code?.at ? `, started ${when(code.at)}` : ""}. A thorough review can take many minutes; it goes on if this tab closes.`)))
         .when(!codeRunning && Boolean(code?.error), el => el.child(div().text_color(t.ansi1).child(`No review: ${code.error}`)))
         .when(!codeRunning && !code, el => el.child(div().text_color(t.dim)
-          .child(this.on ? "On this computer only for now." : "Claude Code's own review in the repository, with your settings: the branch against origin/HEAD and what is not committed. It can read files and run git, not change them. The level sets how hard it looks, and how long and how much of your plan it takes.")))
+          .child(this.on ? "On this computer only for now." : byCodex ? "Codex's own review in the repository, with your settings: the branch against origin/HEAD and what is not committed. It can read files and run git, not change them." : "Claude Code's own review in the repository, with your settings: the branch against origin/HEAD and what is not committed. It can read files and run git, not change them. The level sets how hard it looks, and how long and how much of your plan it takes.")))
         .when(!codeRunning && Boolean(code?.done) && !code?.error, el => el
           .child(div().child(findings.length ? `${findings.length} finding${findings.length === 1 ? "" : "s"}` : "No findings"))
           .children(findings.map((x, i) => v_flex().id(`code-finding-${i}`).px(6).py(4).gap(2).rounded(5)
@@ -1625,7 +1648,7 @@ export default class Review extends View {
             .child(div().text_color(t.muted).child(x.text))))
           .when(!findings.length && Boolean(code.text), el => el.child(div().text_color(t.muted).child(code.text)))
           .child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim)
-            .child(div().flex_1().child(`Ran ${when(code.at)} · ${code.level} · ${reviewer(code.model)}`))
+            .child(div().flex_1().child(`Ran ${when(code.at)}${code.model === "codex" ? "" : ` · ${code.level}`} · ${reviewer(code.model)}`))
             .when(findings.length > 0, el => el.child(this.button("review-code-notes", "Add as notes", t, (_e, cx) => this.codeNotes(cx), false, "Make review notes of its findings, for Send review"))))))
       // The riskiest of the session's files, with why: where to look first.
       .when(risky.length > 0, el => el.child(section("Where to look first", div().text_size(11.5).text_color(t.dim).child("from the paths and sizes alone")))
@@ -1636,17 +1659,18 @@ export default class Review extends View {
       .child(card().children(turns.map((_, i) => turns.length - 1 - i).map(i => line(`ov-turn-${i}`, `#${i + 1}`,
         `${when(turns[i].at)}   ${turns[i].prompt || "(no prompt saved)"}`, files(turnFiles(turns[i])),
         cx => { this.setPage("changes", cx); this.compareTurn(i, cx); }))))
-      // What ran beside the agent, as its last turn ended.
-      .child(section("In the background", s.background ? div().text_size(11.5).text_color(t.dim).child(`as of ${when(s.background.at)}`) : null))
+      // What ran beside the agent, as its last turn ended. Codex does not tell.
+      .when(s.agent !== "codex", el => el.child(section("In the background", s.background ? div().text_size(11.5).text_color(t.dim).child(`as of ${when(s.background.at)}`) : null))
       .child(card()
         .when(!tasks.length, el => el.child(div().p(6).text_size(12.5).text_color(t.dim).child(s.background ? "Nothing ran beside it" : "Not known yet: the hook notes it at the end of a turn")))
         .when(tasks.length > 0, el => el.child(div().px(8).py(2).text_size(12).text_color(t.dim).child(`${running} running · ${tasks.length - running} finished`)))
         .children(tasks.map((x, i) => line(`ov-task-${i}`, x.type === "shell" ? ">_" : x.type === "subagent" ? "◆" : "•", x.what || x.type,
           x.status === "running" || x.status === "pending" ? "running" : x.status === "completed" || x.status === "done" ? "done" : x.status || "", null,
-          x.status === "running" || x.status === "pending" ? t.foreground : t.muted))))
+          x.status === "running" || x.status === "pending" ? t.foreground : t.muted)))))
       // The session itself.
       .child(section("Session"))
       .child(card().px(10)
+        .child(fact("Agent", s.agent === "codex" ? "Codex" : "Claude Code"))
         .child(fact("Runs on", this.on ? this.on : "This computer"))
         .child(fact("Folder", this.root ?? ""))
         .when(Boolean(this.branch), el => el.child(fact("Branch", this.branch)))
@@ -1784,7 +1808,7 @@ export default class Review extends View {
         { op: "-" }, { op: "here", label: "Back to the agent's folder", tip: "Review the repository this space's agent works in" }];
     } else if (kind === "compare") {
       const s = this.session?.[1], turns = s?.turns ?? [];
-      rows = [...(s ? [{ op: "cmp:session", label: "Claude's edits", tip: `Every turn of the session (${turns.length})`, on: mode === "session" && this.turnPick === null },
+      rows = [...(s ? [{ op: "cmp:session", label: `${this.who()}'s edits`, tip: `Every turn of the session (${turns.length})`, on: mode === "session" && this.turnPick === null },
           ...turns.map((_, i) => turns.length - 1 - i).slice(0, 8).map(i => ({ op: `cmp:turn:${i}`, label: `Turn ${i + 1} · ${when(turns[i].at)}`,
             tip: turns[i].prompt || "(no prompt saved)", on: mode === "session" && this.turnPick === i })),
           { op: "-" }] : [{ op: "#", label: "No agent session here yet" }]),

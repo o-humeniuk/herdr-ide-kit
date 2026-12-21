@@ -9,7 +9,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { exec, theme, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window, watchFolder } from "herdr";
-import { agentPane, sendToAgent, paneName, navGo } from "./open.js";
+import { agentPane, sendToAgent, paneName, navGo, agentWord } from "./open.js";
 
 // --literal-pathspecs: a folder or file shown alone is a path as it is, never a pattern ("[id].tsx").
 const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
@@ -37,7 +37,7 @@ function parseLog(out) {
     if (f.length < 6 || !/^[0-9a-f]{40,64}$/.test(f[0])) continue;
     const trailers = f[6] ?? "";
     rows.push({ hash: f[0], parents: f[1] ? f[1].split(" ") : [], author: f[2], at: +f[3] * 1000, refs: refsOf(f[4]), subject: f[5],
-      claude: /claude|anthropic/i.test(trailers) });
+      by: /claude|anthropic/i.test(trailers) ? "Claude" : /codex|openai/i.test(trailers) ? "Codex" : null });
   }
   return rows;
 }
@@ -485,7 +485,7 @@ export default class History extends View {
     const picked = i === this.at, merge = c.parents.length > 1, many = listW && listW < PILLS_W ? 1 : 3, refs = c.refs.slice(0, many);
     return h_flex().h(ROW).px(8).gap(8).items_center().rounded(5).text_size(12.5)
       .when(picked, el => el.bg(t.selected)).when(picked && cursor, el => el.border_1().border_color(t.accent))
-      .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(c.claude ? "✦" : ""))
+      .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(c.by ? "✦" : ""))
       .child(div().w(58).flex_none().text_size(11.5).text_color(picked ? t.foreground : t.dim).child(short(c.hash)))
       .children(refs.map(r => this.pill(r, t)))
       .when(c.refs.length > many, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`+${c.refs.length - many}`)))
@@ -535,7 +535,7 @@ export default class History extends View {
         .child(div().text_size(11.5).text_color(t.dim).child(`${c.hash}`))
         .child(div().text_size(11.5).text_color(t.muted).child(`${c.author}${d?.email ? ` <${d.email}>` : ""} · ${when(c.at)}`))
         .when(Boolean(d && d.committer && d.committer !== c.author), el => el.child(div().text_size(11.5).text_color(t.dim).child(`Committed by ${d.committer}, ${when(d.committed)}`)))
-        .when(c.claude, el => el.child(div().text_size(11.5).text_color(t.accent).child("✦ Co-authored by Claude")))
+        .when(Boolean(c.by), el => el.child(div().text_size(11.5).text_color(t.accent).child(`✦ Co-authored by ${c.by}`)))
         .when(c.parents.length > 0, el => el.child(h_flex().gap(4).items_center().text_size(11.5).text_color(t.dim)
           .child(c.parents.length > 1 ? "Merge of" : "Parent")
           .children(c.parents.map((h, k) => div().id(`history-parent-${k}`).px(3).rounded(4).cursor_pointer().text_color(t.accent).hover(s => s.bg(t.hover))
@@ -545,7 +545,7 @@ export default class History extends View {
         .child(h_flex().gap(4).pt(4)
           .child(this.button("history-review", "Review", t, () => this.review(c), false, "Its diff in Review's Commit mode, with notes (Enter or F4)"))
           .child(this.button("history-copy", "Copy hash", t, (_e, cx) => this.copy(c, cx), false, "Copy the full hash (Ctrl+C)"))
-          .child(this.button("history-send", "Send to Claude", t, (_e, cx) => this.send(c, cx), false, "Puts the hash and subject into the agent's prompt, not sent"))))
+          .child(this.button("history-send", `Send to ${agentWord(agentPane(this.root))}`, t, (_e, cx) => this.send(c, cx), false, "Puts the hash and subject into the agent's prompt, not sent"))))
       .when(Boolean(body), el => el.child(div().id("history-body").flex_none().max_h(180).overflow_y_scroll().px(12).py(8).border_b(1).border_color(t.border)
         .text_size(12).text_color(t.muted).child(body)))
       .child(div().flex_none().px(12).py(5).text_size(11.5).text_color(t.dim).child(!d ? "Reading the files…" : files.length === 1 ? "1 file · click it for its diff in Review" : `${files.length} files · click one for its diff in Review`))

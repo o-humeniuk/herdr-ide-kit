@@ -1,4 +1,4 @@
-// The palette's "Send terminal output to Claude": the rows selected in the focused terminal go into the prompt of the
+// The palette's "Send terminal output to the agent": the rows selected in the focused terminal go into the prompt of the
 // space's agent, in a fenced block, without submitting it. With nothing selected, a line that tells the agent how to
 // read the terminal itself (`hc read`, which is on the PATH of Herdr's terminals).
 import { View, div } from "gpui-kit";

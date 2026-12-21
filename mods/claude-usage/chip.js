@@ -1,19 +1,26 @@
-// Claude Code's plan limits as a chip for the tab row, left of the Files button: the model and effort of the session
-// in front, and the 5-hour and 7-day limits, each a small bar running from green to red. A click opens the details.
+// The plan limits of the agent in front (Claude Code or Codex) as a chip for the tab row, left of the Files button: its
+// icon, and the 5-hour and 7-day limits, each a small bar running from green to red. The model and effort of its session
+// are in the tooltip. A click opens the details.
 // Shared by the claude-usage mod and the tab row: the kit copies this file into its copy of the tab row.
-import { div } from "gpui-kit";
+import { div, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { readTextFile, watchFolder, home, run, checking, focused } from "herdr";
+import { readTextFile, watchFolder, home, run, checking, focused, panes } from "herdr";
 
 export const DIR = () => `${home()}/.claude/run/herdr-usage`;
 const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-// What the status line saved last. Module state: every copy of the view shows the same.
-let status = null;
-export const usageStatus = () => status;
-export function usageSet(value) { status = value; }
+// What was saved last per agent: Claude Code's by its status line command, Codex's by the turn hook, in one form. Module
+// state: every copy of the view shows the same.
+export const AGENTS = { claude: { name: "Claude", full: "Claude Code", file: "status.json", tokens: "usage.json", icon: "icons/claude.svg" },
+  codex: { name: "Codex", full: "Codex", file: "codex.json", tokens: "codex-usage.json", icon: "icons/codex.svg" } };
+const status = { claude: null, codex: null };
+export const usageStatus = agent => status[agent];
 export async function readJson(name) {
   try { return JSON.parse(await readTextFile(`${DIR()}/${name}`) ?? "null"); } catch { return null; }
+}
+
+export async function usageRead() {
+  for (const agent of Object.keys(AGENTS)) status[agent] = await readJson(AGENTS[agent].file) ?? status[agent];
 }
 
 // Keeps the status fresh for the view that called it: on every change of the folder, and once a minute for the clock.
@@ -21,7 +28,7 @@ export function usageStart(cx) {
   if (checking()) return;
   cx.spawn(async cx => {
     for (;;) {
-      status = await readJson("status.json") ?? status;
+      await usageRead();
       cx.notify();
       try { await watchFolder(DIR()); } catch { await cx.sleep(15000); }
     }
@@ -43,11 +50,22 @@ function limit(w) {
   const reset = typeof w.resets_at === "number" && w.resets_at > 0 ? w.resets_at : null;
   return reset !== null && reset * 1000 <= Date.now() ? { pct: 0, reset: null } : { pct: Math.max(0, Math.min(100, w.used_percentage)), reset };
 }
-export const limits = (s = status) => ({ five: limit(s?.rate_limits?.five_hour), seven: limit(s?.rate_limits?.seven_day), at: s?.at ?? null });
+export const limits = agent => { const s = status[agent]; return { five: limit(s?.rate_limits?.five_hour), seven: limit(s?.rate_limits?.seven_day), at: s?.at ?? null }; };
 
-// The session to name: the latest one working in the focused terminal's folder, else the latest of all.
-export function session(s = status) {
-  const list = Object.values(s?.sessions ?? {}).filter(x => x && typeof x.at === "number");
+export const kindOf = pane => { const what = `${pane?.app ?? ""} ${pane?.program?.key ?? ""}`; return /codex/i.test(what) ? "codex" : /claude/i.test(what) ? "claude" : null; };
+// The agent whose limits show: the one in the focused terminal, else the one of the session named below, else the one
+// that reported last.
+export function frontAgent() {
+  let kind = null;
+  try { const at = focused()?.terminal; kind = at ? kindOf(panes().find(p => p.terminal === at)) : null; } catch { }
+  return kind ?? session()?.agent ?? ((status.codex?.at ?? 0) > (status.claude?.at ?? 0) ? "codex" : "claude");
+}
+
+// The session to name (of one agent, or of all): the latest one working in the focused terminal's folder, else the
+// latest of all.
+export function session(agent = null) {
+  const list = Object.keys(AGENTS).filter(a => !agent || a === agent)
+    .flatMap(a => Object.values(status[a]?.sessions ?? {}).map(x => x && { ...x, agent: a })).filter(x => x && typeof x.at === "number");
   if (!list.length) return null;
   const norm = p => (p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
   let cwd = "", terminal = null;
@@ -85,30 +103,30 @@ export function bar(pct, cells, width, height, t) {
     .children(Array.from({ length: cells }, (_x, i) => piece(i)));
 }
 
-// The chip's widths, widest first: with the model, the two bars alone, the two numbers alone.
-const FULL = 318, BARS = 190, NUMBERS = 116;
+// The chip's widths, widest first: with the two bars, with the two numbers alone. The agent's icon is in both.
+const BARS = 216, NUMBERS = 142;
 // The widest chip that fits into `room` px, 0 for none.
 export function usageWidth(room) {
-  return room >= FULL ? FULL : room >= BARS ? BARS : room >= NUMBERS ? NUMBERS : 0;
+  return room >= BARS ? BARS : room >= NUMBERS ? NUMBERS : 0;
 }
 
-function hint(five, seven, one) {
+function hint(agent, five, seven, one) {
   const part = (name, w) => w ? `${name} ${pctText(w.pct)}${w.reset ? `, resets in ${left(w.reset)} (${clock(w.reset)})` : ""}` : `${name}: no data`;
-  if (!five && !seven) return "Claude usage: no data yet. Send a message in a Claude Code session.";
-  return [sessionText(one), part("5-hour", five), part("7 days", seven)].filter(Boolean).join("  ·  ");
+  if (!five && !seven) return `${AGENTS[agent].name} usage: no limits yet. They come with a reply in a ${AGENTS[agent].full} session.${one ? `  ·  ${sessionText(one)}` : ""}`;
+  return [AGENTS[agent].name, sessionText(one), part("5-hour", five), part("7 days", seven)].filter(Boolean).join("  ·  ");
 }
 
 // `width` is one of usageWidth's; `stop` keeps a press from dragging the window.
 export function usageChip(width, t, stop) {
-  const { five, seven } = limits(), one = session();
+  const agent = frontAgent(), { five, seven } = limits(agent), one = session(agent);
   const meter = (label, w) => h_flex().flex_none().gap(5).items_center()
     .child(div().flex_none().text_size(10.5).text_color(t.dim).child(label))
     .when(width >= BARS, el => el.child(w ? bar(w.pct, 10, 40, 5, t) : div().w(40).flex_none().h(5).rounded(1).bg(t.border)))
     .child(div().w(30).flex_none().text_size(11.5).font_medium().text_color(w ? heat(w.pct / 100) : t.dim).child(w ? pctText(w.pct) : "–"));
   return h_flex().id("claude-usage-chip").h(28).w(width - 8).mr(8).px(8).gap(10).flex_none().items_center().justify_end().rounded(7).cursor_pointer()
-    .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover)).tooltip(hint(five, seven, one))
+    .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover)).tooltip(hint(agent, five, seven, one))
     .on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "claude-usage" }))
-    .when(width >= FULL && Boolean(sessionText(one)), el => el.child(div().flex_1().min_w(0).truncate().text_right().child(sessionText(one))))
+    .child(image(AGENTS[agent].icon).size(16).flex_none())
     .child(meter("5h", five))
     .child(meter("7d", seven));
 }

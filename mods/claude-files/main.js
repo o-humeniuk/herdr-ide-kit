@@ -4,7 +4,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand, layout } from "herdr";
-import { openFile, reference, sendToAgent, paneName } from "./open.js";
+import { openFile, reference, sendToAgent, paneName, agentPane, agentWord } from "./open.js";
 import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -1035,7 +1035,7 @@ export default class Files extends View {
     const groups = [
       [item.root ? ["fold", item.shut ? "Expand" : "Collapse"] : dir ? ["toggle", item.open ? "Collapse" : "Expand"] : ["open", "Open"]],
       [["copy", "Copy path"], path && ["copy-relative", "Copy relative path"], here && ["copy-item", dir ? "Copy the folder itself" : "Copy the file itself"]],
-      [here && ["send", "Send to Claude"]],
+      [here && ["send", `Send to ${agentWord(agentPane(abs))}`]],
       // The search dialogs, on this folder and what is under it.
       dir ? [["find-file", "Find file here"], ["find-text", "Find in files here"]] : [],
       [here && ["reveal", labels()], ["terminal", "Open terminal here"]],
