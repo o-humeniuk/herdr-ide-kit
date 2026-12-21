@@ -23,21 +23,22 @@ TESTED = "herdr-app 0.1.21, Windows 11"
 MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame", "send-output", "agents-overview", "history"]
 # The dialogs: never a panel of the layout.
 DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame", "send-output", "agents-overview", "history")
-# The usage chip sits in the tab row, and a working agent's moving icon there, in the sidebar and in the pane header.
-# Those three are Herdr's own mods: the kit makes copies of them, with these text patches.
+# The usage chip sits in the tab row, where a working agent's icon fades and comes back; in the sidebar the icon plays
+# small acts, and the pane header says less. Those three are Herdr's own mods: the kit makes copies of them, with these
+# text patches.
 TABS_COPY = "ide-tabs"
 TABS_PATCHES = [
     ('} from "./sidebar.js";\n',
-     '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\nimport { working, workingStart } from "./working.js";\n'),
-    # A working agent's icon plays, and the circle stays only where there is no icon.
+     '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\nimport { breathing } from "./working.js";\n'),
+    # A working agent's icon fades and comes back, and the circle stays only where there is no icon.
     ('el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))',
-     'el.child(tab.status === "working" ? working(program, t, t.muted) : program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))'),
+     'el.child(tab.status === "working" ? breathing(program, t, t.muted) : program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))'),
     ('.child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))',
-     '.child(c.status === "working" ? working(program, t, ink, squeeze) : program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))'),
+     '.child(c.status === "working" ? breathing(program, t, ink) : program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))'),
     ('.when(tab.status === "working", el', '.when(tab.status === "working" && !program?.icon, el'),
     ('.when(!squeeze && c.status === "working", el', '.when(!squeeze && c.status === "working" && !program?.icon, el'),
     ('    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n  }\n',
-     '    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n    usageStart(cx);\n    workingStart(cx);\n  }\n'),
+     '    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n    usageStart(cx);\n  }\n'),
     ('    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;\n',
      '    // The usage chip gets what the tabs and the panel buttons leave: it drops its bars, then goes itself,\n'
      '    // before a tab has to be hidden. The tabs as measured last; one not measured yet counts 120 px.\n'
@@ -63,17 +64,22 @@ SIDE_PATCHES = [
      'el.child(((lead) => lead ? working(lead, t, null, true) : mark(t, top, true))(top === "working" && members.find(m => m.agent.status === top && m.agent.program?.icon)?.agent.program))'),
     ('.child(appIcon(a.program, 15, t) ??', '.child((a.status === "working" && a.program?.icon ? working(a.program, t, null, true) : appIcon(a.program, 15, t)) ??'),
 ]
+# Right under the tab, which shows the agent's icon and title: an agent alone in its tab gets its folder and branch only.
+# In a split tab each pane keeps its icon and name, and a still dot says which one works.
 PANE_PATCHES = [
-    ('import { h_flex } from "gpui-base";\n', 'import { h_flex } from "gpui-base";\nimport { breathing } from "./working.js";\n'),
-    ('const pic = icon(p.program, 14, p.focused ? t.foreground : t.dim);',
-     'const ink = p.focused ? t.foreground : t.dim;\n    const pic = p.status === "working" && p.program?.icon ? breathing(p.program, t, ink) : icon(p.program, 14, ink);'),
-    ('.when(st === "working", el', '.when(st === "working" && !p.program?.icon, el'),
+    ('    const st = p.status;\n',
+     '    const st = p.status;\n    const alone = Boolean(p.program?.agent) && !p.name && all.filter(o => o.tab === p.tab).length === 1;\n'),
+    ('.when(Boolean(pic), (el) =>', '.when(Boolean(pic) && !alone, (el) =>'),
+    ('.child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name))',
+     '.when(!alone, el => el.child(div().flex_none().truncate().max_w(260).font_medium().text_color(p.focused ? t.foreground : t.muted).child(name)))'),
+    ('.when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))',
+     '.when(st === "working" && !alone, el => el.child(div().size(7).flex_none().rounded(4).bg(t.working)))'),
 ]
 # The copy: (Herdr's mod, the file patched, the patches, the kit's files put in, what it is, what the copy adds)
 COPIES = {
-    TABS_COPY: ("sheet-tabs", "main.js", TABS_PATCHES, ("chip.js", "style.js", "working.js"), "tab row", "the usage chip and the moving icon"),
+    TABS_COPY: ("sheet-tabs", "main.js", TABS_PATCHES, ("chip.js", "style.js", "working.js"), "tab row", "the usage chip and the fading icon of a working agent"),
     "ide-side": ("sheet-side", "agents.js", SIDE_PATCHES, ("working.js",), "sidebar", "the moving icon of a working agent"),
-    "ide-pane": ("sheet-pane", "main.js", PANE_PATCHES, ("working.js",), "pane header", "the breathing icon of a working agent"),
+    "ide-pane": ("sheet-pane", "main.js", PANE_PATCHES, (), "pane header", "less in it: the folder and branch of an agent alone in its tab"),
 }
 # Claude Code's status line command: it saves the plan limits, the model and the effort for the chip.
 STATUSLINE = "herdr-usage-statusline.py"
@@ -916,7 +922,7 @@ def main():
     parser.add_argument("--no-hook", action="store_true", help="leave the agents' hooks alone (no marks on new and changed files, no agent sessions in Review)")
     parser.add_argument("--no-claude-md", "--no-rules", dest="no_rules", action="store_true", help="leave the user's CLAUDE.md and AGENTS.md alone")
     parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
-    parser.add_argument("--no-working-icon", action="store_true", help="leave Herdr's sidebar and pane header alone: no moving agent icon there")
+    parser.add_argument("--no-working-icon", action="store_true", help="leave Herdr's sidebar and pane header alone: no moving agent icon, and Herdr's turning circle")
     parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")
     parser.add_argument("--claude-home", help="Claude Code's folder (default: $CLAUDE_CONFIG_DIR or ~/.claude)")
     parser.add_argument("--codex-home", help="Codex's folder (default: $CODEX_HOME or ~/.codex)")
