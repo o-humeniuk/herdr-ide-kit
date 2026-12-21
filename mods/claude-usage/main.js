@@ -122,12 +122,12 @@ export default class ClaudeUsage extends View {
     const model = models.find(is), effort = picked?.effort ?? one?.effort ?? null;
     const efforts = codex ? model?.efforts ?? models[0]?.efforts ?? [] : CLAUDE_EFFORTS;
     // Why they cannot be changed now, if so.
-    const why = !pane ? `Open this window from a ${agent.full} terminal to change it`
+    const why = !pane ? `Open this window from a ${agent.full} terminal to change its model and effort`
       : pane.status === "blocked" ? `${agent.name} waits for your answer: answer it first`
-      : pane.status === "working" ? `${agent.name} is working: it can be changed when the turn ends` : "";
+      : pane.status === "working" ? `${agent.name} is working. Model and effort can be changed when its turn ends` : "";
     const tip = why || (codex ? "Changes this session only" : "Claude Code also keeps the choice as the default for new sessions (max effort: this session only)");
     const open = !why && this.choosing;
-    const head = (what, text) => pill(h_flex(), open === what, t).id(`usage-${what}`).px(10).h(26).flex_none().items_center().text_size(12.5).tooltip(tip)
+    const head = (what, text) => pill(h_flex(), open === what, t).id(`usage-${what}`).px(10).h(26).flex_none().items_center().text_size(12.5).tooltip(tip).when(Boolean(why), el => el.text_color(t.dim))
       .when(!why, el => el.cursor_pointer().hover(s => s.bg(t.hover)).on_click((_e, cx) => { this.choosing = this.choosing === what ? null : what; cx.notify(); }))
       .child(text);
     const choice = (what, id, name, on) => pill(h_flex(), on, t).id(`usage-${what}-${id}`).px(10).h(24).flex_none().items_center().text_size(12)
@@ -135,9 +135,11 @@ export default class ClaudeUsage extends View {
     const choices = open === "model" ? models.map(m => choice("model", m.id, m.name, m === model)) : open === "effort" ? efforts.map(e => choice("effort", e, e, e === effort)) : [];
     return card(v_flex(), t).flex_none().px(12).py(9).gap(8)
       .child(h_flex().items_center().gap(6)
+        .child(div().flex_none().pr(2).text_size(12).text_color(t.dim).child("Session"))
         .child(div().flex_1().min_w(0).truncate().font_semibold().child(one?.name || pane?.title || folder(one?.cwd) || "No session yet"))
         .when(models.length > 0, el => el.child(head("model", model?.name ?? picked?.model ?? one?.model ?? "Model")))
         .when(efforts.length > 0, el => el.child(head("effort", effort ?? "Effort"))))
+      .when(Boolean(why), el => el.child(div().text_size(11.5).text_color(t.muted).child(`${why}.`)))
       .when(choices.length > 0, el => el.child(h_flex().flex_wrap().gap(4).children(choices)))
       .when(Boolean(this.said), el => el.child(div().text_size(11.5).text_color(t.muted).child(this.said)));
   }
