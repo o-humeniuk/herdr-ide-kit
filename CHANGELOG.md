@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.12.0
+
+The kit works with Codex as well as Claude Code, alone or side by side:
+
+- The installer sets up each agent it finds (`--agent claude`, `codex` or `both`; `--codex-home`): for Codex the hooks in
+  `hooks.json` and the Markdown path rule in `AGENTS.md`. Your own hooks stay, and stale copies of the kit's are replaced.
+  Codex skips the hooks until you trust them once with `/hooks`; `status` names the ones still waiting.
+- Marks on changed files, Review with its sessions, turns and plans, the Agents overview, History's ✦, the review notes
+  and everything that is sent to the prompt work for Codex sessions, and the texts name the agent that runs.
+- Reviewer's view can run on Codex, and `codex review` beside `/code-review`.
+- What Codex has no equivalent for is listed in the README's table.
+
+Usage:
+
+- The chip shows the icon of the agent the limits belong to, instead of the model and effort.
+- Its window is redrawn, with a page for Claude and one for Codex. Click the model or the effort to change it: the kit
+  types the agent's own command while the agent waits for you, and says why when it cannot be changed now.
+- When a plan limit is reached the window says so, and when the agent works again.
+
+Look:
+
+- All the kit's views share one quieter look: flat dark surfaces, cards with a thin edge, filled pills, softer text.
+  An error in a view shows in a card with Copy details.
+- A working agent's icon slowly fades and comes back in the sidebar and the tab row, in place of the turning circle, with
+  a yellow dot at the end of its sidebar row. The pane header of an agent alone in its tab shows the folder and branch
+  only. For this the installer makes copies of Herdr's sidebar and pane header, as it did of the tab row;
+  `--no-working-icon` leaves them alone.
+
+Installer:
+
+- `uninstall` leaves the agent's folder as it was before the install (#223), and the turn hook is named after what it
+  does for Review (#236).
+
+Run the installer again to get the new hooks, and start new sessions.
+
 ## 1.11.0
 
 Review (Ctrl+Shift+D):
