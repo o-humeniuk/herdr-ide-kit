@@ -2,7 +2,8 @@
 // bare "C.java:12") in the text selected in the focused terminal opens in the viewer at its line. Herdr's own link
 // handling skips bare file names, so a frame in a terminal needs this.
 import { View, div } from "gpui-kit";
-import { props, closeOverlay, focused, terminalRows, checking, notify, theme } from "herdr";
+import { props, closeOverlay, focused, terminalRows, checking, notify } from "herdr";
+import { theme, page, guard } from "./style.js";
 import { parseFrame } from "./frames.js";
 import { openFrame } from "./goto.js";
 
@@ -32,6 +33,8 @@ export default class StackFrame extends View {
 
   render() {
     const t = theme();
-    return div().size_full().p(16).text_size(13).text_color(t.dim).child(this.note);
+    return page(div(), t).size_full().p(16).text_size(13).text_color(t.dim).child(this.note);
   }
 }
+
+guard(StackFrame);

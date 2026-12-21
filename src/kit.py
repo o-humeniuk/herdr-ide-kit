@@ -291,7 +291,8 @@ class Kit:
             text = text.replace(find, put)
         # The copy's own pictures and its own popup.
         text = text.replace("mods/%s/" % TABS, "mods/%s/" % TABS_COPY).replace('mod: "%s"' % TABS, 'mod: "%s"' % TABS_COPY)
-        files = {"main.js": text, "chip.js": self.payload()["mods/claude-usage/chip.js"]}
+        files = {"main.js": text, "chip.js": self.payload()["mods/claude-usage/chip.js"],
+                 "style.js": self.payload()["mods/claude-usage/style.js"]}
         for name in sorted(os.listdir(source)):
             path = os.path.join(source, name)
             if name not in files and os.path.isfile(path) and name not in ("gpui-kit.d.ts", "jsconfig.json"):
@@ -319,7 +320,7 @@ class Kit:
         if isinstance(files, str):
             # Without the copy the layout keeps, or goes back to, Herdr's own tab row.
             self.tabs_ready = None
-            self.say("note", "%s: no chip in the tab row. The limits still open from the command palette (Claude usage)." % files)
+            self.say("note", "%s: no chip in the tab row. The limits still open from the command palette (Agent usage)." % files)
             return
         state = self.tabs_state(files)
         if state == "same":
@@ -446,7 +447,7 @@ class Kit:
             self.say("note", "layout '%s' has no Files panel: new-file highlighting has nowhere to show" % name)
         if self.tabs_ready and '"%s"' % TABS_COPY not in json.dumps(tree):
             self.say("note", "layout '%s' does not use Herdr's sheet tab row: the usage chip has nowhere to show; "
-                             "the limits open from the command palette (Claude usage)" % name)
+                             "the limits open from the command palette (Agent usage)" % name)
 
     def install_keys(self):
         print("Keys (%s)" % os.path.join(self.home, "keys.json"))

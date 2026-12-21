@@ -3,7 +3,8 @@
 // in viewer tabs, and on a right-click offers to copy a path or send it to the agent.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, theme, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand, layout } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand, layout } from "herdr";
+import { theme, page, guard } from "./style.js";
 import { openFile, reference, sendToAgent, paneName, agentPane, agentWord } from "./open.js";
 import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
 
@@ -1120,7 +1121,7 @@ export default class Files extends View {
     this.byKey = new Map(items.map(item => [item.key, item])); this.items = items;
     if (this.needScroll && this.revealIndex >= 0) { this.scroll.scroll_to_item(this.revealIndex, "center"); this.needScroll = false; }
     const bare = props()?.bare === true;
-    return v_flex().id("files").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(13)
+    return page(v_flex(), t).id("files").size_full().min_h(0).overflow_hidden().text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => { if (!this.file) this.keys(e, cx); })
       .when(!bare, el => el.rounded(10).bg(t.background).border_1().border_color(t.border))
       .child(h_flex().h(bare ? 32 : 42).flex_none().px(14).gap(8).items_center()
@@ -1146,3 +1147,5 @@ export default class Files extends View {
         : div().p(12).text_color(t.dim).child(this.fileError || "Loading file…")));
   }
 }
+
+guard(Files);

@@ -3,7 +3,8 @@
 // space's Review tab and points it at the agent's folder, then closes.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, Editor, EditorState, TextView } from "gpui-base";
-import { exec, readTextFile, writeTextFile, appHome, home, theme, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window, knownAgents } from "herdr";
+import { exec, readTextFile, writeTextFile, appHome, home, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window, knownAgents } from "herdr";
+import { theme, page as pageOf, card as cardOf, pill, num, guard } from "./style.js";
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo, agentKind, agentWord, AGENT } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
@@ -803,8 +804,8 @@ export default class Review extends View {
   // The title is the button's tooltip: what it does and its key.
   // `primary`: the one action that stands out (Send review with notes waiting).
   button(id, label, t, onClick, on = false, title = null, primary = false) {
-    return h_flex().id(id).px(8).h(24).flex_none().rounded(6).cursor_pointer().text_size(12).text_color(primary ? t.background : on ? t.foreground : t.muted)
-      .items_center().when(on && !primary, el => el.bg(t.selected)).when(primary, el => el.bg(t.accent).font_medium()).hover(s => primary ? s.opacity(0.85) : s.bg(t.hover))
+    return pill(h_flex(), on, t).id(id).px(10).h(24).flex_none().cursor_pointer().text_size(12)
+      .items_center().when(primary, el => el.bg(t.accent).text_color(t.accent_foreground).font_medium()).hover(s => primary ? s.opacity(0.85) : s.bg(t.hover))
       .when(Boolean(title), el => el.tooltip(title).accessibility_label(title))
       .on_click((e, cx) => { onClick(e, cx); cx.notify(); }).child(label);
   }
@@ -828,7 +829,7 @@ export default class Review extends View {
     const empty = { session: this.scope?.pick != null ? "This turn changed no files" : "The session changed no files", turn: "Its last turn changed no files", local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files" };
     return v_flex().w(LIST).flex_none().min_h(0).border_r(1).border_color(t.border)
       .when(!this.stream(), el => el.child(h_flex().h(34).flex_none().px(10).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(Input.new(this.filter).flex_1().h(24).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground))))
+        .child(Input.new(this.filter).flex_1().h(24).px(8).rounded(7).border_1().border_color(t.input).bg(t.soft).text_size(12.5).text_color(t.foreground))))
       .when(filtering, el => el.child(div().h(22).flex_none().px(10).text_size(11.5).text_color(t.dim).child(`${shownFiles} of ${this.files.length} files match`)))
       .child(div().flex_1().min_h(0).relative().px(4).pt(4)
         .child(rows.length
@@ -924,7 +925,7 @@ export default class Review extends View {
     const t = theme(), dark = settings()?.dark !== false, pref = this.pref();
     const repo = this.root ? this.root.split("/").pop() : "";
     const page = !this.root ? "changes" : this.store.page ?? (this.session ? "overview" : "changes");
-    return v_flex().id("review").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
+    return pageOf(v_flex(), t).id("review").size_full().min_h(0).overflow_hidden().text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key_(e, cx))
       .on_modifiers_changed((e, _cx) => { this.shift = Boolean(e.modifiers?.shift); })
       // What is reviewed: the repository, its branch, and the agent session the pages are about.
@@ -1153,7 +1154,7 @@ export default class Review extends View {
   compareLabel(mode) { return mode === "session" ? (this.turnPick === null ? `${this.who()}'s edits` : `Turn ${this.turnPick + 1}`) : MODES[mode] ?? mode; }
 
   dropdown(id, label, t, open, tip) {
-    return h_flex().id(id).h(26).px(10).gap(6).flex_none().items_center().rounded(6).border_1().border_color(t.input).cursor_pointer()
+    return pill(h_flex(), true, t).id(id).h(26).px(10).gap(6).flex_none().items_center().cursor_pointer()
       .text_size(12.5).hover(x => x.bg(t.hover)).tooltip(tip).on_click((_e, cx) => open(cx))
       .child(div().max_w(280).truncate().child(label)).child(div().text_color(t.dim).child("▾"));
   }
@@ -1357,12 +1358,12 @@ export default class Review extends View {
     return h_flex().h(40).flex_none().px(10).gap(10).items_center().border_b(1).border_color(t.border).text_size(12.5)
       .when(stream, el => el.child(this.button("review-files", "≡", t, (_e, _cx) => { this.store.files = !this.store.files; this.save(); }, this.store.files === true, "The file list and the notes, on the left")))
       .child(this.dropdown("review-compare", this.compareLabel(mode), t, cx => this.openMenu("compare", cx), "What the changes are compared with"))
-      .when(["branch", "last", "commit"].includes(pref.mode), el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .when(["branch", "last", "commit"].includes(pref.mode), el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(26).px(8).rounded(7).border_1().border_color(t.input).bg(t.soft).text_size(12.5).text_color(t.foreground)))
       .child(div().flex_none().text_color(t.foreground).child(`${viewed} of ${shown.length} file${shown.length === 1 ? "" : "s"} viewed`))
       .when(add > 0, el => el.child(div().flex_none().text_color(t.ansi2).child(`+${thousands(add)}`)))
       .when(del > 0, el => el.child(div().flex_none().text_color(t.ansi1).child(`−${thousands(del)}`)))
       .child(div().flex_1())
-      .when(stream, el => el.child(Input.new(this.filter).w(200).flex_none().h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .when(stream, el => el.child(Input.new(this.filter).w(200).flex_none().h(26).px(8).rounded(7).border_1().border_color(t.input).bg(t.soft).text_size(12.5).text_color(t.foreground)))
       .when(stream && notes > 0 && this.store.files !== true, el => el
         .child(div().flex_none().text_color(t.blocked).child(`${notes} note${notes === 1 ? "" : "s"}`))
         .child(this.button("review-send-bar", "Send review", t, (_e, cx) => this.sendReview(cx), false, "Put the notes into the agent's prompt, without sending it", true)))
@@ -1394,7 +1395,7 @@ export default class Review extends View {
       .when(Boolean(word), el => el.child(div().flex_none().text_size(12).text_color(t.muted).child(word)))
       .child(h_flex().w(VIEWED_W).flex_none().gap(7).items_center().text_size(12.5)
         .child(h_flex().w(16).h(16).flex_none().rounded(4).border_1().items_center().justify_center()
-          .border_color(f.viewed ? t.accent : t.dim).when(f.viewed, el => el.bg(t.accent)).text_size(11).text_color(t.background).child(f.viewed ? "✓" : ""))
+          .border_color(f.viewed ? t.accent : t.dim).when(f.viewed, el => el.bg(t.accent)).text_size(11).text_color(t.accent_foreground).child(f.viewed ? "✓" : ""))
         .child(div().text_color(f.viewed ? t.foreground : t.muted).child("Viewed")))
       .child(div().w(MORE_W).flex_none().text_color(t.dim).child("⋯")));
   }
@@ -1447,7 +1448,7 @@ export default class Review extends View {
   noteBarOf(t, f, lines) {
     return h_flex().h(38).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
       .child(div().flex_none().text_size(12).text_color(t.dim).child(this.editing ? "Edit note" : lines ? `Note on ${f?.path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Note"))
-      .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.5).text_color(t.foreground))
+      .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(7).border_1().border_color(t.accent).bg(t.soft).text_size(12.5).text_color(t.foreground))
       .child(this.button("review-note-save", "Save", t, (_e, cx) => this.saveNote(cx), true))
       .child(this.button("review-note-cancel", "Cancel", t, (_e, cx) => this.stopNote(cx)));
   }
@@ -1461,10 +1462,9 @@ export default class Review extends View {
   }
 
   tabs(t, page) {
-    const tab = (id, label) => h_flex().id(`review-page-${id}`).h(32).px(12).flex_none().items_center().cursor_pointer().text_size(13)
-      .text_color(page === id ? t.foreground : t.muted).when(page === id, el => el.border_b(2).border_color(t.accent))
-      .hover(st => st.text_color(t.foreground)).on_click((_e, cx) => this.setPage(id, cx)).child(label);
-    return h_flex().h(34).flex_none().px(8).gap(2).items_end().border_b(1).border_color(t.border)
+    const tab = (id, label) => pill(h_flex(), page === id, t).id(`review-page-${id}`).h(26).px(12).flex_none().items_center().cursor_pointer().text_size(12.5)
+      .hover(st => st.bg(t.hover)).on_click((_e, cx) => this.setPage(id, cx)).child(label);
+    return h_flex().h(38).flex_none().px(12).gap(4).items_center().border_b(1).border_color(t.border)
       .child(tab("overview", "Overview")).child(tab("changes", this.files.length ? `Changes · ${this.files.length}` : "Changes")).child(tab("plan", "Plan"));
   }
 
@@ -1544,7 +1544,7 @@ export default class Review extends View {
       .child(div().w(30).flex_none().text_size(11.5).text_color(t.dim).child(left))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(color).child(text))
       .when(Boolean(right), el => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(right)));
-    const card = () => v_flex().gap(1).p(6).rounded(8).border_1().border_color(t.border);
+    const card = () => cardOf(v_flex(), t).gap(1).p(6);
     const fact = (k, v) => h_flex().gap(12).py(3).text_size(12.5).child(div().w(110).flex_none().text_color(t.dim).child(k)).child(div().flex_1().min_w(0).truncate().child(v));
     const files = n => n ? `${n} file${n === 1 ? "" : "s"}` : "no files";
     const turns = s.turns ?? [], goal = s.goal, tasks = s.background?.tasks ?? [];
@@ -1574,7 +1574,7 @@ export default class Review extends View {
           .child(div().text_color(t.dim).child(`· ${this.on ? this.on : "This computer"}${this.branch ? ` · ${this.branch}` : ""}${this.others.length ? ` · ${this.others.length + 1} repositories` : ""}${s.model ? ` · ${s.model}` : ""}`))))
       // The goal set with /goal.
       .when(Boolean(goal), el => el.child(section("Goal", div().text_size(12).text_color(goal.met ? t.ansi2 : t.blocked).child(goal.met ? "met" : "not met yet")))
-        .child(v_flex().id("review-goal").p(10).rounded(8).bg(t.hover).text_size(12.5).gap(1)
+        .child(cardOf(v_flex(), t).id("review-goal").p(10).text_size(12.5).gap(1)
           .children((goalShort ? goalLines.slice(0, 8) : goalLines).map((l, i) => div().id(`goal-${i}`).min_h(16).child(l || " ")))
           .when(goalLines.length > 8, el => el.child(h_flex().id("review-goal-more").mt(4).text_size(12).text_color(t.accent).cursor_pointer()
             .on_click((_e, cx) => { this.goalOpen = !this.goalOpen; cx.notify(); }).child(goalShort ? `Show all ${goalLines.length} lines` : "Show less")))))
@@ -1606,7 +1606,7 @@ export default class Review extends View {
       // Two reviews on request, on the model chosen here: a fresh Claude on the diff, or Claude Code's own /code-review.
       .child(section("Reviewer's view", h_flex().gap(4).items_center()
         .children(this.reviewers().map(m => this.button(`review-ai-model-${m}`, REVIEWERS[m].name, t, (_e, _cx) => { this.store.reviewModel = m; this.save(); }, model === m, REVIEWERS[m].tip)))))
-      .child(v_flex().id("review-ai").p(10).gap(8).rounded(8).border_1().border_color(t.border).text_size(12.5)
+      .child(cardOf(v_flex(), t).id("review-ai").p(10).gap(8).text_size(12.5)
         .child(h_flex().gap(8).items_center()
           .child(div().flex_none().font_medium().child("Quick review"))
           .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(byCodex ? "a fresh Codex reads the diff, the goal and the prompts, read only" : "a fresh Claude reads the diff, the goal and the prompts, with no tools"))
@@ -1626,7 +1626,7 @@ export default class Review extends View {
         .when(!reviewing && Boolean(ai?.done), el => el.child(h_flex().gap(8).items_center().text_size(11.5).text_color(t.dim)
           .child(div().flex_1().child(`Asked ${when(ai.at)} with ${reviewer(ai.model)}${since > 0 ? ` · ${since} turn${since === 1 ? "" : "s"} since` : ""}`))
           .when((ai?.files?.length ?? 0) > 0, el => el.child(this.button("review-ai-notes", "Add as notes", t, (_e, cx) => this.aiNotes(cx), false, "Make review notes of its points, for Send review"))))))
-      .child(v_flex().id("review-code").p(10).gap(8).rounded(8).border_1().border_color(t.border).text_size(12.5)
+      .child(cardOf(v_flex(), t).id("review-code").p(10).gap(8).text_size(12.5)
         .child(h_flex().gap(4).items_center()
           .child(div().flex_none().font_medium().mr(6).child(byCodex ? "codex review" : "/code-review"))
           // Codex's review has no levels: it looks as hard as its own effort says.
@@ -1882,3 +1882,5 @@ export default class Review extends View {
 
   async close() { for (const s of [this.filter, ...Object.values(this.baseInputs ?? {}), this.noteInput, this.planState]) s?.release(); }
 }
+
+guard(Review);

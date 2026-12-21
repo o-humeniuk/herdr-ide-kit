@@ -5,6 +5,7 @@
 import { div, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { readTextFile, watchFolder, home, run, checking, focused, panes } from "herdr";
+import { theme, pill, num } from "./style.js";
 
 export const DIR = () => `${home()}/.claude/run/herdr-usage`;
 const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -36,12 +37,12 @@ export function usageStart(cx) {
   cx.timer.every(60000, cx => cx.notify());
 }
 
-// Green at 0, yellow in the middle, red at 1.
-export function heat(share) {
-  const h = 125 * (1 - Math.min(1, Math.max(0, share))), s = 0.64, l = 0.46;
-  const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
-  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : [0, c, x];
-  return "#" + [r, g, b].map(v => Math.round((v + m) * 255).toString(16).padStart(2, "0")).join("");
+// The look's green at 0, its orange in the middle, its red at 1, and what lies between.
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+export function heat(share, t = theme()) {
+  const at = Math.min(1, Math.max(0, share)) * 2, [a, b] = at < 1 ? [t.done, t.working] : [t.working, t.blocked], k = at < 1 ? at : at - 1;
+  const from = rgb(a), to = rgb(b);
+  return "#" + from.map((v, i) => Math.round(v + (to[i] - v) * k).toString(16).padStart(2, "0")).join("");
 }
 
 // One window of the plan: how much is used, and when it starts over. A window whose reset time has passed is empty.
@@ -98,13 +99,13 @@ export const pctText = pct => `${Math.round(pct)}%`;
 // A bar of `cells` pieces, each colored by its place from green to red, lit up to `pct`.
 export function bar(pct, cells, width, height, t) {
   const lit = pct <= 0 ? 0 : Math.max(1, Math.round(pct / 100 * cells));
-  const piece = i => div().flex_1().h(height).rounded(1).bg(i < lit ? heat(i / (cells - 1)) : t.border);
+  const piece = i => div().flex_1().h(height).rounded(1).bg(i < lit ? heat(i / (cells - 1), t) : t.border);
   return h_flex().gap(1).items_center().when(width > 0, el => el.w(width).flex_none()).when(!width, el => el.flex_1().min_w(0))
     .children(Array.from({ length: cells }, (_x, i) => piece(i)));
 }
 
 // The chip's widths, widest first: with the two bars, with the two numbers alone. The agent's icon is in both.
-const BARS = 216, NUMBERS = 142;
+const BARS = 252, NUMBERS = 164;
 // The widest chip that fits into `room` px, 0 for none.
 export function usageWidth(room) {
   return room >= BARS ? BARS : room >= NUMBERS ? NUMBERS : 0;
@@ -117,14 +118,14 @@ function hint(agent, five, seven, one) {
 }
 
 // `width` is one of usageWidth's; `stop` keeps a press from dragging the window.
-export function usageChip(width, t, stop) {
-  const agent = frontAgent(), { five, seven } = limits(agent), one = session(agent);
+export function usageChip(width, _t, stop) {
+  const t = theme(), agent = frontAgent(), { five, seven } = limits(agent), one = session(agent);
   const meter = (label, w) => h_flex().flex_none().gap(5).items_center()
-    .child(div().flex_none().text_size(10.5).text_color(t.dim).child(label))
+    .child(div().w(14).flex_none().text_size(10.5).text_color(t.dim).child(label))
     .when(width >= BARS, el => el.child(w ? bar(w.pct, 10, 40, 5, t) : div().w(40).flex_none().h(5).rounded(1).bg(t.border)))
-    .child(div().w(30).flex_none().text_size(11.5).font_medium().text_color(w ? heat(w.pct / 100) : t.dim).child(w ? pctText(w.pct) : "–"));
-  return h_flex().id("claude-usage-chip").h(28).w(width - 8).mr(8).px(8).gap(10).flex_none().items_center().justify_end().rounded(7).cursor_pointer()
-    .text_size(12).text_color(t.muted).hover(s => s.bg(t.hover)).tooltip(hint(agent, five, seven, one))
+    .child(num(div().w(32).flex_none(), t).text_size(12).font_medium().text_color(w ? heat(w.pct / 100, t) : t.dim).child(w ? pctText(w.pct) : "–"));
+  return pill(h_flex(), false, t).id("claude-usage-chip").h(28).w(width - 8).mr(8).px(8).gap(10).flex_none().items_center().justify_center().cursor_pointer()
+    .text_size(12).hover(s => s.bg(t.hover)).tooltip(hint(agent, five, seven, one))
     .on_mouse_down("left", stop).on_click(() => run("mod.open", { name: "claude-usage" }))
     .child(image(AGENTS[agent].icon).size(16).flex_none())
     .child(meter("5h", five))

@@ -3,7 +3,8 @@
 // sent yet. A click shows the agent and opens Review there. Agents in one repository share its numbers.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, panes, spaces, terminals, exec, readTextFile, home, run, props, closeOverlay, checking, theme } from "herdr";
+import { agents, panes, spaces, terminals, exec, readTextFile, home, run, props, closeOverlay, checking } from "herdr";
+import { theme, page, num, guard } from "./style.js";
 import { paneName, agentKind } from "./open.js";
 import { notesKey, loadNotes } from "./notes.js";
 
@@ -156,7 +157,7 @@ export default class AgentsOverview extends View {
           .when(Boolean(going), el => el.tooltip(going.tip)).child(going ? going.text : "…"))
         .child(div().flex_1().truncate().text_color(f?.notes ? t.blocked : t.dim).child(wait || !f ? "" : f.notes === null ? "" : f.notes ? `${f.notes} not sent` : "none"));
     });
-    return v_flex().size_full().bg(t.background).text_color(t.foreground)
+    return page(v_flex(), t).size_full()
       .child(h_flex().h(36).px(12).items_center().text_size(13).child("Agents: what each one changed")
         .child(div().flex_1()).child(div().text_size(11.5).text_color(t.dim).child("Click a row: Review in that space")))
       .child(head)
@@ -164,3 +165,5 @@ export default class AgentsOverview extends View {
         : v_flex().id("agents-rows").flex_1().min_h(0).overflow_y_scrollbar().p(4).children(rows));
   }
 }
+
+guard(AgentsOverview);

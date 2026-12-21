@@ -4,8 +4,8 @@
   "focusable": true,
   "overlay": {
     "kind": "dialog",
-    "width": 760,
-    "height": 800
+    "width": 640,
+    "height": 560
   },
   "palette": [
     {

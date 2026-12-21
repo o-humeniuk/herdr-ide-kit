@@ -5,7 +5,8 @@
 // tables fit their content and code is syntax-highlighted.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
-import { readTextFile, exec, theme, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared, watchFolder, home } from "herdr";
+import { readTextFile, exec, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared, watchFolder, home } from "herdr";
+import { theme, page, card, pill, guard } from "./style.js";
 import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo, agentPane, agentWord } from "./open.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId, quoteOf } from "./notes.js";
@@ -45,9 +46,9 @@ function nameTabs(file) {
 const hereOnly = what => `${what} works on this computer's files; this one is on ${machine()}`;
 
 const LIMIT = 400000;
-// IntelliJ's dark Markdown preview and editor colors; a light theme uses Herdr's own.
-const IDEA = { background: "#1e1f22", text: "#bcbec4", heading: "#cf8e6d", code: "#6aab73", link: "#56a8f5", quote: "#7a7e85",
-  block: "#2b2d30", border: "#43454a", number: "#2aacb8", constant: "#c77dbb" };
+// IntelliJ's dark Markdown preview and editor colors, on the kit's own surfaces; a light theme uses Herdr's own.
+const IDEA = { text: "#bcbec4", heading: "#cf8e6d", code: "#6aab73", link: "#56a8f5", quote: "#7a7e85",
+  block: "#191b1e", border: "#303337", number: "#2aacb8", constant: "#c77dbb" };
 const PROSE = "Arial", MONO = "JetBrains Mono";
 const FOUND = "#2d543f", FOUND_AT = "#806000";
 const LANG = { shell: "bash", sh: "bash", zsh: "bash", console: "bash", javascript: "js", typescript: "js", ts: "js", tsx: "js", jsx: "js",
@@ -871,8 +872,8 @@ export default class MdView extends View {
 
   // `tip`: what the button does and its key, shown on hover.
   button(id, label, t, onClick, on, tip) {
-    return h_flex().id(id).px(8).h(24).flex_none().rounded(6).cursor_pointer().text_size(12).text_color(on ? t.foreground : t.muted)
-      .items_center().when(Boolean(on), el => el.bg(t.selected)).hover(s => s.bg(t.hover)).when(Boolean(tip), el => el.tooltip(tip))
+    return pill(h_flex(), Boolean(on), t).id(id).px(10).h(24).flex_none().cursor_pointer().text_size(12)
+      .items_center().hover(s => s.bg(t.hover)).when(Boolean(tip), el => el.tooltip(tip))
       .when(Boolean(onClick), el => el.on_click(onClick)).child(label);
   }
 
@@ -893,7 +894,7 @@ export default class MdView extends View {
       ["md-recent", "Recent files", "Ctrl+E", () => run("mod.open", { name: "recent-files" })],
       ["md-close", "Close the tab", "Ctrl+F4", () => this.closeTab()],
     ].filter(Boolean);
-    return v_flex().w(260).p(4).rounded(8).border_1().border_color(t.border).bg(t.surface ?? t.background).shadow_md()
+    return card(v_flex(), t).w(260).p(4).shadow_md()
       .children(items.map(([id, label, key, act]) => h_flex().id(id).h(28).px(8).gap(12).items_center().rounded(6).cursor_pointer()
         .text_size(12.5).text_color(t.foreground).hover(s => s.bg(t.hover))
         .on_click((_e, cx) => { this.more = false; act(cx); cx.notify(); })
@@ -974,7 +975,7 @@ export default class MdView extends View {
     rows.forEach((h, i) => { if (h.line <= caret) here = i; });
     const tag = { class: ["C", t.accent], method: ["m", t.working ?? t.accent], function: ["f", t.done ?? t.accent] };
     return v_flex().w(OUTLINE).flex_none().min_h(0).border_r(1).border_color(t.border)
-      .child(div().flex_none().p(6).child(Input.new(this.structureInput).w_full().h(26).px(8).rounded(6).border_1().border_color(this.inStructure ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+      .child(div().flex_none().p(6).child(Input.new(this.structureInput).w_full().h(26).px(8).rounded(7).border_1().border_color(this.inStructure ? t.accent : t.input).bg(t.soft).text_size(12.5).text_color(t.foreground)))
       .child(rows.length === 0
         ? div().px(12).py(6).text_size(12).text_color(t.dim).child("Nothing matches")
         : v_flex().flex_1().min_h(0).relative()
@@ -1092,7 +1093,7 @@ export default class MdView extends View {
               .child(Editor.new(this.code).font_family(MONO).text_size(13).flex_1().min_h(0))
           : v_flex().id("md-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll).px(28).py(18).font_family(PROSE).text_size(13).text_color(c.text)
               .children(this.blocks.map((b, i) => this.block(b, i, c)));
-    return v_flex().id("md-view").size_full().min_h(0).overflow_hidden().bg(dark ? IDEA.background : t.background).text_color(t.foreground).text_size(14)
+    return page(v_flex(), t).id("md-view").size_full().min_h(0).overflow_hidden().text_size(14)
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => { const w = size.width / (settings()?.zoom || 1); if (Math.abs(w - this.width) > 1) { this.width = w; cx.notify(); } })
       .child(h_flex().h(40).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
@@ -1143,16 +1144,16 @@ export default class MdView extends View {
           (_e, cx) => { this.setDiff(d => { d.ctx = ((d.ctx ?? 0) + 1) % CONTEXTS.length; }, cx); cx.notify(); }, o.context > 3))); })
       .when(Boolean(this.noting), el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().text_size(12).text_color(t.dim).child(`Note on line${this.noting.to > this.noting.from ? `s ${this.noting.from}-${this.noting.to}` : ` ${this.noting.from}`}`))
-        .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
+        .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(7).border_1().border_color(t.accent).bg(t.soft).text_size(12.8).text_color(t.foreground))
         .child(this.button("md-note-save", "Save", t, (_e, cx) => { this.saveNote(cx); cx.notify(); }, true))
         .child(this.button("md-note-cancel", "✕", t, (_e, cx) => { this.noting = null; this.handle.focus(); cx.notify(); }))))
       .when(this.goingTo, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().text_size(12).text_color(t.dim).child(`Go to line (1–${this.lineCount()})`))
-        .child(Input.new(this.lineInput).w(160).h(26).px(8).rounded(6).border_1().border_color(t.accent).bg(t.background).text_size(12.8).text_color(t.foreground))
+        .child(Input.new(this.lineInput).w(160).h(26).px(8).rounded(7).border_1().border_color(t.accent).bg(t.soft).text_size(12.8).text_color(t.foreground))
         .child(this.button("md-line-go", "Go", t, (_e, cx) => { this.goToLine(this.lineInput.value(), cx); cx.notify(); }, true))
         .child(this.button("md-line-cancel", "✕", t, (_e, cx) => { this.goingTo = false; this.handle.focus(); cx.notify(); }))))
       .when(this.finding, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
-        .child(Input.new(this.findInput).w(280).h(26).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
+        .child(Input.new(this.findInput).w(280).h(26).px(8).rounded(7).border_1().border_color(t.input).bg(t.soft).text_size(12.8).text_color(t.foreground))
         .child(div().min_w(70).flex_none().text_size(12).text_color(this.query && !this.matches.length ? t.blocked : t.dim)
           .child(this.matches.length ? `${this.at + 1} of ${this.matches.length}${this.atLine ? ` · line ${this.atLine}` : ""}` : this.query ? "No results" : ""))
         .child(this.button("md-find-prev", "↑", t, (_e, cx) => { this.go(-1); cx.notify(); }))
@@ -1164,3 +1165,5 @@ export default class MdView extends View {
         : main);
   }
 }
+
+guard(MdView);

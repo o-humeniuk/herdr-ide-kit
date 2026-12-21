@@ -2,7 +2,8 @@
 // space's agent, in a fenced block, without submitting it. With nothing selected, a line that tells the agent how to
 // read the terminal itself (`hc read`, which is on the PATH of Herdr's terminals).
 import { View, div } from "gpui-kit";
-import { props, closeOverlay, focused, terminalRows, spaces, panes, agents, run, checking, notify, theme } from "herdr";
+import { props, closeOverlay, focused, terminalRows, spaces, panes, agents, run, checking, notify } from "herdr";
+import { theme, page, guard } from "./style.js";
 import { paneName } from "./open.js";
 
 const MAX_ROWS = 400, MAX_CHARS = 24000, READ_LINES = 200;
@@ -63,6 +64,8 @@ export default class SendOutput extends View {
 
   render() {
     const t = theme();
-    return div().size_full().p(16).text_size(13).text_color(t.dim).child(this.note);
+    return page(div(), t).size_full().p(16).text_size(13).text_color(t.dim).child(this.note);
   }
 }
+
+guard(SendOutput);

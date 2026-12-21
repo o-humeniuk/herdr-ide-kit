@@ -11,7 +11,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, theme, props, home, closeOverlay, checking, shared, setShared, window, settings, run } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, props, home, closeOverlay, checking, shared, setShared, window, settings, run } from "herdr";
+import { theme, page, pill, num, guard } from "./style.js";
 import { openFile } from "./open.js";
 import { fileType } from "./types.js";
 import { MODE } from "./mode.js";
@@ -881,15 +882,15 @@ export default class FileFind extends View {
         ? this.searching ? "Searching…" : count + (this.took === null ? "" : ` · ${this.took} ms`)
         : MODE === "recent" ? `${this.recent.length} recent files${this.others ? ` · ${this.others} from other folders, under the line` : ""}`
           : `${this.files.length} files in ${place}${this.capped ? ` · a folder stopped at ${WALK_MAX} files: choose a smaller one` : ""}`);
-    const chip = (id, label, on, act) => h_flex().id(id).px(9).h(24).flex_none().max_w(190).rounded(6).items_center().cursor_pointer().text_size(11.5)
-      .when(on, el => el.bg(t.selected).text_color(t.foreground)).when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover)))
+    const chip = (id, label, on, act) => pill(h_flex(), on, t).id(id).px(10).h(26).flex_none().max_w(190).items_center().cursor_pointer().text_size(12)
+      .hover(s => s.bg(t.hover))
       .on_click((_e, cx) => act(cx)).child(div().truncate().child(label));
     const option = (id, label, tip, on, act) => div().id(id).px(5).h(22).flex_none().rounded(5).flex().items_center().cursor_pointer()
       .text_size(11.5).font_family("monospace").accessibility_label(tip).tooltip(tip)
       .when(on, el => el.bg(t.selected).text_color(t.foreground)).when(!on, el => el.text_color(t.dim).hover(s => s.bg(t.hover)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click((_e, cx) => act(cx)).child(label);
     const chosen = this.scope.kind === "all" ? "Choose folder ▾" : `${lastPart(this.scope.path ?? this.top ?? this.where.cwd ?? "")} ▾`;
-    return v_flex().id(`${MODE}-find`).track_focus(this.handle).size_full().min_h(0).p(14).gap(8).bg(t.popover).text_size(13)
+    return page(v_flex(), t).id(`${MODE}-find`).track_focus(this.handle).size_full().min_h(0).p(14).gap(8).text_size(13)
       .on_key_down((e, cx) => {
         const k = e.key;
         if (k === "escape") { if (!this.picking) return this.close(); this.unpick(cx); }
@@ -905,14 +906,14 @@ export default class FileFind extends View {
         cx.stop_propagation(); cx.notify();
       })
       .child(h_flex().flex_none().gap(8).items_center()
-        .child(h_flex().h(36).flex_1().min_w(0).px(10).gap(8).items_center().rounded(9).border_1().border_color(t.accent).bg(t.background)
+        .child(h_flex().h(36).flex_1().min_w(0).px(10).gap(8).items_center().rounded(10).border_1().border_color(t.border).bg(t.panel)
           .child(svg("mods/workspace-chrome/search.svg").size(15).flex_none().text_color(t.dim))
           .child(Input.new(this.input).flex_1().h_full().text_size(12.8).text_color(t.foreground))
           .when(MODE === "text", el => el.child(h_flex().flex_none().gap(2)
             .child(option("ff-case", "Cc", "Match case (Alt+C)", this.cased, cx => this.toggle("cased", cx)))
             .child(option("ff-word", "W", "Words (Alt+W)", this.word, cx => this.toggle("word", cx)))
             .child(option("ff-regex", ".*", "Regex (Alt+X)", this.regex, cx => this.toggle("regex", cx))))))
-        .when(MODE !== "recent", el => el.child(h_flex().flex_none().p(2).gap(2).rounded(8).border_1().border_color(t.border)
+        .when(MODE !== "recent", el => el.child(h_flex().flex_none().gap(4)
           .child(chip("ff-all", "All folders", kind === "all", cx => this.setScope({ kind: "all" }, cx)))
           .child(chip("ff-pick", chosen, kind !== "all", cx => this.pick(cx)))
           .when(kind !== "all" && kind !== "pick", el => el.child(chip("ff-up", "↑ Up", false, cx => this.up(cx)))))))
@@ -928,3 +929,5 @@ export default class FileFind extends View {
         .child(div().flex_none().child(LABEL.keys)));
   }
 }
+
+guard(FileFind);

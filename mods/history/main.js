@@ -8,7 +8,8 @@
 // hidden, nothing runs.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { exec, theme, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window, watchFolder } from "herdr";
+import { exec, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window, watchFolder } from "herdr";
+import { theme, page, pill, num, guard } from "./style.js";
 import { agentPane, sendToAgent, paneName, navGo, agentWord } from "./open.js";
 
 // --literal-pathspecs: a folder or file shown alone is a path as it is, never a pattern ("[id].tsx").
@@ -468,8 +469,8 @@ export default class History extends View {
   }
 
   button(id, label, t, onClick, on = false, title = null) {
-    return h_flex().id(id).px(8).h(24).flex_none().rounded(6).cursor_pointer().text_size(12).text_color(on ? t.foreground : t.muted)
-      .items_center().when(on, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+    return pill(h_flex(), on, t).id(id).px(10).h(24).flex_none().cursor_pointer().text_size(12)
+      .items_center().hover(s => s.bg(t.hover))
       .when(Boolean(title), el => el.tooltip(title).accessibility_label(title))
       .on_click((e, cx) => { onClick(e, cx); cx.notify(); }).child(label);
   }
@@ -501,7 +502,7 @@ export default class History extends View {
       : this.done && rows.length && !this.search && !(this.filter.value() ?? "").trim() ? (this.rows.length >= MAX_ROWS ? `The newest ${MAX_ROWS} · a hash or a search goes further` : this.start ? `End of history from ${short(this.start)}` : "End of history") : null;
     return v_flex().flex_1().min_w(0).min_h(0)
       .child(div().flex_none().px(8).py(5).border_b(1).border_color(t.border)
-        .child(Input.new(this.filter).w_full().h(26).px(8).rounded(6).border_1().border_color(this.typing ? t.accent : t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+        .child(Input.new(this.filter).w_full().h(26).px(8).rounded(7).border_1().border_color(this.typing ? t.accent : t.input).bg(t.soft).text_size(12.5).text_color(t.foreground)))
       .child(rows.length === 0
         ? div().p(12).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(empty)
         : v_flex().flex_1().min_h(0).relative()
@@ -595,7 +596,7 @@ export default class History extends View {
         .when(r === this.root, el => el.bg(t.selected))
         .on_click((_e, cx) => { this.choosing = false; if (r !== this.root || this.path) this.open(r, cx); cx.notify(); })
         .child(div().flex_none().text_size(12.5).child(r.split("/").pop())).child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(r))));
-    return v_flex().id("history").size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
+    return page(v_flex(), t).id("history").size_full().min_h(0).overflow_hidden().text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .child(header)
       .when(this.choosing, el => el.child(chooser))
@@ -606,3 +607,5 @@ export default class History extends View {
 
   async close() { this.watch?.cancel(); this.filter?.release(); this.list?.release(); this.fileList?.release(); }
 }
+
+guard(History);
