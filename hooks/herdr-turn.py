@@ -1,7 +1,7 @@
-"""UserPromptSubmit and Stop hook: saves the work tree of the agent's git repository before and after each turn, for
-the "Last turn" of Herdr's Review tab. Nothing in the repository changes: a copy of the index takes in the files
-(`git add -A` on the copy) and `git write-tree` stores them as a tree object. The tree has no ref, so git's gc
-removes it after some weeks. Ignored files are left out, as git leaves them out.
+"""UserPromptSubmit, Stop and SessionStart hook: saves the work tree of the agent's git repository before and after
+each turn, for the "Last turn" of Herdr's Review tab. Nothing in the repository changes: a copy of the index takes in
+the files (`git add -A` on the copy) and `git write-tree` stores them as a tree object. The tree has no ref, so git's
+gc removes it after some weeks. Ignored files are left out, as git leaves them out.
 That copy is kept per repository between snapshots (in run/herdr-recent/index, the INDEXES used last), so only files
 changed since the last snapshot are read: a fresh copy of the real index holds no untracked files, and hashing them
 all again took 1.6 s on 50,000 files with 3,000 untracked; a kept one, about 0.3 s.
@@ -14,7 +14,10 @@ At a turn's end it also reads what the session's transcript added since the last
 files Claude's tools wrote and the model, for Review's session Overview and Plan.
 A session can work in several repositories: each turn snapshots all it has met (session-repos.json keeps them per
 session), and a turn's end adds those it wrote files in or committed in (`cd` / `git -C`). A repository met during a turn
-is compared with its last commit for that turn, which is then marked approximate."""
+is compared with its last commit for that turn, which is then marked approximate.
+On SessionStart (a new claude, or /clear) the session is kept at once with no turns, so Review shows it before its first
+turn ends. The transcript's names are kept too: a /rename (`title`), Claude's title (`ai_title`), and the name /clear
+carried over from the session before (`inherited`), which is not this session's."""
 import hashlib
 import json
 import os
@@ -180,8 +183,11 @@ def plans_in(text):
 
 
 def read_transcript(path, offset):
-    """What the transcript added from offset: {goal, plans, edits, model, scan}, plans and edits newest last."""
+    """What the transcript added from offset: {goal, plans, edits, model, title, ai_title, inherited, scan}, plans and
+    edits newest last."""
     found = {"plans": [], "edits": [], "dirs": []}
+    # A /rename name written before the session's first prompt was taken over at /clear from the session before.
+    begun = offset > 0
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -209,6 +215,13 @@ def read_transcript(path, offset):
         if not isinstance(e, dict):
             continue
         cwd, att, msg = e.get("cwd"), e.get("attachment"), e.get("message")
+        kind = e.get("type")
+        if kind == "user":
+            begun = True
+        elif kind == "custom-title" and e.get("customTitle"):
+            found["title" if begun else "inherited"] = str(e["customTitle"])[:PROMPT]
+        elif kind == "ai-title" and e.get("aiTitle") and begun:
+            found["ai_title"] = str(e["aiTitle"])[:PROMPT]
         if isinstance(att, dict) and att.get("type") == "goal_status" and att.get("condition"):
             found["goal"] = {"text": str(att["condition"])[:GOAL], "met": bool(att.get("met")), "at": e.get("timestamp")}
         if not isinstance(msg, dict):
@@ -239,6 +252,26 @@ def read_transcript(path, offset):
                 for m in plans_in(text):
                     note("plans", m, cwd)
     return found
+
+
+def inherited_of(path):
+    """The /rename name a transcript starts with, before its first prompt: one /clear carried over. Read from its head,
+    for a session whose transcript was first read past it."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(256 << 10)
+    except OSError:
+        return None
+    for line in head.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict) and e.get("type") == "user":
+            return None
+        if isinstance(e, dict) and e.get("type") == "custom-title" and e.get("customTitle"):
+            return str(e["customTitle"])[:PROMPT]
+    return None
 
 
 def repo_root(path):
@@ -325,8 +358,8 @@ def changed_paths(root, before, after):
     return [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
 
 
-def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
-    """Adds the turn to its session in the repository's sessions file; the SESSIONS used last are kept."""
+def sessions_file(folder, entry, root):
+    """(path, sessions) of the repository's sessions file."""
     name = entry.get("file") or hashlib.sha1(root.lower().encode()).hexdigest()[:16] + ".json"
     target = os.path.join(folder, "sessions", name)
     try:
@@ -334,7 +367,28 @@ def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
             data = json.load(f)
     except (OSError, ValueError):
         data = {}
-    sessions = data.get("sessions") if isinstance(data, dict) and isinstance(data.get("sessions"), dict) else {}
+    return target, data.get("sessions") if isinstance(data, dict) and isinstance(data.get("sessions"), dict) else {}
+
+
+def write_sessions(target, entry, root, sessions):
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    write_json(target, {"root": root, "sessions": dict(sorted(sessions.items(), key=lambda kv: kv[1].get("at", 0))[-SESSIONS:])})
+    entry["file"] = os.path.basename(target)
+
+
+def begin_session(folder, entry, root, session, tree, now):
+    """A session that has just started (/clear, a new claude): kept with no turns yet, so Review shows it at once."""
+    target, sessions = sessions_file(folder, entry, root)
+    if isinstance(sessions.get(session), dict):
+        return
+    sessions[session] = {"start": tree, "end": tree, "first": now, "at": now, "terminal": os.environ.get("HC_TERMINAL_ID"),
+                         "turns": [], "paths": []}
+    write_sessions(target, entry, root, sessions)
+
+
+def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
+    """Adds the turn to its session in the repository's sessions file; the SESSIONS used last are kept."""
+    target, sessions = sessions_file(folder, entry, root)
     s = sessions.get(session) if isinstance(sessions.get(session), dict) else {"start": begun["before"], "first": begun["at"]}
     paths = changed_paths(root, begun["before"], tree)
     turn = {"from": begun["at"], "at": now, "before": begun["before"], "after": tree, "prompt": begun.get("prompt", ""), "files": len(paths)}
@@ -355,9 +409,7 @@ def keep_session(folder, entry, root, session, begun, tree, now, extra=None):
         else:
             s[key] = value
     sessions[session] = s
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-    write_json(target, {"root": root, "sessions": dict(sorted(sessions.items(), key=lambda kv: kv[1].get("at", 0))[-SESSIONS:])})
-    entry["file"] = name
+    write_sessions(target, entry, root, sessions)
 
 
 def prune_sessions(folder, keep):
@@ -380,7 +432,12 @@ def record(target, root, tree, event, session, now, prompt="", extra=None, first
         turns = {}
     entry = turns.get(root) if isinstance(turns.get(root), dict) else {}
     started = entry.setdefault("open", {})
-    if event == "UserPromptSubmit":
+    if event == "SessionStart":
+        try:
+            begin_session(os.path.dirname(target), entry, root, session, tree, now)
+        except (OSError, ValueError):
+            pass
+    elif event == "UserPromptSubmit":
         # A snapshot that finishes after the turn's end was recorded belongs to no turn.
         if (entry.get("last") or {}).get("session") == session and entry["last"].get("at", 0) > now:
             return
@@ -511,6 +568,10 @@ def session_extra(folder, root, job, index):
     try:
         extra.update(read_transcript(path, offset))
         extra["transcript"] = path.replace("\\", "/")
+        if offset > 0 and "inherited" not in extra:
+            taken = inherited_of(path)
+            if taken:
+                extra["inherited"] = taken
     except (OSError, ValueError):
         pass
     return extra
@@ -528,7 +589,10 @@ def main():
     except ValueError:
         return
     name = event.get("hook_event_name")
-    if name not in ("UserPromptSubmit", "Stop"):
+    if name not in ("UserPromptSubmit", "Stop", "SessionStart"):
+        return
+    # A resumed or compacted session is the one already kept.
+    if name == "SessionStart" and event.get("source") not in ("startup", "clear"):
         return
     job = {"event": name, "cwd": event.get("cwd") or os.getcwd(), "session": event.get("session_id") or "?", "at": int(time.time() * 1000),
            "terminal": os.environ.get("HC_TERMINAL_ID")}

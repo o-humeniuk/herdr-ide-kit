@@ -142,11 +142,8 @@ function mdParts(text) {
   return parts.filter(p => p.trim());
 }
 
-// A session by its running agent's name (`a`, from agentOf), else by its first prompt, else by when it began.
-function sessionName(s, a) {
-  const name = a?.pane_name || a?.title || s?.turns?.[0]?.prompt || "";
-  return name ? (name.length > 48 ? `${name.slice(0, 47)}…` : name) : `Session of ${when(s?.first ?? 0)}`;
-}
+// A terminal title without the marks Claude Code puts before it (✳, a spinner).
+const bare = t => String(t ?? "").replace(/^[^\p{L}\p{N}/]+/u, "").trim();
 // A plan file among the paths Claude wrote: under a plans/ folder, or a superpowers spec (as the turn hook finds them).
 const PLAN_FILE = /(^|\/)(plans|superpowers\/specs)\/([^/]+\/){0,3}[^/]+\.md$/i;
 // From one time to another, the second without its date on the same day.
@@ -392,7 +389,7 @@ export default class Review extends View {
           base = pick ? pick.before : s.start; tip = pick ? pick.after : s.end;
           const ok = await this.git(["cat-file", "-e", `${base}^{tree}`]), ok2 = await this.git(["cat-file", "-e", `${tip}^{tree}`]);
           if (ok.code !== 0 || ok2.code !== 0) throw new Error("This session's saved work trees are gone from git (cleaned up)");
-          label = pick ? `turn ${this.turnPick + 1} of the session "${sessionName(s, this.agentOf(s))}"` : `the session "${sessionName(s, this.agentOf(s))}"`;
+          label = pick ? `turn ${this.turnPick + 1} of the session "${this.nameOf(s)}"` : `the session "${this.nameOf(s)}"`;
           scope = { mode, id, s, pick: pick ? this.turnPick : null };
           if (!pick && !s.cut) only = new Set(s.paths ?? []);
         } else if (mode === "local") {
@@ -912,7 +909,7 @@ export default class Review extends View {
       .child(h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().flex_none().child(repo ? `Review · ${repo}` : "Review"))
         .when(Boolean(this.branch), el => el.child(div().flex_none().text_size(12).text_color(t.accent).child(this.branch)))
-        .when(Boolean(this.root), el => el.child(this.dropdown("review-session", this.session ? sessionName(this.session[1], this.agentOf(this.session[1])) : "No agent session", t, cx => this.openMenu("session", cx), "The agent session the pages are about")))
+        .when(Boolean(this.root), el => el.child(this.dropdown("review-session", this.session ? this.nameOf(this.session[1]) : "No agent session", t, cx => this.openMenu("session", cx), "The agent session the pages are about")))
         .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
         .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)")))
@@ -1457,6 +1454,19 @@ export default class Review extends View {
     return agents().find(a => a.address === s.terminal || a.address.endsWith(`/${s.terminal}`)) ?? null;
   }
 
+  // A session's name: its own /rename, else its running agent's name, else Claude's title for it, else its first
+  // prompt, else "New session" with when it began. A name /clear carried over from the session before is none of
+  // these: Claude Code writes it into the new session again and again, and the terminal keeps showing it.
+  nameOf(s) {
+    const a = this.agentOf(s);
+    const prev = Object.values(this.sessions ?? {}).filter(o => o !== s && s?.terminal && o.terminal === s.terminal && (o.at ?? 0) <= (s.first ?? 0))
+      .sort((x, y) => (y.at ?? 0) - (x.at ?? 0))[0];
+    const taken = new Set([s?.inherited, prev?.title, prev?.ai_title, prev?.inherited].filter(Boolean).map(bare));
+    const mine = n => (n = bare(n)) && !taken.has(n) ? n : "";
+    const name = mine(s?.title) || mine(a?.pane_name || a?.title) || mine(s?.ai_title) || s?.turns?.[0]?.prompt || "";
+    return name ? (name.length > 48 ? `${name.slice(0, 47)}…` : name) : `New session · ${when(s?.first ?? 0)}`;
+  }
+
   // The plan files of a session, newest last: those the hook found, and plan files among what Claude wrote. The shown
   // session's progress ledgers (readLedgers) come first, so that the plan itself is what the Plan tab opens.
   plansOf(s, ledgers = true) {
@@ -1536,7 +1546,7 @@ export default class Review extends View {
     const box = v_flex().w_full().max_w(980).gap(8)
       // Who and where.
       .child(v_flex().gap(4)
-        .child(div().text_size(18).font_semibold().child(sessionName(s, a)))
+        .child(div().text_size(18).font_semibold().child(this.nameOf(s)))
         .child(h_flex().gap(6).items_center().text_size(12.5).text_color(t.muted)
           .child(div().w(8).h(8).flex_none().rounded(4).bg(dotColor)).child(status)
           .child(div().text_color(t.dim).child(`· ${this.on ? this.on : "This computer"}${this.branch ? ` · ${this.branch}` : ""}${this.others.length ? ` · ${this.others.length + 1} repositories` : ""}${s.model ? ` · ${s.model}` : ""}`))))
@@ -1704,7 +1714,7 @@ export default class Review extends View {
       const turns = s.s.turns ?? [], n = turns.length, pick = s.pick !== null ? turns[s.pick] : null;
       if (pick) return `Turn ${s.pick + 1} of ${n}, ${span(pick.from, pick.at)}: ${pick.prompt || "(no prompt saved)"}`;
       const repos = this.multi ? new Set(this.files.map(f => f.repo ?? 0)).size : 1;
-      return `What “${sessionName(s.s, this.agentOf(s.s))}” did ${repos > 1 ? `in ${repos} repositories` : "here"} in ${n} turn${n === 1 ? "" : "s"}, ${span(s.s.first, s.s.at)}${s.s.cut ? ", with all else that changed (too many files to tell apart)" : ""}`;
+      return `What “${this.nameOf(s.s)}” did ${repos > 1 ? `in ${repos} repositories` : "here"} in ${n} turn${n === 1 ? "" : "s"}, ${span(s.s.first, s.s.at)}${s.s.cut ? ", with all else that changed (too many files to tell apart)" : ""}`;
     }
     if (s.mode === "local") return "What is not committed yet";
     if (s.mode === "last") return `The last ${s.n === 1 ? "commit" : `${s.n} commits`} and what is not committed yet`;
@@ -1767,10 +1777,10 @@ export default class Review extends View {
       const others = byAt.filter(([id]) => !live.some(([l]) => l === id)).slice(0, 6);
       rows = [{ op: "#", label: live.length > 1 ? "This space's agents" : "This space's agent" },
         ...(live.length ? live.map(([id, s]) => id === current?.[0]
-          ? { op: "sess:", label: sessionName(s, this.agentOf(s)), tip: `Its current session · ${about(s)}`, on: !picked || picked === id }
-          : { op: `sess:${id}`, label: sessionName(s, this.agentOf(s)), tip: `Its current session · ${about(s)}`, on: picked === id })
-          : [current ? { op: "sess:", label: sessionName(current[1], this.agentOf(current[1])), tip: `Its current session · ${about(current[1])}`, on: !picked || picked === current[0] } : { op: "#", label: "No session saved here yet" }]),
-        ...(others.length ? [{ op: "#", label: "Earlier sessions here" }, ...others.map(([id, s]) => ({ op: `sess:${id}`, label: sessionName(s, this.agentOf(s)), tip: about(s), on: picked === id }))] : []),
+          ? { op: "sess:", label: this.nameOf(s), tip: `Its current session · ${about(s)}`, on: !picked || picked === id }
+          : { op: `sess:${id}`, label: this.nameOf(s), tip: `Its current session · ${about(s)}`, on: picked === id })
+          : [current ? { op: "sess:", label: this.nameOf(current[1]), tip: `Its current session · ${about(current[1])}`, on: !picked || picked === current[0] } : { op: "#", label: "No session saved here yet" }]),
+        ...(others.length ? [{ op: "#", label: "Earlier sessions here" }, ...others.map(([id, s]) => ({ op: `sess:${id}`, label: this.nameOf(s), tip: about(s), on: picked === id }))] : []),
         { op: "-" }, { op: "here", label: "Back to the agent's folder", tip: "Review the repository this space's agent works in" }];
     } else if (kind === "compare") {
       const s = this.session?.[1], turns = s?.turns ?? [];

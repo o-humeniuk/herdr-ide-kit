@@ -60,7 +60,7 @@ HOOK = "herdr-recent-file.py"
 MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
 # Saves the work tree before and after each turn, for Review's "Last turn".
 TURN_HOOK = "herdr-turn.py"
-TURN_EVENTS = ("UserPromptSubmit", "Stop")
+TURN_EVENTS = ("UserPromptSubmit", "Stop", "SessionStart")
 MD_START, MD_END = "<!-- herdr-ide-kit:start -->", "<!-- herdr-ide-kit:end -->"
 MD_HEADING = "## Markdown file paths"
 MD_RULE = """%s
