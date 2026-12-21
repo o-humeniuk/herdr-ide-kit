@@ -295,6 +295,7 @@ export default class Review extends View {
     this.wantPath = where?.path ?? null; // and a file of it to open
     this.current = null; this.view = null; this.sel = null; this.files = []; this.rows = []; this.listed = null; this.scope = null; this.stats = null;
     this.turnPick = null; this.folded = new Map(); this.streamDiffs = new Map(); this.streamTag++; this.streamVer++;
+    this.opening = true;
     this.refresh(cx);
   }
 
@@ -342,7 +343,13 @@ export default class Review extends View {
         // about: the one picked in the header, else (or once it is gone) the newest of this space's agent.
         const entry = await turnsEntry(root, this.on);
         if (this.sessionsFor?.root !== root || this.sessionsFor.at !== entry?.at) { this.sessions = await sessionsOf(entry, this.on); this.sessionsFor = { root, at: entry?.at }; }
-        const picked = this.store.sess?.[root] ?? "";
+        let picked = this.store.sess?.[root] ?? "";
+        // Opened (a new tab, Ctrl+Shift+D): a session picked before whose agent no longer runs gives way to the newest.
+        if (this.opening) {
+          this.opening = false;
+          const was = picked ? this.sessionFor(picked) : null;
+          if (was && !this.agentOf(was[1])) { delete this.store.sess[root]; this.save(); picked = ""; }
+        }
         this.session = this.sessionFor(picked) ?? (picked ? this.sessionFor("") : null);
         // Nothing picked to compare yet: Claude's edits in the session, else what is not committed.
         if (!this.store.base[root] && this.override?.root !== root && !(root in this.defaults)) this.defaults[root] = this.session ? "session" : "local";
