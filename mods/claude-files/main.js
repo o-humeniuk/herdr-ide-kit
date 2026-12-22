@@ -387,7 +387,7 @@ export default class Files extends View {
     this.entries = new TreeMap(); this.folders = new TreeSet(); this.pending = new Set(); this.marks = {};
     this.recent = new Map(); this.dismissed = new Set(); this.revealKey = null; this.revealIndex = -1; this.needScroll = false;
     this.lastReveal = Date.now(); this.scroll = VirtualListScrollHandle.new();
-    // `picked`: the row clicked last, shown selected; `lastClick` tells a double-click; `panelId` names this copy to
+    // `picked`: the only selected row; `lastClick` tells a double-click; `panelId` names this copy to
     // the menu it opens.
     this.picked = null; this.lastClick = null; this.panelId = `${Date.now()}:${Math.random()}`;
     // Folders added beside the terminal's own, each a tree of its own; `shut` holds the roots folded away.
@@ -700,6 +700,7 @@ export default class Files extends View {
         this.context.watch?.pending?.cancel();
       }
       const saved = this.saved.get(next);
+      this.selectedKey = null; this.waitingForRow = null; this.picked = null; this.lastClick = null; this.pendingPick = null;
       this.context = { key: next, cwd, on, dirtyAt: 0 }; this.root = cwd; this.on = on; this.entries = new TreeMap(); this.folders = new TreeSet(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.repo = undefined; this.show(null); this.error = null; this.limited = false;
       this.loading = false;
@@ -911,8 +912,7 @@ export default class Files extends View {
         .child(div().flex_1().min_w(0).truncate().child(`Show ${name} again`)));
     }
     if (item.note) return h_flex().h(28).pl(40).pr(12).items_center().text_size(12).text_color(t.dim).child(div().min_w(0).truncate().child(item.note));
-    // The keyboard's row: an accent border while the panel has the keyboard, so it is told apart from the file in
-    // the viewer and the new files, which share the selected colour.
+    // Only the selected row gets a background. Dots and filename colours show agent activity.
     const { tree, path } = item, picked = this.picked === item.key, cursor = picked && this.handle.is_focused();
     if (item.root) {
       // A root: the folder's name, its full path in small type under it, and whether it is a git repository (its
@@ -939,7 +939,7 @@ export default class Files extends View {
     const dot = fresh || inside.some(v => !v.edit) ? t.accent : edited || inside.length ? t.ansi4 : null;
     // A folder holding git changes is named in the changed colour; a closed one also says how many files.
     const changed = entry.dir ? changedIn(tree.marks).get(abs) ?? 0 : 0;
-    return div().h(28).px(6).child(h_flex().id(`file-${item.key}`).size_full().pl(8 + item.depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(fresh || abs === this.selectedKey || picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
+    return div().h(28).px(6).child(h_flex().id(`file-${item.key}`).size_full().pl(8 + item.depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
       .child(entry.dir ? svg(`mods/claude-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(this.icon(entry, path, t))
       .child(div().flex_1().min_w(0).truncate().when(changed > 0, el => el.text_color(t.blocked)).when(fresh, el => el.text_color(t.accent).font_semibold()).when(edited, el => el.text_color(t.ansi4)).child(entry.name))
@@ -1027,7 +1027,7 @@ export default class Files extends View {
   // A shared write draws every copy of every mod again, so the keyboard's row is published once it has stood still
   // for 300 ms (publishPick, from the timer); a click at once.
   pick(key, item, moving = false) {
-    this.picked = key;
+    this.waitingForRow = null; this.picked = key;
     if (item.show) { this.pendingPick = null; return; }
     const { tree, path } = item, abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
     const value = { space: project(), on: tree.main ? this.on ?? null : null, path: abs, root: slashes(tree.root), isRoot: !path, dir: Boolean(item.root || item.entry?.dir), at: Date.now() };
@@ -1126,18 +1126,32 @@ export default class Files extends View {
     cx.notify();
   }
 
+  // A viewer may need several folder reads before its row exists. A click or key
+  // in the meantime wins. Never select both copies of a path in overlapping roots.
+  followViewer(viewedKey, items) {
+    if (this.selectedKey !== viewedKey) {
+      this.selectedKey = viewedKey;
+      this.waitingForRow = viewedKey;
+      if (viewedKey) { this.picked = null; this.pendingPick = null; this.lastClick = null; }
+    } else if (items === this.items) return;
+    if (!this.waitingForRow) return;
+    const row = items.find(i => i.entry && !i.entry.dir && norm(under(i.tree.root, i.path)) === this.waitingForRow);
+    if (row) { this.picked = row.key; this.waitingForRow = null; }
+  }
+
   render(cx) {
     if (this.asMenu) return this.menuView(theme());
     if (key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const viewedFile = location().file ?? null, viewedKey = viewedFile ? norm(viewedFile) : null;
-    if (viewedKey !== this.selectedKey) {
-      this.selectedKey = viewedKey;
-      if (viewedFile) { if (this.file) this.show(null); this.reveal(viewedFile, cx); }
+    if (viewedFile && viewedKey !== this.selectedKey) {
+      if (this.file) this.show(null);
+      this.reveal(viewedFile, cx);
     }
     const t = theme();
     const font = this.code ? settings() : null;
     const items = !this.file && this.root ? this.flatten() : [];
+    this.followViewer(viewedKey, items);
     this.byKey = new Map(items.map(item => [item.key, item])); this.items = items;
     if (this.needScroll && this.revealIndex >= 0) { this.scroll.scroll_to_item(this.revealIndex, "center"); this.needScroll = false; }
     const bare = props()?.bare === true;
