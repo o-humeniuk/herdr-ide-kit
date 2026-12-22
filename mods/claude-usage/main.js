@@ -4,8 +4,8 @@
 // transcript, saved by its turn hook; the tokens are added up from the session transcripts by usage.py (in this folder), which this mod runs.
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, watchFolder, readTextFile, props, appHome, closeOverlay, checking, window, focused, panes, hc } from "herdr";
-import { AGENTS, DIR, readJson, usageRead, usageStatus, limits, session, frontAgent, heat, left, clock, pctText, kindOf } from "./chip.js";
+import { exec, watchFolder, readTextFile, props, appHome, closeOverlay, checking, window, panes, hc } from "herdr";
+import { AGENTS, DIR, readJson, usageRead, usageStatus, limits, session, frontAgent, frontPane, heat, left, clock, pctText, kindOf } from "./chip.js";
 import { theme, page, card, pill, num, guard } from "./style.js";
 
 // The kit's version, as its installer recorded it, and where the releases are to compare with.
@@ -32,7 +32,7 @@ export default class ClaudeUsage extends View {
     this.agent = frontAgent();
     // The terminal the dialog was opened over: its session is the one whose model and effort can be changed here. What
     // was picked stays marked until the session reports again.
-    try { this.terminal = focused()?.terminal ?? null; } catch { this.terminal = null; }
+    this.terminal = frontPane()?.terminal ?? null;
     this.picked = null; this.sending = false; this.said = "";
     // The list open under the session (its models or its efforts), and the view of the tokens.
     this.choosing = null; this.view = "total";

@@ -4,7 +4,7 @@
 // Shared by the claude-usage mod and the tab row: the kit copies this file into its copy of the tab row.
 import { div, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { readTextFile, watchFolder, home, run, checking, focused, panes } from "herdr";
+import { readTextFile, watchFolder, home, run, checking, focused, panes, agents } from "herdr";
 import { theme, pill, num } from "./style.js";
 
 export const DIR = () => `${home()}/.claude/run/herdr-usage`;
@@ -58,12 +58,19 @@ function limit(w) {
 export const limits = agent => { const s = status[agent]; return { five: limit(s?.rate_limits?.five_hour), seven: limit(s?.rate_limits?.seven_day), at: s?.at ?? null }; };
 
 export const kindOf = pane => { const what = `${pane?.app ?? ""} ${pane?.program?.key ?? ""}`; return /codex/i.test(what) ? "codex" : /claude/i.test(what) ? "claude" : null; };
-// The agent whose limits show: the one in the focused terminal, else the one of the session named below, else the one
+// The agent's pane in front: the focused terminal's, else (a viewer, Review or a plain shell is in front) the one of the
+// shown space that changed last.
+export function frontPane() {
+  try {
+    const at = focused(), all = panes(), own = at?.terminal ? all.find(p => p.terminal === at.terminal) : null;
+    if (kindOf(own)) return own;
+    return agents().filter(a => a.space === at?.space).sort((a, b) => b.seq - a.seq).map(a => all.find(p => p.pane === a.pane)).find(kindOf) ?? null;
+  } catch { return null; }
+}
+// The agent whose limits show: the one in front, else the one of the session named below, else the one
 // that reported last.
 export function frontAgent() {
-  let kind = null;
-  try { const at = focused()?.terminal; kind = at ? kindOf(panes().find(p => p.terminal === at)) : null; } catch { }
-  return kind ?? session()?.agent ?? ((status.codex?.at ?? 0) > (status.claude?.at ?? 0) ? "codex" : "claude");
+  return kindOf(frontPane()) ?? session()?.agent ?? ((status.codex?.at ?? 0) > (status.claude?.at ?? 0) ? "codex" : "claude");
 }
 
 // The session to name (of one agent, or of all): the latest one working in the focused terminal's folder, else the
@@ -73,8 +80,9 @@ export function session(agent = null) {
     .flatMap(a => Object.values(status[a]?.sessions ?? {}).map(x => x && { ...x, agent: a })).filter(x => x && typeof x.at === "number");
   if (!list.length) return null;
   const norm = p => (p ?? "").replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  let cwd = "", terminal = null;
-  try { cwd = norm(focused()?.cwd); terminal = focused()?.terminal ?? null; } catch { }
+  let cwd = "";
+  const terminal = frontPane()?.terminal ?? null;
+  try { cwd = norm(focused()?.cwd); } catch { }
   // The session of the focused agent's terminal (the status line records it), else the latest one in its folder.
   const mine = terminal ? list.filter(x => x.terminal === terminal) : [];
   if (mine.length) return mine.reduce((a, b) => b.at > a.at ? b : a);
