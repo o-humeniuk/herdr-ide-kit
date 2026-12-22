@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.12.2
+
+Speed:
+
+- Files, the search dialogs and Review answer faster: diffs are built for what is visible and Git's answers are reused (#277).
+- Windows: an optional worker, a small local program, makes the Files panel and file search faster still. `install --worker`
+  downloads it, checks its sha256 and keeps it up to date; `uninstall` removes it. It is built on GitHub and is not
+  signed. The kit works the same without it (#277, #281, #285, #286).
+
+Files panel:
+
+- One row is selected at a time (#279).
+- Folders that are Git repositories inside another folder show their branch (#283).
+
 ## 1.12.1
 
 - Names and prompts that are not in English are read correctly on Windows: file names in the marks and in Review, the
