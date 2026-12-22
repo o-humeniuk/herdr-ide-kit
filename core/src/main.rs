@@ -29,6 +29,31 @@ fn hidden(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+// The worker outlives its launcher. Handed the launcher's own stdout, it would keep a caller that reads that pipe to
+// its end waiting until the worker exits.
+#[cfg(windows)]
+fn keep_own_handles() {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    // STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+    for which in [-10_i32, -11, -12] {
+        // SAFETY: plain Win32 calls on this process's own standard handles; a missing one is skipped.
+        unsafe {
+            let handle = GetStdHandle(which as u32);
+            if !handle.is_null() && handle as isize != -1 {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+#[cfg(not(windows))]
+fn keep_own_handles() {}
+
 // Read while Git runs. A noisy grep stops at the mod's result cap.
 fn git(dir: &str, args: &[&str], grep: bool) -> Option<String> {
     let mut child = hidden(&mut Command::new("git"))
@@ -380,6 +405,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match env::args().nth(1).as_deref() {
         Some("start") => {
             // Pass the ephemeral endpoint to Herdr once, then close the launcher's pipes.
+            keep_own_handles();
             let mut child = hidden(&mut Command::new(env::current_exe()?))
                 .arg("shared")
                 .stdin(Stdio::null())

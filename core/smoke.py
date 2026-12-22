@@ -5,6 +5,7 @@ from pathlib import Path
 import statistics
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -86,3 +87,17 @@ finally:
     if worker.poll() is None:
         worker.terminate()
     worker.wait(timeout=5)
+
+# `start` hands back the endpoint and returns while the worker runs on: a caller reading its output to the end must not
+# wait for the worker (#295).
+launcher = subprocess.Popen([str(binary), "start"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+output = []
+reader = threading.Thread(target=lambda: output.append(launcher.communicate()[0]), daemon=True)
+reader.start()
+reader.join(timeout=5)
+assert not reader.is_alive(), "start kept its output open while the worker runs"
+shared = json.loads(output[0])
+stop = urllib.request.Request("http://127.0.0.1:%d/v1" % shared["port"], data=json.dumps(dict(op="stop", dir="/")).encode(),
+                              headers={"X-Herdr-Kit": shared["token"]})
+with urllib.request.urlopen(stop, timeout=10) as response:
+    assert json.load(response) is True
