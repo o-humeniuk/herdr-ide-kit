@@ -1,0 +1,79 @@
+"""Run after cargo build --release, from any directory. Uses only a temporary repo."""
+import json
+import os
+from pathlib import Path
+import statistics
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+binary = Path(__file__).resolve().parent / "target" / "release" / ("herdr-kit-core.exe" if os.name == "nt" else "herdr-kit-core")
+worker = subprocess.Popen([str(binary), "serve"], stdout=subprocess.PIPE, text=True)
+try:
+    endpoint = json.loads(worker.stdout.readline())
+    with tempfile.TemporaryDirectory() as folder:
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=folder)
+
+        def request(op, token=endpoint["token"], **args):
+            body = json.dumps(dict(op=op, dir=folder, **args)).encode()
+            req = urllib.request.Request("http://127.0.0.1:%d/v1" % endpoint["port"], data=body,
+                                         headers={"X-Herdr-Kit": token})
+            with urllib.request.urlopen(req, timeout=10) as response:
+                return json.load(response)
+
+        git("init", "-q")
+        source = Path(folder) / "FileTransferObject.js"
+        source.write_text("hello\n", encoding="utf-8")
+        git("add", "--", source.name)
+        try:
+            request("index", token="wrong")
+            raise AssertionError("unauthenticated request succeeded")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+        index = request("index")
+        assert index["paths"] == source.name + "\0"
+        assert request("candidates", id=index["id"], words=["fto"]) == [0]
+        assert request("candidates", id=0, words=["fto"]) is None
+        assert request("grep", query="HELLO", cached=True, ignoreCase=True).startswith(source.name + "\0" + "1\0" + "1\0")
+        assert request("grep", query="missing") == ""
+        assert request("grep", query="h.llo", regex=True, word=True)
+        assert not request("grep", query="ell", word=True)
+        assert not request("grep", query="h.llo")
+        assert request("list") == {"git": True, "entries": [[source.name, False]]}
+        before = request("status")
+        new = Path(folder) / "新 [1].txt"
+        new.write_text("match\n" * 40, encoding="utf-8")
+        for _ in range(20):
+            if request("status") != before:
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError("status was not invalidated")
+        assert new.name in request("status")
+        assert len(request("grep", query="match", paths=[new.name]).splitlines()) == 20
+        git("add", "--", new.name)
+        for _ in range(20):
+            if new.name in request("index")["paths"]:
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError("index was not invalidated")
+        for n in range(32):
+            (Path(folder) / ("hit-%02d.txt" % n)).write_text("common\n" * 25, encoding="utf-8")
+        assert len(request("grep", query="common").splitlines()) == 600
+        time.sleep(.3)
+        request("status")
+        request("index")
+        for op in ("status", "list", "index"):
+            samples = []
+            for i in range(11):
+                start = time.perf_counter()
+                assert request(op) is not None
+                samples.append(1000 * (time.perf_counter() - start))
+            print(op, "median ms", round(statistics.median(samples), 2))
+finally:
+    worker.terminate()
+    worker.wait(timeout=5)

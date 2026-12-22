@@ -6,10 +6,17 @@ import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle
 import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand, layout } from "herdr";
 import { theme, page, guard } from "./style.js";
 import { openFile, reference, sendToAgent, paneName, agentPane, agentWord } from "./open.js";
+import { core } from "./core.js";
 import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
 const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
+
+async function scanStatus(root, on) {
+  const stdout = await core("status", root, { fresh: true }, on);
+  if (typeof stdout === "string") return { code: 0, stdout };
+  return exec("git", STATUS, { cwd: root, on, timeout: 30000 });
+}
 
 async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, cx, current) {
   const repo = JSON.stringify([on, root]), now = Date.now();
@@ -29,7 +36,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
         if (!allowInactive && window()?.active === false) return;
         next.started = Date.now();
         try {
-          next.status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on });
+          next.status = await scanStatus(root, on);
         } catch (error) {
           next.error = error;
         } finally {
@@ -44,7 +51,7 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
       scan = next;
     }
     // Resume through our own host task, so another copy's close cannot cancel our follow-up work.
-    while (current() && !scan.pollAt && !scan.task.is_done()) await cx.sleep(50);
+    while (current() && !scan.pollAt && !scan.task.is_done()) await cx.sleep(15);
     if (!current()) return null;
     if (!scan.pollAt) continue; // The scanning copy closed or reloaded.
     return scan;
@@ -260,6 +267,18 @@ const localWindows = on => !on && window()?.platform === "windows" && !settings(
 
 // Lists folders in one run of ls: a Map of path to entries, without the paths that cannot be listed. null: no ls.
 async function listMany(paths) {
+  // Small expansions are cheaper through the worker. Keep the single ls for large read-ahead batches.
+  if (!paths.length) return new Map();
+  if (paths.length <= 12) {
+    const lists = await Promise.all(paths.map(path => core("list", path)));
+    if (lists.every(list => Array.isArray(list?.entries))) {
+      return new Map(paths.map((path, i) => {
+        const entries = lists[i].entries.map(([name, dir]) => ({ name, dir }));
+        entries.git = lists[i].git;
+        return [path, entries];
+      }));
+    }
+  }
   const ls = await findLs();
   if (!ls) return null;
   const out = new Map(), files = new Map();
@@ -548,7 +567,7 @@ export default class Files extends View {
           if (localWindows(null)) { const paths = this.closed(tree); cx.spawn(() => readAhead(paths)); }
           const marks = {};
           const read = async at => {
-            const asked = Date.now(), status = await exec("git", STATUS, { cwd: at }).catch(() => null);
+            const asked = Date.now(), status = await scanStatus(at, null).catch(() => null);
             spent = Math.max(spent, Date.now() - asked);
             if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) marks[norm(under(at, entry.slice(3)))] = markOf(entry.slice(0, 2));
           };
@@ -715,6 +734,7 @@ export default class Files extends View {
       try {
         this.watch(cwd, context, cx);
         const dirtyAtListing = context.dirtyAt;
+        const resolving = exec("git", ["rev-parse", "--show-toplevel"], { cwd, on, timeout: 15000 }).catch(() => null);
         if (localWindows(on)) await listAhead(["", ...this.folders].map(path => path ? under(cwd, path) : cwd));
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
@@ -722,7 +742,7 @@ export default class Files extends View {
         }
         cx.notify();
         if (localWindows(on)) { const paths = this.closed(this.main()); cx.spawn(() => readAhead(paths)); }
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        const top = await resolving;
         if (!this.current(context)) return;
         const marks = {};
         let covered = dirtyAtListing;

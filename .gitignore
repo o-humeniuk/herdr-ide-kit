@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
+/core/target/
 
 # The share page is built by src/page.py; where it is published is one's own business.
 /page/

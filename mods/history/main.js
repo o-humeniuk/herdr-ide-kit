@@ -202,6 +202,7 @@ export default class History extends View {
     // The agent's folder as it is now, too: the way back after choosing another repository.
     const folders = [...new Set([this.here(this.space).cwd, this.where?.cwd, space?.folder, ...added].filter(Boolean).map(slash))];
     const tops = await Promise.all(folders.map(async f => {
+      if (f === this.root) return f;
       const r = await this.git(["rev-parse", "--show-toplevel"], 15000, f);
       return r.code === 0 ? slash(r.stdout.trim()) : null;
     }));
@@ -215,11 +216,13 @@ export default class History extends View {
     const token = this.opening = (this.opening ?? 0) + 1;
     this.root = root; this.start = null; this.search = null; this.details = new Map();
     this.path = path; this.pathFile = file;
-    const dir = await this.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const [dir, fp] = await Promise.all([
+      this.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]), this.fingerprint(),
+    ]);
     if (token !== this.opening) return;
     this.gitDir = dir.code === 0 ? slash(dir.stdout.trim()) : null;
     this.watch?.cancel(); this.watch = null;
-    await this.reload(cx);
+    await this.reload(cx, fp);
   }
 
   // The refs as they are now: when they change, the first page is read again (the picked commit stays picked).
@@ -358,7 +361,7 @@ export default class History extends View {
     if (!c || this.details.has(c.hash) || this.reading.has(c.hash)) return;
     const hash = c.hash;
     cx.spawn(async cx => {
-      await cx.sleep(150);
+      await cx.sleep(this.on ? 150 : 70);
       if (this.shown()[this.at]?.hash !== hash || this.details.has(hash) || this.reading.has(hash)) return;
       this.reading.add(hash);
       const range = c.parents.length > 1 ? [`${hash}^1`, hash] : [hash];

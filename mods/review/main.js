@@ -397,14 +397,14 @@ export default class Review extends View {
           const [id, s] = session, pick = this.turnPick !== null ? s.turns?.[this.turnPick] ?? null : null;
           // The whole session: its first turn's start to its last turn's end; a picked turn: that turn.
           base = pick ? pick.before : s.start; tip = pick ? pick.after : s.end;
-          const ok = await this.git(["cat-file", "-e", `${base}^{tree}`]), ok2 = await this.git(["cat-file", "-e", `${tip}^{tree}`]);
+          const [ok, ok2] = await Promise.all([base, tip].map(id => this.git(["cat-file", "-e", `${id}^{tree}`])));
           if (ok.code !== 0 || ok2.code !== 0) throw new Error("This session's saved work trees are gone from git (cleaned up)");
           label = pick ? `turn ${this.turnPick + 1} of the session "${this.nameOf(s)}"` : `the session "${this.nameOf(s)}"`;
           scope = { mode, id, s, pick: pick ? this.turnPick : null };
           if (!pick && !s.cut) only = new Set(s.paths ?? []);
         } else if (mode === "local") {
           // The work tree against HEAD (nothing committed yet: against nothing).
-          base = await verify("HEAD") ?? EMPTY_TREE;
+          base = headRun.code === 0 ? headRun.stdout.trim() : EMPTY_TREE;
           label = "uncommitted changes";
         } else if (mode === "last") {
           const n = Math.max(1, parseInt(arg, 10) || 1);
@@ -413,7 +413,7 @@ export default class Review extends View {
           scope = { mode, n };
         } else if (mode === "commit") {
           const ref = arg || "HEAD";
-          tip = await verify(ref);
+          tip = refRun?.code === 0 ? refRun.stdout.trim() : null;
           if (!tip) throw new Error(`No commit ${ref}`);
           base = await verify(`${tip}^`) ?? EMPTY_TREE;
           label = `commit ${tip.slice(0, 9)}`;
@@ -1230,20 +1230,51 @@ export default class Review extends View {
     cx.spawn(async cx => {
       try {
         while (this.streamQueue.length) {
-          const path = this.streamQueue.shift(), file = this.files.find(f => f.path === path), tag = this.streamTag;
-          if (!file) continue;
-          const got = await this.diffOf(file, cx);
-          // Read again meanwhile: what came is out of date, and asked for again while in sight.
-          if (tag !== this.streamTag) continue;
-          this.streamDiffs.set(path, { ...got, tag });
-          this.streamVer++; cx.notify();
+          const tag = this.streamTag, group = [];
+          while (this.streamQueue.length && group.length < 6) {
+            const path = this.streamQueue[0], file = this.files.find(f => f.path === path);
+            if (!file || !this.isOpen(file) || this.streamDiffs.get(path)?.tag === tag) { this.streamQueue.shift(); continue; }
+            // Renames, new files, other repositories and unusually large patches keep the single-file path.
+            const simple = !file.old && !file.fresh && !file.binary && !file.root && !file.range && !file.rel
+              && file.add + file.del < 1500 && !/[\x00-\x1f"\\]/.test(path) && (this.opts().context ?? 3) < 100000;
+            if (group.length && !simple) break;
+            this.streamQueue.shift(); group.push(file);
+            if (!simple) break;
+          }
+          if (!group.length) continue;
+          const patches = group.length > 1 ? await this.batchDiff(group) : null;
+          for (const file of group) {
+            if (tag !== this.streamTag) break;
+            const got = await this.diffOf(file, cx, patches?.get(file.path));
+            if (tag !== this.streamTag) break;
+            this.streamDiffs.set(file.path, { ...got, tag });
+            this.streamVer++;
+            if (!patches) cx.notify();
+          }
+          if (patches && tag === this.streamTag) cx.notify();
         }
       } finally { this.pumping = false; }
     });
   }
 
+  // Match complete headers, independent of Git's path order. Fall back if Git
+  // quoted a path, combined a rename, omitted a patch or hit the output limit.
+  async batchDiff(group) {
+    const paths = group.map(f => f.path);
+    const r = await this.git(["--literal-pathspecs", ...diffArgs(this.opts()), "--no-renames",
+      "--src-prefix=a/", "--dst-prefix=b/", ...this.range, "--", ...paths], 60000);
+    if (r.code !== 0 || r.stdout.length > 2000000) return null;
+    const headers = new Map(paths.map(p => [`diff --git a/${p} b/${p}`, p])), out = new Map();
+    for (const patch of r.stdout.split(/(?=^diff --git )/m)) {
+      const path = headers.get(patch.slice(0, patch.indexOf("\n")).trimEnd());
+      if (!path || out.has(path)) return null;
+      out.set(path, { code: 0, stdout: patch });
+    }
+    return out.size === group.length ? out : null;
+  }
+
   // One file's diff as the one-file view builds it: { view } or { note }.
-  async diffOf(file, cx) {
+  async diffOf(file, cx, patch) {
     const range = this.range, root = this.root, on = this.on, o = this.opts(), tag = this.streamTag;
     const pause = async () => { if (this.streamTag !== tag) throw new Error("stale"); await cx.sleep(1); };
     try {
@@ -1256,7 +1287,7 @@ export default class Review extends View {
         return { view };
       }
       const paths = file.old ? [file.oldRel ?? file.old, file.rel ?? file.path] : [file.rel ?? file.path];
-      const r = await this.gitIn(file.root ?? root, [...diffArgs(o), "-M", ...(file.range ?? range), "--", ...paths], 60000);
+      const r = patch ?? await this.gitIn(file.root ?? root, ["--literal-pathspecs", ...diffArgs(o), "-M", ...(file.range ?? range), "--", ...paths], 60000);
       const lines = r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, at = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
       if (!lines) return { note: r.stderr || "git could not compare this file" };
       if (at < 0) return { note: file.binary ? "A binary file changed" : o.ignoreSpace ? "Only whitespace changed" : file.old ? `Renamed from ${file.old}, content unchanged` : "No text changes" };

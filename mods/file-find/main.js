@@ -15,11 +15,12 @@ import { spaces, panes, focused, exec, readTextFile, props, home, closeOverlay, 
 import { theme, page, pill, num, guard } from "./style.js";
 import { openFile } from "./open.js";
 import { fileType } from "./types.js";
+import { core } from "./core.js";
 import { MODE } from "./mode.js";
 
 const ROW = 28, SHOWN = 60, PAGE = 14, PANEL = 270;
 // Herdr stops a script step that runs long (about half a second), so a search works in steps of this many ms.
-const FIRST = 30, NEXT = 45;
+const FIRST = 10, NEXT = 16;
 // Text search: lines shown, lines taken from one file, lines gathered in all, repositories searched at a time.
 const TEXT_SHOWN = 120, PER_FILE = 20, TEXT_MAX = 600, AT_ONCE = 6;
 const LABEL = {
@@ -116,8 +117,18 @@ async function walkList(source) {
 // Lines with the text in a walked folder, in git grep's form (path NUL line NUL column NUL text, one a line).
 // git grep, its output cut where it runs: git grep limits lines per file only, and a common word printed tens of MB,
 // more than exec brings back (cut at 8 MiB on Windows, failed on another machine).
-const GIT_GREP = `cd "$1" 2>/dev/null || exit 3; shift; git -c core.quotepath=false "$@" | head -n ${TEXT_MAX}`;
+const GIT_GREP = `PATH=/usr/bin:/bin:$PATH; cd "$1" 2>/dev/null || exit 3; shift; git -c core.quotepath=false "$@" | head -n ${TEXT_MAX}`;
 async function gitGrep(args, cwd, on) {
+  // The excluded-file pass needs Git pathspecs. All other paths are literal.
+  if (!on && !args.includes("--no-exclude-standard")) {
+    const split = args.indexOf("-e"), tail = args.slice(split + 2);
+    const flags = args.slice(0, split);
+    const result = await core("grep", cwd, {
+      query: args[split + 1], cached: flags.includes("--cached"), regex: flags.includes("-E"),
+      ignoreCase: flags.includes("-i"), word: flags.includes("-w"), paths: tail.length ? tail.slice(1) : undefined,
+    });
+    if (typeof result === "string") return result;
+  }
   const sh = await shell(on);
   if (!sh) return git(args, cwd, on);
   const r = await exec(sh, ["-c", GIT_GREP, "grep", cwd, ...args], { on, timeout: 30000 }).catch(() => null);
@@ -133,7 +144,7 @@ async function repoGrep(repo, args, q) {
   if (repo.on || window()?.platform !== "windows" || settings()?.wsl) return whole();
   const [index, status] = await Promise.all([
     gitGrep([...args, "--cached", "-e", q], repo.top, repo.on),
-    git(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], repo.top, repo.on)]);
+    repoStatus(repo)]);
   if (index === null || status === null) return whole();
   const changed = new Map(list(status).map(e => [e.slice(3), e[0] === "D" || e[1] === "D"]));
   if (!changed.size) return index;
@@ -185,11 +196,12 @@ const walkSource = (folder, on, repos, prefix, here) =>
 
 // The workspace: the terminal's folder (the top of its repository when it is in one) and the folders added in the
 // Files panel that are not inside it.
-async function workspaceFolders(where) {
+async function workspaceFolders(where, lookup) {
   if (!where.cwd) return [];
-  const found = (await git(["rev-parse", "--show-toplevel"], where.cwd, where.on))?.trim(), main = found ? slash(found) : where.cwd;
+  const found = (await (lookup ?? git(["rev-parse", "--show-toplevel"], where.cwd, where.on)))?.trim(), main = found ? slash(found) : where.cwd;
   const inside = (a, b) => (a + "/").toLowerCase().startsWith(b.toLowerCase() + "/");
   const out = [main];
+  out.inRepo = Boolean(found);
   for (const extra of addedFolders(where)) if (!out.some(f => inside(extra, f))) out.push(extra);
   return out;
 }
@@ -244,12 +256,25 @@ const untrackedIn = out => {
 
 // One repository's file names as git prints them. `more`: the files .git/info/exclude keeps out (notes, plans,
 // drafts) instead of the tracked and new ones: slower, so it comes second.
+async function repoStatus(repo) {
+  const data = await core("status", repo.top, {}, repo.on);
+  return data ?? git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], repo.top, repo.on);
+}
+
+async function tracked(repo) {
+  const data = await core("index", repo.top, {}, repo.on);
+  if (typeof data?.paths === "string") {
+    repo.indexId = data.id;
+    return data.paths;
+  }
+  return git(["ls-files", "-z", "--cached"], repo.top, repo.on);
+}
+
 async function repoList(repo, more) {
   if (repo.walk) return more ? "" : walkList(repo);
   // Tracked files and the new ones from git status, side by side: faster than one `ls-files --others` walk.
   if (!more) {
-    const [cached, status] = await Promise.all([git(["ls-files", "-z", "--cached"], repo.top, repo.on),
-      git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], repo.top, repo.on)]);
+    const [cached, status] = await Promise.all([repo.tracked ?? tracked(repo), repoStatus(repo)]);
     if (cached === null) return "";
     const fresh = untrackedIn(status);
     return fresh.length ? `${cached}${cached && !cached.endsWith("\0") ? "\0" : ""}${fresh.join("\0")}\0` : cached;
@@ -461,6 +486,11 @@ export default class FileFind extends View {
     });
   }
 
+  lookupRoot() {
+    if (!this.where.cwd) return null;
+    return this.rootLookup ??= git(["rev-parse", "--show-toplevel"], this.where.cwd, this.where.on);
+  }
+
   // Lists the files of the scope: at once from the last listing, then again from disk.
   async index(cx) {
     const { cwd, on } = this.where, turn = ++this.turn, stale = () => turn !== this.turn;
@@ -469,13 +499,13 @@ export default class FileFind extends View {
     // All folders: a folder added to the Files panel or taken away makes another listing.
     const scope = this.scope, addedKey = scope.kind === "all" ? addedFolders(this.where).join("|").toLowerCase() : "";
     const key = `${scope.kind}|${placeKey(scope.path ?? cwd, on)}|${addedKey}`, cached = CACHE.get(key);
-    const use = files => { this.files = files; this.pools = []; this.state = files.length ? "" : "No files here"; this.search(cx); };
+    const use = (files, index = null) => { this.nativeIndex = index; this.files = files; this.pools = []; this.state = files.length ? "" : "No files here"; this.search(cx); };
     if (cached) {
       this.top = cached.top; this.repos = cached.repos; this.folders = cached.folders; this.capped = cached.capped;
-      if (this.files !== cached.files) use(cached.files);
+      if (this.files !== cached.files) use(cached.files, cached.index);
       // A listing this fresh is not asked for again: many repositories mean many git runs.
       if (Date.now() - cached.at < (scope.kind === "all" ? 30000 : 3000)) return;
-    } else if (MODE === "file") { this.files = []; this.pools = []; this.found = []; this.total = 0; say("Looking for files…"); }
+    } else if (MODE === "file") { this.nativeIndex = null; this.files = []; this.pools = []; this.found = []; this.total = 0; say("Looking for files…"); }
     else { this.textRepos = null; this.hits = []; this.total = 0; say("Looking for folders…"); }
     let repos, top, folders = 1;
     if (scope.kind === "repo") { repos = [{ top: scope.path, prefix: "", here: false, on }]; top = scope.path; }
@@ -486,11 +516,14 @@ export default class FileFind extends View {
     } else {
       // All folders: what the Files panel shows, the terminal's folder (its repository) and the folders added there.
       // Never the folder around them: that can be a whole drive. ↑ Up widens on purpose.
-      const list = await workspaceFolders(this.where);
+      const list = await workspaceFolders(this.where, this.lookupRoot());
       if (stale()) return;
       top = list[0]; folders = list.length;
       // With added folders each one's paths start with its name, so that they can be told apart.
-      repos = (await Promise.all(list.map((f, i) => folderSources(f, on, i === 0, list.length > 1 ? lastPart(f) + "/" : "")))).flat();
+      repos = (await Promise.all(list.map((f, i) => {
+        const prefix = list.length > 1 ? lastPart(f) + "/" : "";
+        return i === 0 && list.inRepo ? [{ top: f, prefix, here: true, on }] : folderSources(f, on, i === 0, prefix);
+      }))).flat();
     }
     if (scope.kind !== "all" && repos.length === 1 && !repos[0].walk) top = repos[0].top;
     if (stale()) return;
@@ -521,11 +554,19 @@ export default class FileFind extends View {
       return out;
     };
     const names = repos.map(r => r.top).join("\n");
+    // Only a single unprefixed repository has the worker's exact path order.
+    const native = count => repos.length === 1 && !repos[0].prefix && repos[0].indexId && count > 4000
+      ? { dir: repos[0].top, id: repos[0].indexId, count } : null;
+    let quickFiles = null;
     // A first opening shows the tracked files at once: listing them is some ten times faster than with the new ones.
     if (!cached && repos.some(r => !r.walk)) {
-      const quick = await Promise.all(repos.map(r => r.walk ? "" : git(["ls-files", "-z", "--cached"], r.top, r.on).then(t => t ?? "")));
+      const quick = await Promise.all(repos.map(async r => r.walk ? "" : (r.tracked = await tracked(r)) ?? ""));
       if (stale()) return;
-      if (quick.some(Boolean)) use(await build(quick, false));
+      if (quick.some(Boolean)) {
+        const files = await build(quick, false);
+        if (stale()) return;
+        quickFiles = files; use(files, native(files.length));
+      }
       if (stale()) return;
     }
     const main = await each(false);
@@ -533,19 +574,21 @@ export default class FileFind extends View {
     this.capped = repos.some((r, i) => r.walk && list(main[i]).length >= WALK_MAX);
     // Nothing new on disk: the files shown stay as they are, and so does what was found in them.
     const same = cached && cached.names === names && cached.main.every((text, i) => text === main[i]);
-    const first = same ? cached.first : await build(main, false);
+    const unchanged = quickFiles && repos.every((r, i) => (r.tracked ?? "") === main[i]);
+    const first = same ? cached.first : unchanged ? quickFiles : await build(main, false);
     if (stale()) return;
-    if (!cached) use(first);
+    const index = quickFiles ? native(quickFiles.length) : null;
+    if (!cached && !unchanged) use(first, index);
     const extra = await each(true);
     if (stale()) return;
     if (same && cached.extra.every((text, i) => text === extra[i])) { cached.at = Date.now(); return; }
-    const files = first.concat(await build(extra, true));
+    const files = extra.some(Boolean) ? first.concat(await build(extra, true)) : first;
     if (stale()) return;
     // The last few listings only: one of a large repository holds some 10 MB.
     CACHE.delete(key);
     while (CACHE.size >= 4) CACHE.delete(CACHE.keys().next().value);
-    CACHE.set(key, { at: Date.now(), top: this.top, repos: this.repos, folders: this.folders, capped: this.capped, names, main, extra, first, files });
-    use(files);
+    CACHE.set(key, { at: Date.now(), top: this.top, repos: this.repos, folders: this.folders, capped: this.capped, names, main, extra, first, files, index });
+    if (this.files !== files) use(files, index);
   }
 
   // With nothing typed: the files open in viewer tabs, then the ones Claude Code wrote last; those of the space's
@@ -564,7 +607,7 @@ export default class FileFind extends View {
     } catch { /* no list yet */ }
     // This space's folders come first. Recent files lists the rest after them, under a line; Find file, which
     // searches this space, leaves them out. A space with no folder known keeps the whole list.
-    const roots = (await workspaceFolders(this.where).catch(() => [])).map(f => slash(f).toLowerCase() + "/");
+    const roots = (await workspaceFolders(this.where, this.lookupRoot()).catch(() => [])).map(f => slash(f).toLowerCase() + "/");
     let list = [...out.values()];
     if (roots.length) {
       const mine = list.filter(x => roots.some(root => x.abs.toLowerCase().startsWith(root)));
@@ -583,7 +626,7 @@ export default class FileFind extends View {
   //   Backspace goes back to an earlier one without searching).
   // - Herdr stops a script step that runs long: the search works for FIRST ms right away and, if not done, goes on
   //   in steps of NEXT ms. A newer key starts over.
-  search(cx) {
+  search(cx, narrowed = null) {
     if (MODE === "text") return this.grep(cx);
     const raw = this.query.trim().replace(/\\/g, "/").replace(/:\d*$/, ""), text = raw.toLowerCase();
     const typed = words(this.query), turn = ++this.typed, began = Date.now();
@@ -593,7 +636,20 @@ export default class FileFind extends View {
     const within = pool => text.startsWith(pool.text) && !text.slice(pool.text.length).includes("/");
     while (this.pools.length && !within(this.pools[this.pools.length - 1])) this.pools.pop();
     const last = this.pools[this.pools.length - 1], again = last?.raw === raw;
-    const pool = again ? [] : last ? last.found : this.files;
+    const index = this.nativeIndex;
+    if (index && !last && !narrowed && typed.every(w => !w.folder && w.name)) {
+      this.searching = true; cx.notify();
+      cx.spawn(async cx => {
+        const hits = await core("candidates", index.dir, { id: index.id, words: typed.map(w => w.name) });
+        if (turn !== this.typed || index !== this.nativeIndex) return;
+        // Untracked and explicitly included files follow the tracked portion.
+        const pool = Array.isArray(hits) && hits.length < index.count / 2
+          ? hits.map(i => this.files[i]).concat(this.files.slice(index.count)) : this.files;
+        this.search(cx, pool);
+      });
+      return;
+    }
+    const pool = again ? [] : last ? last.found : narrowed ?? this.files;
     const found = again ? last.found : [], scores = again ? last.scores : [];
     let i = 0;
     const scan = budget => {
@@ -632,7 +688,7 @@ export default class FileFind extends View {
     if (key === this.searched) { this.searching = false; cx.notify(); return; }
     this.searching = true; cx.notify();
     cx.spawn(async cx => {
-      await cx.sleep(250);
+      await cx.sleep(this.where.on ? 250 : 100);
       const stale = () => turn !== this.typed;
       if (stale()) return;
       const flags = { ci: !this.cased, word: this.word, regex: this.regex };
@@ -660,7 +716,7 @@ export default class FileFind extends View {
           }));
           if (stale()) return;
           part.forEach((repo, n) => take(repo, outs[n], more));
-          show();
+          if (outs.some(Boolean)) show();
         }
       }
       this.searching = false; this.searched = key; this.took = Date.now() - began;

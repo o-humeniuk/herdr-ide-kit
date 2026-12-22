@@ -100,6 +100,30 @@ Leave a part out with `--no-keys`, `--no-hook`, `--no-usage` (tab row and status
 pane header) or `--no-rules` (`CLAUDE.md` and `AGENTS.md`). Other folders: `--herdr-home DIR`, `--claude-home DIR`,
 `--codex-home DIR`. Remove everything with `python dist/herdr-ide-kit.py uninstall`.
 
+### Optional Rust helper on Windows
+
+With the mods from this checkout, the Files panel and search dialogs can share one local worker.
+It lists folders, keeps up to eight repositories' file lists and Git status in memory, narrows
+large file searches and runs bounded Git searches without starting a shell. The dialog still
+ranks and highlights matches. WSL and remote spaces use the existing commands.
+
+To add it separately, build from this checkout with stable Rust 1.89 or newer and Git on PATH.
+In PowerShell, with the default Herdr home, run
+
+```powershell
+cargo build --locked --release --manifest-path core/Cargo.toml
+Copy-Item core/target/release/herdr-kit-core.exe "$HOME/.config/herdr-app/herdr-kit-core.exe"
+```
+
+Use your Herdr home instead if you set `HERDR_APP_HOME`. The worker starts on demand, listens
+only on loopback and exits after five idle minutes. Keep the `.endpoint` file beside the executable
+private. It contains the temporary access token. The Python installer leaves this optional
+executable alone. To remove it, close Herdr, let the worker exit and remove `herdr-kit-core.exe`
+and its `.lock` file from that folder. The mods also work without it.
+
+To test the helper after building, run `cargo test --locked --manifest-path core/Cargo.toml`
+and `python core/smoke.py`. The latter uses a temporary Git repository.
+
 ## What the installer changes
 
 | Where | Change |

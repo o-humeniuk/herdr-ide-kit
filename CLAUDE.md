@@ -40,6 +40,7 @@ by `pull.py`) makes the copies, and `build.py` refuses to build when one differs
 | `review/diff.js`, `review/notes.js` | `md-view` (the viewer's diff and its review notes); `notes.js` also `agents-overview` |
 | `md-view/frames.js`, `md-view/goto.js` | `stack-frame` (a stack frame from a terminal's selection) |
 | `file-find/main.js`, `file-find/types.js` | `text-find`, `recent-files` (the same dialog; `mode.js` says which) |
+| `file-find/core.js` | `text-find`, `recent-files`, `claude-files` (optional local Rust helper) |
 | `claude-usage/chip.js`, `claude-usage/working.js` | `ide-tabs`, by the installer, on the user's machine; `working.js` also `ide-side` |
 
 `file-find/types.js` repeats the file-type table of `claude-files/main.js`. Keep the two in step by hand.

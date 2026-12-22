@@ -397,8 +397,20 @@ export default class MdView extends View {
           if (m) this.heads.push({ level: m[1].length, title: plain(m[2]), block, line: b.from + 1 });
         });
       }
-      if (this.text !== null && !this.markdown && !this.isLog) this.makeStructure();
       if (this.source) this.editor();
+      if (this.text !== null && !this.markdown && !this.isLog) {
+        // Let the editor draw before scanning a large file for an outline that is closed.
+        if (this.structureOn || this.text.length < 32000) this.makeStructure();
+        else {
+          const loaded = this.blocks;
+          cx.spawn(async cx => {
+            await cx.sleep(16);
+            if (this.blocks !== loaded || this.editing) return;
+            this.makeStructure();
+            if (this.structure.length) cx.notify();
+          });
+        }
+      }
       this.search();
       if (this.showDiff) this.loadDiff(cx);
       const line = this.wantLine, mark = this.wantMark;
