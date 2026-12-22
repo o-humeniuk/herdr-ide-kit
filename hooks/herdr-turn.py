@@ -97,7 +97,7 @@ def write_json(target, data):
 
 def git(args, cwd, env=None):
     return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false"] + args, cwd=cwd, env=env,
-                          capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
+                          capture_output=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
 
 
 def tree_of(root, index_file):
@@ -748,7 +748,8 @@ def main():
         snap(json.loads(sys.argv[2]))
         return
     try:
-        event = json.load(sys.stdin)
+        # As UTF-8, what both agents write: sys.stdin would read it in the code page of Windows.
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     except ValueError:
         return
     name = event.get("hook_event_name")

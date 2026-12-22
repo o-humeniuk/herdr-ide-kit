@@ -69,7 +69,8 @@ def main():
     if os.environ.get("HERDR_IDE_KIT_REVIEWER"):
         return
     try:
-        event = json.load(sys.stdin)
+        # As UTF-8, what both agents write: sys.stdin would read it in the code page of Windows.
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     except ValueError:
         return
     files = patched(event) if event.get("tool_name") == "apply_patch" else written(event)

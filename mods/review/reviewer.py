@@ -112,7 +112,7 @@ def codex(args, prompt, cwd, timeout):
 def codex_scope(cwd):
     """What `codex exec review` is asked: the branch since origin/HEAD with what is not committed, as /code-review looks."""
     def git(*args):
-        r = subprocess.run(["git", "--no-optional-locks"] + list(args), cwd=cwd, capture_output=True, text=True, timeout=30, creationflags=NO_WINDOW)
+        r = subprocess.run(["git", "--no-optional-locks"] + list(args), cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
         return r.stdout.strip() if r.returncode == 0 else ""
     base = git("merge-base", "HEAD", "origin/HEAD")
     if not base or base == git("rev-parse", "HEAD"):
