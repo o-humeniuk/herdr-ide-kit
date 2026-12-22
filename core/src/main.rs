@@ -1,6 +1,7 @@
 //! Optional local worker. The endpoint lives beside the executable while running.
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
+use std::net::{TcpListener, TcpStream};
 use std::{
     collections::HashMap,
     env, fs,
@@ -14,7 +15,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tiny_http::{Method, Request, Response, Server};
 use wait_timeout::ChildExt;
 
 const MAX: usize = 8 * 1024 * 1024;
@@ -265,6 +265,22 @@ fn execute(repos: &Repos, req: &Value) -> Option<Value> {
             git(dir, &args, true).map(Value::String)
         }
         "status" | "index" | "candidates" => {
+            // Fresh reads need no watcher or repository cache. In particular,
+            // opening a recursive Windows watch can delay the first status.
+            if req["op"] == "status" && req["fresh"] == true {
+                return git(
+                    dir,
+                    &[
+                        "status",
+                        "--porcelain=v1",
+                        "-z",
+                        "--no-renames",
+                        "--untracked-files=all",
+                    ],
+                    false,
+                )
+                .map(Value::String);
+            }
             let repo = {
                 let mut table = repos.lock().ok()?;
                 if table.len() >= 8 && !table.contains_key(dir) {
@@ -283,30 +299,70 @@ fn execute(repos: &Repos, req: &Value) -> Option<Value> {
     }
 }
 
-fn serve(mut request: Request, token: &str, repos: &Repos) {
-    let headers = request.headers();
-    if request.method() != &Method::Post
-        || request.url() != "/v1"
-        || !headers
-            .iter()
-            .any(|h| h.field.equiv("X-Herdr-Kit") && h.value.as_str() == token)
-        || headers.iter().any(|h| h.field.equiv("Origin"))
-        || request.body_length().unwrap_or(usize::MAX) > 256 * 1024
-    {
-        let _ = request.respond(Response::empty(403));
-        return;
-    }
-    let answer = serde_json::from_reader::<_, Value>(request.as_reader())
-        .ok()
-        .and_then(|req| {
-            if req["op"] == "stats" {
-                return Some(json!({"requests": REQUESTS.load(Ordering::Relaxed)}));
+// Send headers and body together with Nagle disabled. Small responses otherwise
+// incur a delayed ACK on Windows loopback.
+fn serve(mut stream: TcpStream, token: &str, repos: &Repos) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let result = (|| -> io::Result<()> {
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut header = Vec::new();
+        loop {
+            let mut line = Vec::new();
+            let n = reader.by_ref().take(8193).read_until(b'\n', &mut line)?;
+            if n == 0 || header.len() + n > 8192 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "header"));
             }
-            let value = execute(repos, &req)?;
-            REQUESTS.fetch_add(1, Ordering::Relaxed);
-            Some(value)
-        });
-    let _ = request.respond(Response::from_string(json!(answer).to_string()));
+            header.extend_from_slice(&line);
+            if line == b"\r\n" {
+                break;
+            }
+        }
+        let header = std::str::from_utf8(&header)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "header"))?;
+        let mut lines = header.split("\r\n");
+        let mut allowed = lines.next().is_some_and(|s| s == "POST /v1 HTTP/1.1");
+        let mut length = None;
+        let mut authenticated = false;
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                let value = value.trim();
+                if name.eq_ignore_ascii_case("origin")
+                    || name.eq_ignore_ascii_case("transfer-encoding")
+                {
+                    allowed = false;
+                }
+                if name.eq_ignore_ascii_case("x-herdr-kit") {
+                    authenticated = value == token;
+                }
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.parse::<usize>().ok();
+                }
+            }
+        }
+        let answer = if allowed && authenticated && length.is_some_and(|n| n <= 256 * 1024) {
+            let mut body = vec![0; length.unwrap()];
+            reader.read_exact(&mut body)?;
+            serde_json::from_slice::<Value>(&body).ok().and_then(|req| {
+                if req["op"] == "stats" {
+                    return Some(json!({"requests": REQUESTS.load(Ordering::Relaxed)}));
+                }
+                let value = execute(repos, &req)?;
+                REQUESTS.fetch_add(1, Ordering::Relaxed);
+                Some(value)
+            })
+        } else {
+            stream.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )?;
+            return Ok(());
+        };
+        let body = json!(answer).to_string();
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+        stream.write_all(response.as_bytes())
+    })();
+    let _ = result;
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -350,8 +406,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
                 owner = Some(lock);
             }
-            let server = Arc::new(Server::http("127.0.0.1:0")?);
-            let port = server.server_addr().to_ip().unwrap().port();
+            let server = Arc::new(TcpListener::bind("127.0.0.1:0")?);
+            let port = server.local_addr()?.port();
             let mut bytes = [0_u8; 32];
             getrandom::fill(&mut bytes).map_err(|_| "no randomness")?;
             let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -367,9 +423,9 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 let (server, repos, token, last) =
                     (server.clone(), repos.clone(), token.clone(), last.clone());
                 thread::spawn(move || {
-                    while let Ok(request) = server.recv() {
+                    while let Ok((stream, _)) = server.accept() {
                         *last.lock().unwrap() = Instant::now();
-                        serve(request, &token, &repos);
+                        serve(stream, &token, &repos);
                     }
                 });
             }
