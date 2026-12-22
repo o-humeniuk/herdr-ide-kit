@@ -5,7 +5,7 @@
   "overlay": {
     "kind": "dialog",
     "width": 640,
-    "height": 560
+    "height": 600
   },
   "palette": [
     {
