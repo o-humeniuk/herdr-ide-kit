@@ -14,7 +14,8 @@ At a turn's end it also reads what the session's transcript added since the last
 files Claude's tools wrote and the model, for Review's session Overview and Plan.
 A session can work in several repositories: each turn snapshots all it has met (session-repos.json keeps them per
 session), and a turn's end adds those it wrote files in or committed in (`cd` / `git -C`). A repository met during a turn
-is compared with its last commit for that turn, which is then marked approximate.
+is compared with its last commit for that turn, less what was uncommitted before it, and the turn is marked
+approximate.
 On SessionStart (a new claude, or /clear) the session is kept at once with no turns, so Review shows it before its first
 turn ends. The transcript's names are kept too: a /rename (`title`), Claude's title (`ai_title`), and the name /clear
 carried over from the session before (`inherited`), which is not this session's.
@@ -39,9 +40,12 @@ USAGE_SESSIONS, USAGE_AGE = 12, 2 * 86400000  # sessions in codex.json, as the s
 FIRST_READ = 32 << 20  # a transcript read the first time: at most its last 32 MB
 REPOS, REPOS_KEPT, NEW_ROOTS = "session-repos.json", 50, 8  # each session's repositories; at most 8 new ones a turn
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-# A command that changes a repository through git, and the folders it names (cd X, git -C X).
-GIT_WRITES = re.compile(r'\bgit\b[^|;&\n]*\b(commit|add|am|apply|checkout|switch|merge|rebase|reset|restore|rm|mv|stash|cherry-pick|revert)\b')
-FOLDERS = re.compile(r'(?:\b(?:cd|pushd)|\bgit\s+-C)\s+(?:"([^"]+)"|\'([^\']+)\'|([^\s;&|)]+))')
+# What a command does in turn: goes to a folder (cd X), or changes a repository through git, with git's own options (-C X).
+ARG = r'(?:"[^"]*"|\'[^\']*\'|[^\s;&|)"\'])+'
+STEPS = re.compile(r'\b(?:cd|pushd)\s+(?P<cd>' + ARG + r')'
+                   r'|\bgit(?P<options>(?:\s+(?:-[Cc]\s+' + ARG + r'|--?[\w-]+(?:=' + ARG + r')?))*)\s+'
+                   r'(?:commit|add|am|apply|checkout|switch|merge|rebase|reset|restore|rm|mv|stash(?!\s+(?:list|show)\b)|cherry-pick|revert)(?![\w-])')
+GIT_FOLDER = re.compile(r'\s-C\s+(' + ARG + r')')
 # A plan file named anywhere: …/plans/[<folders>/]<name>.md or a superpowers spec, absolute or relative to the session's folder.
 PLAN = re.compile(r'(?:[A-Za-z]:)?(?:[^\s\x22\x27`<>|*?:;,()\[\]]*[\\/])?(?:plans|superpowers[\\/]specs)[\\/]'
                   r'(?:[^\s\x22\x27`<>|*?:;,()\[\]\\/]+[\\/]){0,3}[^\s\x22\x27`<>|*?:;,()\[\]\\/]+\.md', re.I)
@@ -95,8 +99,8 @@ def write_json(target, data):
             os.remove(tmp)
 
 
-def git(args, cwd, env=None):
-    return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false"] + args, cwd=cwd, env=env,
+def git(args, cwd, env=None, given=None):
+    return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false"] + args, cwd=cwd, env=env, input=given,
                           capture_output=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
 
 
@@ -218,14 +222,23 @@ def note(found, kind, p, cwd):
 
 
 def note_dirs(found, command):
-    """A repository changed through git in a command: the folders it names. True when it changes one."""
-    if not isinstance(command, str) or len(command) > 20000 or not GIT_WRITES.search(command):
+    """The folders a command changes a repository in through git: git's -C, else the last cd. A folder that is only
+    looked at is not one. True when it changes one in the folder it was started in."""
+    if not isinstance(command, str) or len(command) > 20000:
         return False
-    for m in FOLDERS.findall(command):
-        d = next(x for x in m if x)
-        if os.path.isabs(d) or re.match(r"^[A-Za-z]:", d):
-            found["dirs"].append(os.path.normpath(d).replace("\\", "/"))
-    return True
+    here, own = "", False
+    for m in STEPS.finditer(command):
+        if m["cd"]:
+            here = os.path.join(here, re.sub("[\"']", "", m["cd"]))
+            continue
+        at = here
+        for d in GIT_FOLDER.findall(m["options"]):
+            at = os.path.join(at, re.sub("[\"']", "", d))
+        if os.path.isabs(at) or re.match(r"^[A-Za-z]:", at):
+            found["dirs"].append(os.path.normpath(at).replace("\\", "/"))
+        else:
+            own = True
+    return own
 
 
 def read_transcript(path, offset):
@@ -460,6 +473,44 @@ def head_tree(root, since):
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else EMPTY_TREE
 
 
+def first_tree(root, after, since, edits):
+    """head_tree with what was already uncommitted when the turn began: files last written before it that the agent's
+    tools did not write. A file git wrote again in the turn (stash and pop) has a new time and still shows."""
+    base = head_tree(root, since)
+    head = git(["rev-parse", "HEAD^{tree}"], root)
+    wrote = {p.lower() for p in edits}
+    old = []
+    for p in changed_paths(root, head.stdout.strip() if head.returncode == 0 else EMPTY_TREE, after):
+        full = root + "/" + p
+        try:
+            if full.lower() not in wrote and os.lstat(full).st_mtime * 1000 < since:
+                old.append(p)
+        except OSError:
+            pass  # deleted: when is not known
+    if not old:
+        return base
+    fd, tmp = tempfile.mkstemp(prefix="herdr-turn-", suffix=".index")
+    os.close(fd)
+    os.remove(tmp)
+    env = dict(os.environ, GIT_INDEX_FILE=tmp)
+    try:
+        listed = git(["ls-tree", "-r", "-z", after], root)
+        keep = set(old)
+        entries = [e for e in listed.stdout.split("\0") if e.partition("\t")[2] in keep]
+        if git(["read-tree", base], root, env).returncode != 0:
+            return base
+        if git(["update-index", "-z", "--index-info"], root, env, "".join(e + "\0" for e in entries)).returncode != 0:
+            return base
+        tree = git(["write-tree"], root, env)
+        return tree.stdout.strip() if tree.returncode == 0 and tree.stdout.strip() else base
+    finally:
+        for path in (tmp, tmp + ".lock"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
 def read_index(folder):
     try:
         with open(os.path.join(folder, REPOS), encoding="utf-8") as f:
@@ -680,7 +731,7 @@ def snap(job):
     target = os.path.join(folder, "turns.json")
     # The turn under way in the agent's folder: when it began and its prompt, for the repositories met during it.
     started = open_turn(target, found[0], job["session"]) if found and new and job["event"] == "Stop" else {}
-    firsts = {r: head_tree(r, started.get("at", job["at"])) for r in new} if job["event"] == "Stop" else {}
+    firsts = {r: first_tree(r, trees[r], started.get("at", job["at"]), (extra or {}).get("edits") or []) for r in new} if job["event"] == "Stop" else {}
 
     def change():
         for root, tree in trees.items():
