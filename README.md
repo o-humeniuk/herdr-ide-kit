@@ -56,9 +56,11 @@ The project, the session and the numbers in the screenshots are sample data.
 | | Claude Code | Codex |
 |---|---|---|
 | Viewer, Files panel, Find file, Find in files, Recent files, History, stack frames | yes | yes |
-| Marks on files the agent created or changed | yes | yes |
+| Marks on files the agent created or changed | with its edit tools | with its edit tool (`apply_patch`) |
 | Send lines, files, commits, terminal output and review notes to the prompt | yes | yes |
-| Review: sessions, turns, the agent's edits, plan, goal | yes | yes |
+| Review: sessions, turns, the agent's edits, plan | yes | yes |
+| Review: the goal set with `/goal` | yes | only where Codex tracks goals; it says "unavailable" on some accounts |
+| ✦ on its commits in History | yes | only with commit attribution on in its account: else Codex signs no commit |
 | Reviewer's view and the agent's own review | Sonnet, Opus or Fable; `/code-review` at a level | Codex with its own model; `codex review`, no levels |
 | What the last turn left running (Agents overview, Review) | yes | not reported: Codex does not tell. Its helper terminals show |
 | Plan limits | subscription accounts, after every reply | ChatGPT plans, at the end of a turn and when the window opens |
@@ -66,6 +68,8 @@ The project, the session and the numbers in the screenshots are sample data.
 | Changing model and effort from the usage window | yes, also for new sessions | yes, this session |
 | Working icons | yes | yes |
 | Set up by the installer | hooks and status line in `settings.json`, a rule in `CLAUDE.md` | hooks in `hooks.json`, a rule in `AGENTS.md`; trust them once with `/hooks` |
+
+A file an agent writes with a command instead of its edit tool gets no mark in the Files panel. Review lists it all the same.
 
 The scripts of both agents keep what they save in one place, `~/.claude/run/`, also when only Codex is used.
 
