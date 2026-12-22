@@ -80,6 +80,14 @@ async function shell(on) {
   return gitSh = at ? `${at[1]}/usr/bin/sh.exe` : null;
 }
 
+// Runs a script with its arguments as they are. Git's sh on Windows expands {2}, *, ~ and quotes in the arguments it is
+// started with: there they go over as octal codes, which the script's first line turns back.
+const DECODE = `for a; do shift; printf -v a %b "$a"; set -- "$@" "$a"; done; `;
+const encoded = s => s.replace(/[\x00-\x1f!-*;<>?@[-^`{-\x7f]/g, c => `\\0${c.charCodeAt(0).toString(8).padStart(3, "0")}`);
+const runSh = (sh, text, args, on) => sh === "sh"
+  ? exec(sh, ["-c", text, "kit", ...args], { on, timeout: 30000 })
+  : exec(sh, ["-c", DECODE + text, "kit", ...args.map(encoded)], { on, timeout: 30000 });
+
 // What a walk leaves out besides hidden folders: build output and dependencies. And how many files it lists at most.
 const SKIP = ["node_modules", "target", "build", "dist", "out", "venv", "__pycache__"];
 const WALK_MAX = 20000;
@@ -110,7 +118,7 @@ fi`;
 async function walkList(source) {
   const sh = await shell(source.on);
   if (!sh) return "";
-  const r = await exec(sh, ["-c", LIST, "list", source.top, String(WALK_MAX), ...source.skip], { on: source.on, timeout: 30000 }).catch(() => null);
+  const r = await runSh(sh, LIST, [source.top, String(WALK_MAX), ...source.skip], source.on).catch(() => null);
   return r ? r.stdout.split("\n").map(l => l.replace(/\r$/, "")).filter(Boolean).join("\0") : "";
 }
 
@@ -131,7 +139,7 @@ async function gitGrep(args, cwd, on) {
   }
   const sh = await shell(on);
   if (!sh) return git(args, cwd, on);
-  const r = await exec(sh, ["-c", GIT_GREP, "grep", cwd, ...args], { on, timeout: 30000 }).catch(() => null);
+  const r = await runSh(sh, GIT_GREP, [cwd, ...args], on).catch(() => null);
   return r && r.code === 0 ? r.stdout : null;
 }
 
@@ -167,7 +175,7 @@ async function walkGrep(source, q, flags) {
   // on 25,000 files), as rg would.
   const prefer = !source.on && window()?.platform === "windows" && !settings()?.wsl ? "git" : "";
   const args = [source.top, q, flags.ci ? "-i" : "", flags.word ? "-w" : "", String(PER_FILE), String(TEXT_MAX), prefer, flags.regex ? "-E" : "-F"];
-  const r = await exec(sh, ["-c", GREP, "grep", ...args, ...source.skip], { on: source.on, timeout: 30000 }).catch(() => null);
+  const r = await runSh(sh, GREP, [...args, ...source.skip], source.on).catch(() => null);
   if (!r) return "";
   const [tool, ...lines] = r.stdout.split("\n"), out = [];
   for (const raw of lines) {
@@ -220,7 +228,7 @@ async function reposUnder(folder, on) {
   const sh = await shell(on);
   if (sh) {
     const script = 'for d in "$1"/*/ "$1"/*/*/; do [ -e "$d.git" ] && printf "%s\\n" "${d%/}"; done';
-    const r = await exec(sh, ["-c", script, "repos", folder], { on, timeout: 30000 }).catch(() => null);
+    const r = await runSh(sh, script, [folder], on).catch(() => null);
     return r ? r.stdout.split("\n").map(l => slash(l.trim())).filter(Boolean) : [];
   }
   const quoted = folder.replace(/['‘’]/g, "''");
