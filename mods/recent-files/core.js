@@ -15,10 +15,16 @@ async function connect() {
     if (valid(current)) return endpoint = current;
   } catch { /* The worker may be starting. */ }
   try {
-    const result = await exec(`${path}.exe`, ["start"], { timeout: 3000 });
+    // Rejects at once when the optional worker is not installed, before PowerShell's start is paid for.
+    await exec(`${path}.exe`, ["installed"], { timeout: 3000 });
+    // `start` hands its stdout on to the worker, so reading it waits until the worker exits (0.2.0). Start-Process
+    // passes no pipe on. A new worker writes a new endpoint file; one that already runs keeps its own.
+    const script = "& { param($e) $f = [IO.Path]::ChangeExtension($e, 'endpoint'); $read = { if (Test-Path -LiteralPath $f) { Get-Content -Raw -LiteralPath $f } else { '' } }; $old = & $read; Start-Process -FilePath $e -ArgumentList shared -WindowStyle Hidden; for ($i = 0; $i -lt 100; $i++) { Start-Sleep -Milliseconds 20; $now = & $read; if ($now -match 'token' -and $now.Trim().EndsWith('}') -and $now -ne $old) { break } }; $now } '"
+      + `${path}.exe`.replace(/'/g, "''") + "'";
+    const result = await exec("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 10000 });
     const started = JSON.parse(result.stdout);
     if (valid(started)) { restart = false; return endpoint = started; }
-  } catch { /* The optional worker is not installed. */ }
+  } catch { /* Not installed, or blocked. */ }
   retry = Date.now() + 60000;
   return null;
 }
