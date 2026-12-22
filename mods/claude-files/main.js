@@ -315,7 +315,10 @@ async function readAhead(paths) {
   try {
     const got = await listMany(due);
     if (ahead.size > 3000) ahead.clear();
-    for (const [path, entries] of got ?? []) ahead.set(norm(path), { entries, at: Date.now() });
+    for (const [path, entries] of got ?? []) {
+      const key = norm(path), repo = entries.git ? await repoOf(path, null) : null;
+      ahead.set(key, { entries, repo, at: Date.now() });
+    }
   } catch { /* the click reads it then */ } finally { readingAt = 0; }
 }
 // One run lists these folders for the refresh that is about to ask for each of them.
@@ -564,7 +567,7 @@ export default class Files extends View {
             catch (e) { if (!path) throw e; tree.folders.delete(path); tree.entries.delete(path); }
           }
           cx.notify();
-          if (localWindows(null)) { const paths = this.closed(tree); cx.spawn(() => readAhead(paths)); }
+          if (localWindows(null)) { const paths = this.closed(tree); cx.spawn(async cx => { await readAhead(paths); cx.notify(); }); }
           const marks = {};
           const read = async at => {
             const asked = Date.now(), status = await scanStatus(at, null).catch(() => null);
@@ -742,7 +745,7 @@ export default class Files extends View {
           await this.loadFolder(path, context);
         }
         cx.notify();
-        if (localWindows(on)) { const paths = this.closed(this.main()); cx.spawn(() => readAhead(paths)); }
+        if (localWindows(on)) { const paths = this.closed(this.main()); cx.spawn(async cx => { await readAhead(paths); cx.notify(); }); }
         const top = await resolving;
         if (!this.current(context)) return;
         const marks = {};
@@ -795,7 +798,10 @@ export default class Files extends View {
     if (tree.folders.has(path)) {
       for (const folder of [...tree.folders]) if (folder === path || folder.startsWith(path + "/")) {
         // Kept, so that opening it again shows at once.
-        if (local && tree.entries.has(folder)) ahead.set(norm(under(tree.root, folder)), { entries: tree.entries.get(folder), at: Date.now() });
+        if (local && tree.entries.has(folder)) {
+          const key = norm(under(tree.root, folder)), previous = ahead.get(key);
+          ahead.set(key, { entries: tree.entries.get(folder), repo: previous?.repo ?? null, at: Date.now() });
+        }
         tree.folders.delete(folder);
         tree.entries.delete(folder);
       }
@@ -815,7 +821,7 @@ export default class Files extends View {
           }
           catch (e) { if (!tree.main || this.current(context)) this.error = message(e); }
           finally { if (!tree.main || this.context === context) pending.delete(path); cx.notify(); }
-          if (local && localWindows(null)) { const paths = this.closed(tree, path); cx.spawn(() => readAhead(paths)); }
+          if (local && localWindows(null)) { const paths = this.closed(tree, path); cx.spawn(async cx => { await readAhead(paths); cx.notify(); }); }
         });
       }
     }
@@ -934,6 +940,8 @@ export default class Files extends View {
     }
     // Claude Code's work: a new file stands out, a changed one gets a quieter mark, a closed folder shows what it holds.
     const { entry, open } = item, abs = norm(under(tree.root, path)), mark = tree.marks[abs];
+    // Read-ahead detects .git even while the folder is collapsed.
+    const nested = entry.dir && !(tree.main && this.on) ? ahead.get(abs)?.repo : null;
     const touched = this.recent.get(abs), fresh = !!touched && !touched.edit, edited = !!touched && touched.edit;
     const inside = entry.dir && !open ? [...this.recent].filter(([k]) => k.startsWith(abs + "/")).map(([, v]) => v) : [];
     const dot = fresh || inside.some(v => !v.edit) ? t.accent : edited || inside.length ? t.ansi4 : null;
@@ -943,6 +951,9 @@ export default class Files extends View {
       .child(entry.dir ? svg(`mods/claude-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(this.icon(entry, path, t))
       .child(div().flex_1().min_w(0).truncate().when(changed > 0, el => el.text_color(t.blocked)).when(fresh, el => el.text_color(t.accent).font_semibold()).when(edited, el => el.text_color(t.ansi4)).child(entry.name))
+      .when(Boolean(nested), el => el.child(h_flex().gap(3).items_center().flex_none().text_size(10.5).text_color(t.ansi2)
+        .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none().text_color(t.ansi2))
+        .child(nested.branch || "git")))
       .when(Boolean(dot), el => el.child(div().text_size(9).text_color(dot).child("●")))
       .when(changed > 0 && !open, el => el.child(div().text_size(11).text_color(t.blocked).child(String(changed))))
       .when(Boolean(mark), el => el.child(div().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child(mark))));
