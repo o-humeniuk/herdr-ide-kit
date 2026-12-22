@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -301,10 +301,11 @@ fn execute(repos: &Repos, req: &Value) -> Option<Value> {
 
 // Send headers and body together with Nagle disabled. Small responses otherwise
 // incur a delayed ACK on Windows loopback.
-fn serve(mut stream: TcpStream, token: &str, repos: &Repos) {
+fn serve(mut stream: TcpStream, token: &str, repos: &Repos, stop: &mpsc::Sender<()>) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut stopping = false;
     let result = (|| -> io::Result<()> {
         let mut reader = BufReader::new(stream.try_clone()?);
         let mut header = Vec::new();
@@ -341,10 +342,17 @@ fn serve(mut stream: TcpStream, token: &str, repos: &Repos) {
                 }
             }
         }
-        let answer = if allowed && authenticated && length.is_some_and(|n| n <= 256 * 1024) {
-            let mut body = vec![0; length.unwrap()];
-            reader.read_exact(&mut body)?;
+        // Read the body before a refusal too: Windows resets a connection closed with unread data, and the answer is lost.
+        let length = length.filter(|n| *n <= 256 * 1024);
+        let mut body = vec![0; length.unwrap_or(0)];
+        reader.read_exact(&mut body)?;
+        let answer = if allowed && authenticated && length.is_some() {
             serde_json::from_slice::<Value>(&body).ok().and_then(|req| {
+                // An installer cannot replace a running .exe on Windows: it asks the worker to go first.
+                if req["op"] == "stop" {
+                    stopping = true;
+                    return Some(json!(true));
+                }
                 if req["op"] == "stats" {
                     return Some(json!({"requests": REQUESTS.load(Ordering::Relaxed)}));
                 }
@@ -363,6 +371,9 @@ fn serve(mut stream: TcpStream, token: &str, repos: &Repos) {
         stream.write_all(response.as_bytes())
     })();
     let _ = result;
+    if stopping {
+        let _ = stop.send(());
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -419,18 +430,26 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             io::stdout().flush()?;
             let repos = Arc::new(Repos::default());
             let last = Arc::new(Mutex::new(Instant::now()));
+            let (stop, stopped) = mpsc::channel();
             for _ in 0..6 {
-                let (server, repos, token, last) =
-                    (server.clone(), repos.clone(), token.clone(), last.clone());
+                let (server, repos, token, last, stop) = (
+                    server.clone(),
+                    repos.clone(),
+                    token.clone(),
+                    last.clone(),
+                    stop.clone(),
+                );
                 thread::spawn(move || {
                     while let Ok((stream, _)) = server.accept() {
                         *last.lock().unwrap() = Instant::now();
-                        serve(stream, &token, &repos);
+                        serve(stream, &token, &repos, &stop);
                     }
                 });
             }
             loop {
-                thread::sleep(Duration::from_secs(15));
+                if stopped.recv_timeout(Duration::from_secs(15)).is_ok() {
+                    break;
+                }
                 if last.lock().unwrap().elapsed() > Duration::from_secs(300) {
                     break;
                 }

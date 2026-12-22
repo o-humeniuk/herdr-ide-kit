@@ -74,6 +74,15 @@ try:
                 assert request(op) is not None
                 samples.append(1000 * (time.perf_counter() - start))
             print(op, "median ms", round(statistics.median(samples), 2))
+        try:
+            request("stop", token="wrong")
+            raise AssertionError("unauthenticated stop succeeded")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+        assert worker.poll() is None
+        assert request("stop") is True
+        assert worker.wait(timeout=5) == 0
 finally:
-    worker.terminate()
+    if worker.poll() is None:
+        worker.terminate()
     worker.wait(timeout=5)

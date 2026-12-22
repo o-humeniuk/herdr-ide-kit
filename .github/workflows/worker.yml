@@ -1,0 +1,66 @@
+# Builds the optional Windows worker of a worker-vX.Y.Z tag and publishes it. The kit's installer carries the sha256 of one
+# such build (src/worker.json), so the worker has versions of its own and is built only when core/ changes.
+name: Worker
+
+on:
+  push:
+    tags: ["worker-v*.*.*"]
+  pull_request:
+    paths: ["core/**", ".github/workflows/worker.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag against Cargo.toml
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#worker-v}\"" core/Cargo.toml
+
+      - name: Build and test
+        run: |
+          # No C++ runtime needed on the user's machine, and no folder names of the build machine in the file.
+          export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$(cygpath -w ~/.cargo)=cargo --remap-path-prefix=$(cygpath -w "$PWD")=kit"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo test --locked --manifest-path core/Cargo.toml
+          cargo build --locked --release --manifest-path core/Cargo.toml
+          python core/smoke.py
+          mkdir out
+          cp core/target/release/herdr-kit-core.exe out/
+          if grep -aqiE '[A-Z]:[\\/]+Users[\\/]' out/herdr-kit-core.exe; then echo "the .exe carries a user's path"; exit 1; fi
+          cd out && sha256sum herdr-kit-core.exe | tee herdr-kit-core.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker
+          path: out/
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: worker
+          path: out
+
+      # Never "latest": that is the kit's own release.
+      - name: Publish the worker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" out/herdr-kit-core.exe out/herdr-kit-core.exe.sha256
+          --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false --title "Rust worker ${GITHUB_REF_NAME#worker-v}"
+          --notes "The optional Windows worker of the Herdr IDE kit, built from \`core/\` at this tag. Install it with \`python herdr-ide-kit.py install --worker\`."
