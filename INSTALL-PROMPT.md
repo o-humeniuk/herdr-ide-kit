@@ -17,7 +17,9 @@ limits, whose window also shows and changes its model and effort. Everything is 
    still shows) and `CLAUDE.md` (one section), Codex's `hooks.json` (hooks beside my own) and `AGENTS.md` (one section).
    `--agent claude`, `--agent codex` or `--agent both` chooses. Flags to leave a part out: `--no-keys`, `--no-hook`,
    `--no-usage` (tab row and status line), `--no-working-icon` (sidebar and pane header), `--no-rules`. If an earlier version of the kit is installed, the same command updates it.
-4. After my OK run `python herdr-ide-kit.py install`. Exit code 0 means done. Exit code 2 means something is left:
+   On Windows ask me whether I also want `--worker`: it downloads a small unsigned program (herdr-kit-core.exe, built on
+   GitHub, checked by sha256) that makes the Files panel and file search faster. The kit works without it.
+4. After my OK run `python herdr-ide-kit.py install` (with the flags I chose). Exit code 0 means done. Exit code 2 means something is left:
    read the list it prints (usually Herdr was not running: I start it and you run install again).
 5. Confirm: `python herdr-ide-kit.py status` shows every part on, and `herdr-app status` has `"errors": []`.
 6. Tell me to start a new session (the hooks, the status line and the rule load at start), that Codex skips the kit's

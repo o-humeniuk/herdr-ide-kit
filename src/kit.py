@@ -4,12 +4,14 @@
   python herdr-ide-kit.py status              what is installed here
   python herdr-ide-kit.py install --dry-run   what an install would change, changing nothing
   python herdr-ide-kit.py install             install or update
+  python herdr-ide-kit.py install --worker    also download the optional worker for faster file search (Windows)
   python herdr-ide-kit.py uninstall           put things back
 
 Everything it replaces is first copied to <herdr home>/herdr-ide-kit-backup/<time>/.
 The files it installs are carried at the end of this script, in the lines that start with "#KIT ".
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -17,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 
 VERSION = "@VERSION@"
 TESTED = "herdr-app 0.1.21, Windows 11"
@@ -96,6 +99,9 @@ KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the
 HERDR_KEYS = {("terminal", "ctrl-shift-f"): ("terminal.search", ("terminal", "ctrl-f"))}
 # In the Herdr home: the version installed, shown by the usage dialog. Beside the mods, so their files stay as built.
 VERSION_FILE = "herdr-ide-kit.json"
+# The optional worker (core/), built on GitHub from its own tag: {"version", "url", "sha256"}, from src/worker.json.
+WORKER = json.loads("""@WORKER@""")
+WORKER_EXE = "herdr-kit-core.exe"
 HOOK = "herdr-recent-file.py"
 # The Claude Code tools after which the hook runs: a new file is highlighted, a changed one marked.
 MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
@@ -138,6 +144,8 @@ class Kit:
         # What installs made in the agent's home that was not there before: uninstall removes it once it is empty again.
         recorded = self.read_json(os.path.join(self.home, VERSION_FILE)) or {}
         self.made = [p for p in recorded.get("made") or [] if isinstance(p, str)]
+        # The sha256 of the worker an install put here: one built by hand is not the kit's to update or remove.
+        self.worker = recorded.get("worker")
 
     def chosen(self):
         """The agents to set up: those named, else those whose home was given, else those found here."""
@@ -691,6 +699,105 @@ class Kit:
             self.backup(path, home, agent)
             self.write_text(path, (text.rstrip("\n") + "\n\n" if text.strip() else "") + MD_RULE)
 
+    def worker_sha(self):
+        """The sha256 of the worker in Herdr's folder, or None."""
+        try:
+            with open(os.path.join(self.home, WORKER_EXE), "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            return None
+
+    def stop_worker(self):
+        """Asks the running worker to end. One from before 0.2.0 does not know how: it ends after five idle minutes."""
+        try:
+            with open(os.path.join(self.home, "herdr-kit-core.endpoint"), encoding="utf-8") as f:
+                end = json.load(f)
+            request = urllib.request.Request("http://127.0.0.1:%d/v1" % end["port"], data=b'{"op":"stop"}', headers={"X-Herdr-Kit": end["token"]})
+            # Never through the machine's proxy.
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3).read()
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def remove_worker(self):
+        """Takes the worker's file away, also while it runs: Windows lets a running program be renamed, not deleted.
+        Renamed first, so Herdr cannot start it again in between. False when the old one still runs."""
+        path, old = os.path.join(self.home, WORKER_EXE), os.path.join(self.home, WORKER_EXE + ".old")
+        if os.path.exists(path):
+            self.drop(old, 1)
+            if os.path.exists(old):
+                old = "%s.%s" % (old, self.stamp)
+            os.replace(path, old)
+        self.stop_worker()
+        return self.drop(old, 30)
+
+    def drop(self, path, tries):
+        for _ in range(tries):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                return True
+            except OSError:
+                time.sleep(0.1)
+        return not os.path.exists(path)
+
+    def drop_old_workers(self):
+        """The files of workers that still ran when they were replaced."""
+        for name in os.listdir(self.home):
+            if name.startswith(WORKER_EXE + ".old") and not self.dry:
+                self.drop(os.path.join(self.home, name), 1)
+
+    def install_worker(self):
+        sha = self.worker_sha()
+        # Without the flag only a worker an install put here is kept up to date.
+        if not self.args.worker and not (self.worker and sha == self.worker):
+            return
+        print("Worker (%s)" % os.path.join(self.home, WORKER_EXE))
+        if os.name != "nt":
+            self.say("note", "the worker is for Windows only: the mods use their own commands here")
+            return
+        self.drop_old_workers()
+        if sha == WORKER["sha256"]:
+            self.say("ok", "worker %s is up to date" % WORKER["version"])
+            self.worker = sha
+            return
+        if not self.act("download worker %s from %s, check its sha256 and %s" % (
+                WORKER["version"], WORKER["url"], "replace the one there" if sha else "add it")):
+            return
+        try:
+            with urllib.request.urlopen(WORKER["url"], timeout=60) as response:
+                data = response.read()
+        except (OSError, ValueError) as e:
+            self.pending.append("The worker was not downloaded (%s). The mods work without it; run install --worker again to retry." % e)
+            self.say("FAILED", self.pending[-1])
+            return
+        if hashlib.sha256(data).hexdigest() != WORKER["sha256"]:
+            self.pending.append("The downloaded worker does not have the expected sha256: it was not installed.")
+            self.say("FAILED", self.pending[-1])
+            return
+        path = os.path.join(self.home, WORKER_EXE)
+        tmp = path + ".kit-tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        if sha:
+            self.backup(path, self.home, "herdr")
+            if not self.remove_worker():
+                self.say("note", "the worker from before still runs: Herdr uses the new one after the old ends (five idle minutes, or when you sign out)")
+        os.replace(tmp, path)
+        self.worker = WORKER["sha256"]
+
+    def uninstall_worker(self):
+        sha = self.worker_sha()
+        if sha and sha != self.worker:
+            self.say("note", "%s was not put there by this installer: left as it is" % WORKER_EXE)
+            return
+        if sha and self.act("stop and remove the worker"):
+            if self.remove_worker():
+                for name in ("herdr-kit-core.endpoint", "herdr-kit-core.lock"):
+                    self.drop(os.path.join(self.home, name), 5)
+            else:
+                self.say("note", "the worker still runs: delete %s.old in %s after it ends (five idle minutes)" % (WORKER_EXE, self.home))
+        self.drop_old_workers()
+
     def verify(self):
         print("Checks")
         if self.dry:
@@ -729,10 +836,15 @@ class Kit:
     def install_version(self):
         path = os.path.join(self.home, VERSION_FILE)
         was = self.read_json(path) or {}
-        if was.get("version") == VERSION and (was.get("made") or []) == self.made:
+        if was.get("version") == VERSION and (was.get("made") or []) == self.made and was.get("worker") == self.worker:
             self.say("ok", "version %s recorded" % VERSION)
         elif self.act("record version %s in %s" % (VERSION, path)):
-            self.write_json(path, dict({"version": VERSION, "installed": time.strftime("%Y-%m-%d")}, **({"made": self.made} if self.made else {})))
+            value = {"version": VERSION, "installed": time.strftime("%Y-%m-%d")}
+            if self.made:
+                value["made"] = self.made
+            if self.worker:
+                value["worker"] = self.worker
+            self.write_json(path, value)
 
     def install(self):
         self.need_home()
@@ -752,6 +864,7 @@ class Kit:
                 self.install_statusline()
             if not self.args.no_rules:
                 self.install_rule(agent)
+        self.install_worker()
         self.install_version()
         self.verify()
         print()
@@ -800,6 +913,7 @@ class Kit:
             if os.path.isdir(folder) and self.act("remove mod %s" % mod):
                 self.backup(folder, self.home, "herdr")
                 shutil.rmtree(folder)
+        self.uninstall_worker()
         path = os.path.join(self.home, VERSION_FILE)
         if os.path.isfile(path) and self.act("delete %s" % path):
             os.remove(path)
@@ -888,6 +1002,12 @@ class Kit:
             state = "cannot be made here (%s)" % files if isinstance(files, str) else {
                 "absent": "not installed", "same": "installed", "differs": "made from another Herdr or kit version: run install again"}[self.copy_state(copy, files)]
             print("  %-11s: copy %s %s%s" % (what, copy, state, ", shown by the layout" if '"%s"' % copy in text else ""))
+        if os.name == "nt":
+            sha = self.worker_sha()
+            print("  worker     : %s" % ("not installed (optional: install --worker)" if not sha else
+                                         "installed, version %s" % WORKER["version"] if sha == WORKER["sha256"] else
+                                         "installed, another version: run install again" if sha == self.worker else
+                                         "installed by hand, another build"))
         for agent in self.agents:
             home = self.home_of(agent)
             settings = self.read_json(os.path.join(home, AGENTS[agent]["hooks"])) or {}
@@ -923,6 +1043,7 @@ def main():
     parser.add_argument("--no-claude-md", "--no-rules", dest="no_rules", action="store_true", help="leave the user's CLAUDE.md and AGENTS.md alone")
     parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
     parser.add_argument("--no-working-icon", action="store_true", help="leave Herdr's sidebar and pane header alone: no moving agent icon, and Herdr's turning circle")
+    parser.add_argument("--worker", action="store_true", help="also download the optional worker, a small program that makes the Files panel and file search faster (Windows)")
     parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")
     parser.add_argument("--claude-home", help="Claude Code's folder (default: $CLAUDE_CONFIG_DIR or ~/.claude)")
     parser.add_argument("--codex-home", help="Codex's folder (default: $CODEX_HOME or ~/.codex)")

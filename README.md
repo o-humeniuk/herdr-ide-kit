@@ -100,29 +100,35 @@ Leave a part out with `--no-keys`, `--no-hook`, `--no-usage` (tab row and status
 pane header) or `--no-rules` (`CLAUDE.md` and `AGENTS.md`). Other folders: `--herdr-home DIR`, `--claude-home DIR`,
 `--codex-home DIR`. Remove everything with `python dist/herdr-ide-kit.py uninstall`.
 
-### Optional Rust helper on Windows
+### Optional worker on Windows
 
-With the mods from this checkout, the Files panel and search dialogs can share one local worker.
-It lists folders, keeps up to eight repositories' file lists and Git status in memory, narrows
-large file searches and runs bounded Git searches without starting a shell. The dialog still
-ranks and highlights matches. WSL and remote spaces use the existing commands.
+The Files panel and the search dialogs can share one small local program, written in Rust. It lists folders, keeps up to
+eight repositories' file lists and Git status in memory, narrows large file searches and runs bounded Git searches
+without starting a shell. The mods work without it, and WSL and remote spaces never use it.
 
-To add it separately, build from this checkout with stable Rust 1.89 or newer and Git on PATH.
-In PowerShell, with the default Herdr home, run
+```
+python dist/herdr-ide-kit.py install --worker
+```
+
+This installs or updates the kit as usual and also downloads `herdr-kit-core.exe` (about 0.8 MB) into your Herdr home. GitHub
+builds it from [`core/`](core/) at the `worker-v…` tag; the installer checks its sha256 before it writes the file. Later
+installs keep it up to date without the flag. `status` shows it, and `uninstall` stops and removes it.
+
+The worker starts on demand, listens only on loopback and exits after five idle minutes. The program is not signed, so
+an antivirus or a company's rules may block it: the mods then use their own commands. Keep the `.endpoint` file beside
+it private: it contains the temporary access token.
+
+To build it yourself, with stable Rust 1.89 or newer and Git on PATH:
 
 ```powershell
 cargo build --locked --release --manifest-path core/Cargo.toml
+cargo test --locked --manifest-path core/Cargo.toml
+python core/smoke.py
 Copy-Item core/target/release/herdr-kit-core.exe "$HOME/.config/herdr-app/herdr-kit-core.exe"
 ```
 
-Use your Herdr home instead if you set `HERDR_APP_HOME`. The worker starts on demand, listens
-only on loopback and exits after five idle minutes. Keep the `.endpoint` file beside the executable
-private. It contains the temporary access token. The Python installer leaves this optional
-executable alone. To remove it, close Herdr, let the worker exit and remove `herdr-kit-core.exe`
-and its `.lock` file from that folder. The mods also work without it.
-
-To test the helper after building, run `cargo test --locked --manifest-path core/Cargo.toml`
-and `python core/smoke.py`. The latter uses a temporary Git repository.
+Use your Herdr home instead if you set `HERDR_APP_HOME`. The installer leaves a worker you built alone, unless you pass
+`--worker`: it then backs yours up and puts its own there.
 
 ## What the installer changes
 
@@ -132,6 +138,7 @@ and `python core/smoke.py`. The latter uses a temporary Git repository.
 | The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row, the sidebar and the pane header use the three copies and `md-view` handles file links. |
 | `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-f`, `ctrl-shift-r`, `ctrl-shift-d` and `ctrl-shift-h`, each only if it is free. In a terminal it moves Herdr's find bar from `ctrl-shift-f` to `ctrl-f` (only while `ctrl-f` is free there); uninstall puts it back. The stack-frame command has no key: it is in the palette. |
 | `<herdr home>/herdr-ide-kit.json` | The version installed and the day, shown in the usage window |
+| `<herdr home>/herdr-kit-core.exe` | Only with `--worker`, on Windows: the optional worker. While it runs it keeps a `.endpoint` and a `.lock` file beside it |
 | `<herdr home>/herdr-ide-kit-notes.json` | Written by the Review tab and the viewer: the review notes not yet sent. Left in place by `uninstall`. |
 | `<claude home>/settings.json` | Adds one `PostToolUse` hook for `Write`, `Edit`, `MultiEdit` and `NotebookEdit`, and `UserPromptSubmit` and `Stop` hooks that save the work tree as a git tree object for Review's sessions and last turn (with the first 160 characters of each prompt, in `~/.claude/run/herdr-recent/sessions/`, one file per repository; at a turn's end it also reads what the session's transcript added since the last time for the goal, the plan files, the files Claude wrote and the model; each turn snapshots every repository the session worked in, listed per session in `~/.claude/run/herdr-recent/session-repos.json`, and one met during a turn is compared with its last commit before the turn) and, at a turn's end, what the session left running for the Agents overview (a copy of the index is used: nothing in the repository changes; it is kept per repository in `~/.claude/run/herdr-recent/index/`, the 20 used last, so a snapshot reads only what changed since the one before; the snapshot is taken in the background, so a prompt waits about 0.1 s). Sets `statusLine` to the kit's script, which saves the limits, model and effort and prints nothing; a status line you already have is kept and still shows. |
 | `<claude home>/hooks/` | `herdr-recent-file.py` (the hook), `herdr-turn.py` (the turn hook) and `herdr-usage-statusline.py` (the status line) |

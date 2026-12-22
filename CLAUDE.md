@@ -11,6 +11,7 @@ them.
 | `mods/<name>/` | A mod as installed: `mod.json`, `main.js` (default export, a class extending `View`), helpers |
 | `hooks/` | `herdr-recent-file.py` (PostToolUse hook), `herdr-turn.py` (SessionStart, UserPromptSubmit and Stop: the work tree per turn, and Codex's limits), both run by Claude Code and Codex, and `herdr-usage-statusline.py` (Claude Code's status line) |
 | `src/kit.py` | The installer's code: install, status, uninstall, layout and settings changes |
+| `core/` | The optional Windows worker in Rust. `src/worker.json` names the published build the installer downloads |
 | `src/sync.py`, `pull.py`, `build.py`, `prompt.py`, `page.py` | Build scripts, see "Build and release" |
 | `dist/` | Built: `herdr-ide-kit.py`, `manifest.json`, `INSTALL-PROMPT.txt`. Never edit by hand |
 
@@ -166,7 +167,10 @@ python src/build.py --version X.Y.Z
    installer from that tag and checks its sha256, so a version without its tag cannot be installed from the prompt.
 3. The pushed tag runs `.github/workflows/release.yml`: it stops when the tag, `dist/manifest.json` and the
    installer's sha256 disagree, and else makes the GitHub release with the changelog entry and the installer.
-4. `build.py` stops when a file carries a personal path (`C:/Users/...`, `/home/...`). Screenshots in `docs/img/`
+4. The worker has versions of its own. After a change in `core/`: raise the version in `core/Cargo.toml` and `Cargo.lock`, merge, push the
+   tag `worker-vX.Y.Z` (`.github/workflows/worker.yml` builds and publishes it), and put its url and sha256 into
+   `src/worker.json` through a pull request before the kit's release. Never publish an .exe built on a person's machine.
+5. `build.py` stops when a file carries a personal path (`C:/Users/...`, `/home/...`). Screenshots in `docs/img/`
    show a sample project only, never a real one.
 
 `src/page.py` writes a share page into `page/` for a place that serves static files. `page/` and `artifact.json` are

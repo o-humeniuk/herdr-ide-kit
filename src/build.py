@@ -55,6 +55,12 @@ def main():
 
     with open(os.path.join(here, "kit.py"), encoding="utf-8") as f:
         script = f.read().replace("@VERSION@", args.version)
+    # The worker's .exe is not carried: --worker downloads this build of it and checks the sha256.
+    with open(os.path.join(here, "worker.json"), encoding="utf-8") as f:
+        worker = json.load(f)
+    if not re.fullmatch(r"[0-9a-f]{64}", worker["sha256"]) or "/worker-v%s/" % worker["version"] not in worker["url"]:
+        sys.exit("src/worker.json does not name a build of the worker: not built.")
+    script = script.replace("@WORKER@", json.dumps(worker))
     # A file that repeats another (the copies of shared code) is carried once.
     first, packed = {}, {}
     for path in sorted(files):
