@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.1
+
+- Names and prompts that are not in English are read correctly on Windows: file names in the marks and in Review, the
+  prompts of a session's turns, and what Reviewer's view gets from git (#273).
+- The usage chip and its window stay with the agent of the space that is shown while a viewer or Review is in front (#271).
+- The README says more about limits: marks come from the agents' edit tools only, not from files a command writes. With
+  Codex a goal shows only where Codex keeps one, and ✦ in History needs commit attribution to be on in its account.
+
 ## 1.12.0
 
 The kit works with Codex as well as Claude Code, alone or side by side:
