@@ -121,12 +121,33 @@ python dist/herdr-ide-kit.py install --native-hooks
 ```
 
 That is for Claude Code. `--native-hooks both` includes Codex, which then asks you to trust the hooks again (`/hooks`), and
-`--native-hooks off` goes back to Python. On a company computer try it on one machine first: a virus scanner may hold up or
-block a program that is not signed. When the worker does not start during an install, Python keeps running the hooks.
+`--native-hooks off` goes back to Python. When the worker does not start during an install, Python keeps running the hooks.
 
 The worker starts on demand, listens only on loopback and exits after five idle minutes. The program is not signed, so
 an antivirus or a company's rules may block it: the mods then use their own commands. Keep the `.endpoint` file beside
 it private: it contains the temporary access token.
+
+#### Virus scanners
+
+The worker is not signed, so a scanner may hold it up or block it. Microsoft Defender let worker 0.3.0 run without a
+finding where it was tried. Nothing needs to be set up unless yours objects:
+
+- **On a company computer** ask IT to allow the file. Give them the release it comes from and its sha256: both are in
+  [`src/worker.json`](src/worker.json). The sha256 is another one with each version of the worker. Try it on one machine
+  before you give it to a team.
+- **With Microsoft Defender on your own computer** you can leave this one file out of the scan, in PowerShell as
+  administrator. Do it only after Defender has flagged the file: whatever takes its place later is not scanned either.
+
+  ```powershell
+  Add-MpPreference -ExclusionPath "$HOME\.config\herdr-app\herdr-kit-core.exe"
+  ```
+
+  `Remove-MpPreference` with the same path takes it back.
+- **Smart App Control** in Windows 11 is a setting of its own and can block programs that are not signed. An exclusion in
+  Defender does not change that.
+
+If the worker is blocked after you turned the native hooks on, the hooks stop: no marks on changed files, no new turns in
+Review and no new limits in the usage chip. `install --native-hooks off` gives them back to Python.
 
 To build it yourself, with stable Rust 1.89 or newer and Git on PATH:
 
@@ -145,7 +166,7 @@ Use your Herdr home instead if you set `HERDR_APP_HOME`. The installer leaves a 
 | Where | Change |
 |---|---|
 | `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, `stack-frame`, `send-output`, `agents-overview`, `history`, and two copies of your Herdr's own mods, made on your machine: `ide-tabs` (the tab row, `sheet-tabs`, with the usage chip) and `ide-pane` (the pane header, `sheet-pane`) |
-| The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row, the sidebar and the pane header use the three copies and `md-view` handles file links. |
+| The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row and the pane header use the two copies and `md-view` handles file links. |
 | `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-f`, `ctrl-shift-r`, `ctrl-shift-d` and `ctrl-shift-h`, each only if it is free. In a terminal it moves Herdr's find bar from `ctrl-shift-f` to `ctrl-f` (only while `ctrl-f` is free there); uninstall puts it back. The stack-frame command has no key: it is in the palette. |
 | `<herdr home>/herdr-ide-kit.json` | The version installed and the day, shown in the usage window |
 | `<herdr home>/herdr-kit-core.exe` | Only with `--worker`, on Windows: the optional worker. While it runs it keeps a `.endpoint` and a `.lock` file beside it |
