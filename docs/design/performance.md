@@ -158,7 +158,7 @@ Risks:
   the snapshot in the Python script as today. The snapshot itself moves only if Phase 0's numbers ask for it.
 - **The same answers.** Recorded events, without private content, run through both versions, and the files they write are
   compared. This test stays in the repository as long as both versions do.
-- **Python stays** as the way for everyone without the worker, and for Linux and macOS until the worker is built for them.
+- **Python stays** as the way for everyone without the worker, and for Linux and macOS.
 - **The status line** always runs through a shell in Claude Code, so it goes from 86 to about 54 ms and no further.
 - **Installing.** `install --worker` writes the new command lines and `uninstall` puts the old ones back *before* it
   removes the program. `status` says which version runs. A program in use is renamed and replaced, as the installer does
@@ -196,7 +196,7 @@ its own. The worker becomes the one place that knows a repository's state.
 Risks: ignore rules are easy to get wrong, so a path the worker is not sure about counts as a change; and memory grows
 with repositories, so the limit of eight stays, dropping the one used longest ago instead of any one.
 
-Linux and macOS builds of the worker belong here, if wanted. They gain less: starting a program is cheaper there.
+The worker stays Windows only for now. Linux and macOS would gain less: starting a program is cheaper there.
 
 **Done when** an idle minute has at most 2 Git runs, a build in an ignored folder causes none, and pulling the worker away
 in the middle leaves every view working.
@@ -224,13 +224,14 @@ One issue and one pull request per numbered change. After each phase the bench r
 updated. If Phase 1 already brings the kit under 2 % of a core, Phase 3 is worth it only for large repositories, and may
 be dropped.
 
-## Decisions for the maintainer
+## Decisions
 
-1. **The Terminator.** It moves several parts, which no version of Herdr can draw cheaply. It shows one tenth of the time.
-   Proposed: keep it, unless Phase 0 shows it above 5 % of a core while it plays.
-2. **Native hooks by default with `--worker`?** Proposed: yes for Claude Code after a check with a company virus scanner, no
-   for Codex.
-3. **Worker builds for Linux and macOS?** Proposed: not before Phase 3 has shown its gain on Windows.
+Taken by the maintainer on 2026-12-23:
+
+1. **The Terminator is removed** (#301). It moved several parts, which no version of Herdr can draw cheaply.
+2. **Native hooks come with `--worker`** for Claude Code, after a check with a company virus scanner. Codex users ask for
+   them with `--native-hooks`.
+3. **No worker for Linux and macOS for now.** They keep the way without it.
 
 ## Sources
 
