@@ -2,7 +2,7 @@
 // bare "C.java:12") in the text selected in the focused terminal opens in the viewer at its line. Herdr's own link
 // handling skips bare file names, so a frame in a terminal needs this.
 import { View, div } from "gpui-kit";
-import { props, closeOverlay, focused, terminalRows, checking, notify } from "herdr";
+import { props, closeOverlay, focused, spaces, terminalRows, checking, notify } from "herdr";
 import { theme, page, guard } from "./style.js";
 import { parseFrame } from "./frames.js";
 import { openFrame } from "./goto.js";
@@ -26,7 +26,7 @@ export default class StackFrame extends View {
     if (!terminal) return done("Select a stack frame in a terminal first", "warning");
     if (!frame) return done(sel ? "No stack frame (C.java:12) in the selected text" : "Select a stack frame in the terminal first", "warning");
     cx.spawn(async () => {
-      try { done(await openFrame(frame, f?.cwd ?? null)); }
+      try { done(await openFrame(frame, f?.cwd ?? null, spaces().find(s => s.id === f?.space)?.machine ?? null)); }
       catch (e) { done(`Cannot look it up: ${e?.message ?? e}`, "warning"); }
     });
   }

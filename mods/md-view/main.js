@@ -44,8 +44,6 @@ function nameTabs(file) {
     if (auto && v.tab.name !== want) run("tab.rename", { id: v.tab.id, name: want });
   }
 }
-// What works on this computer's files only, for now (issue #47).
-const hereOnly = what => `${what} works on this computer's files; this one is on ${machine()}`;
 
 const LIMIT = 400000;
 // IntelliJ's dark Markdown preview and editor colors, on the kit's own surfaces; a light theme uses Herdr's own.
@@ -1067,11 +1065,10 @@ export default class MdView extends View {
   // Ctrl+B or Ctrl+click: the declaration of the name under the cursor (goto.js).
   declaration(cx) {
     if (!this.source || !this.code || this.text === null) { this.say("Go to declaration works in the source view", cx); return; }
-    if (machine()) { this.say(hereOnly("Go to declaration"), cx); return; }
     const r = this.code.selected_range(), offset = Math.min(r.start, r.end), file = props()?.file ?? "";
     this.say("Looking for the declaration…", cx);
     cx.spawn(async cx => {
-      try { this.say(await goToDeclaration(file, this.text, offset), cx); }
+      try { this.say(await goToDeclaration(file, this.text, offset, machine()), cx); }
       catch (e) { this.say(`Cannot look it up: ${e?.message ?? e}`, cx); }
     });
   }
@@ -1079,17 +1076,15 @@ export default class MdView extends View {
   // Alt+F7: the selected text, or the name under the cursor as a whole word, in Find in files.
   usages(cx) {
     if (!this.source || !this.code || this.text === null) { this.say("Find usages works in the source view", cx); return; }
-    if (machine()) { this.say(hereOnly("Find usages"), cx); return; }
     const r = this.code.selected_range(), a = Math.min(r.start, r.end), b = Math.max(r.start, r.end);
     const picked = b > a && b - a < 120 ? this.text.slice(a, b).trim() : "";
-    this.say(findUsages(props()?.file ?? "", this.text, a, picked.includes("\n") ? "" : picked), cx);
+    this.say(findUsages(props()?.file ?? "", this.text, a, picked.includes("\n") ? "" : picked, machine()), cx);
   }
 
   // The note bar for the selected lines; Enter saves the note under the file's repository and branch.
   startNote(cx) {
     const lines = this.selectedLines();
     if (!lines) { this.say("Select lines first, then Note", cx); return; }
-    if (machine()) { this.say(hereOnly("A review note"), cx); return; }
     this.noting = lines; this.noteInput.set_value(""); this.noteInput.focus();
   }
 
@@ -1100,9 +1095,9 @@ export default class MdView extends View {
     if (!lines || !text) return;
     const dir = file.slice(0, file.lastIndexOf("/"));
     cx.spawn(async cx => {
-      const root = await repoTop(dir);
+      const root = await repoTop(dir, machine());
       if (!root) { this.say("Not in a git repository: a review note needs one", cx); return; }
-      const { branch: at } = await headOf(root), branch = /^[0-9a-f]{7}$/.test(at) ? "" : at;
+      const { branch: at } = await headOf(root, machine()), branch = /^[0-9a-f]{7}$/.test(at) ? "" : at;
       const path = file.toLowerCase().startsWith(root.toLowerCase() + "/") ? file.slice(root.length + 1) : file;
       try {
         const list = await updateNotes(notesKey(root, branch), list => [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now(), quote }]);
@@ -1147,7 +1142,7 @@ export default class MdView extends View {
             "Changes since the last commit · Ctrl+D"))
           .child(this.button("md-find", "Find", t, (_e, cx) => { if (this.finding) this.closeFind(); else { this.openFind(); this.search(); } cx.notify(); }, this.finding,
             "Find in this file · Ctrl+F, next F3, previous Shift+F3")))
-        .when(!this.isLog && !this.cut && this.text !== null && !machine(), el => el.child(this.button("md-edit", this.editing ? "Done" : "Edit", t,
+        .when(!this.isLog && !this.cut && this.text !== null, el => el.child(this.button("md-edit", this.editing ? "Done" : "Edit", t,
           (_e, cx) => { if (this.editing) escapeEdit(this, cx); else startEdit(this, cx); cx.notify(); }, this.editing,
           this.editing ? "Stop editing · Esc" : "Edit the file here · F4, save with Ctrl+S")))
         .child(this.button("md-send", `Send to ${agentWord(agentPane(file))}`, t, (_e, cx) => this.send(cx), false, "The file, with the selected lines, into the agent's prompt (Ctrl+Enter)"))

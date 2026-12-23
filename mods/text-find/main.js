@@ -11,12 +11,12 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, props, home, closeOverlay, checking, shared, setShared, window, settings, run } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, props, closeOverlay, checking, shared, setShared, window, settings, run } from "herdr";
 import { theme, page, pill, num, guard } from "./style.js";
 import { openFile } from "./open.js";
 import { fileType } from "./types.js";
 import { core } from "./core.js";
-import { gitBin, repoState, repoTop } from "./repo.js";
+import { gitBin, homeOf, repoState, repoTop } from "./repo.js";
 import { MODE } from "./mode.js";
 
 const ROW = 28, SHOWN = 60, PAGE = 14, PANEL = 270;
@@ -56,17 +56,6 @@ function startFolder() {
   const tabs = new Set((space?.tabs ?? []).map(t => t.id));
   const cwd = pane?.cwd || f?.cwd || panes().find(p => tabs.has(p.tab) && p.terminal && p.cwd)?.cwd || space?.folder || null;
   return { cwd: cwd ? slash(cwd) : null, space: space?.id, on: space?.machine ?? null };
-}
-
-// A machine's home folder, asked once (only finished answers are kept: copies of a mod share this module).
-const HOMES = new Map();
-async function homeOf(on) {
-  if (!on) return slash(home());
-  if (HOMES.has(on)) return HOMES.get(on);
-  const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 15000 }).catch(() => null);
-  const found = r && r.code === 0 && r.stdout ? slash(r.stdout) : null;
-  if (found) HOMES.set(on, found);
-  return found;
 }
 
 // The shell the walk runs in: the machine's own sh, or on Windows the one Git for Windows brings (its find, grep, sed
@@ -458,7 +447,7 @@ export default class FileFind extends View {
     const start = shared("file-find.start");
     if (!checking() && start?.mode === MODE && Date.now() - start.at < 5000) {
       setShared("file-find.start", null);
-      if (start.from) this.where = { ...this.where, cwd: slash(start.from) };
+      if (start.from) this.where = { ...this.where, cwd: slash(start.from), on: start.on ?? null };
       if (start.scope) this.scope = { kind: start.scope };
       // A folder from the Files panel's menu: searched alone.
       if (start.folder) this.scope = { kind: "folder", path: slash(start.folder), on: this.where.on };

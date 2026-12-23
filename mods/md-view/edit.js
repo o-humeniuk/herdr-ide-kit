@@ -3,13 +3,12 @@
 // between, nothing is overwritten and the bar offers to save anyway or to reload. The file's own line ends are kept.
 import { readTextFile, writeTextFile, props } from "herdr";
 import { tabKey } from "./open.js";
+import { writeThere } from "./there.js";
 import { closePast } from "./versions.js";
 
 // Why this file cannot be edited here, or null when it can.
 export function cannotEdit(view) {
   if (view.isLog) return "A log is not edited here";
-  // Herdr writes files on this computer only (writeTextFile).
-  if (props()?.on) return `This file is on ${props().on}: it is read here, not edited`;
   if (view.text === null || view.raw == null) return "Nothing to edit";
   if (view.cut) return "This file is too large to edit here (it is shown cut)";
   return null;
@@ -99,18 +98,18 @@ export function escapeEdit(view, cx) {
 // `then` runs once the file is written (Save and close).
 export function save(view, cx, anyway = false, then = null) {
   if (!view.editing || !view.code) return;
-  const file = props()?.file ?? "", text = view.code.value(), out = onDisk(view, text);
+  const file = props()?.file ?? "", on = props()?.on ?? null, text = view.code.value(), out = onDisk(view, text);
   cx.spawn(async cx => {
     try {
-      const expected = anyway ? await readTextFile(file) : view.raw;
-      await writeTextFile(file, out, expected);
+      if (on) await writeThere(on, file, out, anyway ? null : view.raw, () => cx.sleep(1));
+      else await writeTextFile(file, out, anyway ? await readTextFile(file) : view.raw);
       view.raw = out; view.saved = text; view.dirty = view.code?.value() !== text; view.conflict = false;
       view.flagEditing(); if (!view.dirty) dropDraft(view);
       view.say(`Saved ${file.split(/[\\/]/).pop()}`, cx);
       then?.();
     } catch (e) {
-      const now = await readTextFile(file).catch(() => null);
-      if (now !== null && now !== view.raw) { view.conflict = true; view.say("Not saved: the file changed on disk since it was read", cx); }
+      const now = await readTextFile(file, { on }).catch(() => null);
+      if (e?.changed || (now !== null && now !== view.raw)) { view.conflict = true; view.say("Not saved: the file changed on disk since it was read", cx); }
       else view.say(`Not saved: ${e?.message ?? e}`, cx);
     }
     cx.notify();

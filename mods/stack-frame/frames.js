@@ -3,7 +3,7 @@
 // those repositories without a process per folder. The same file is in stack-frame (the kit's src/sync.py copies it
 // from mods/md-view): a mod cannot import from another mod. Change it here and run the sync.
 import { exec, readTextFile, panes, spaces, focused, window, settings, home } from "herdr";
-import { gitBin, repoTop } from "./repo.js";
+import { gitBin, homeOf, repoTop } from "./repo.js";
 
 // A frame, and a bare "C.java:123" (no package: found by file name alone).
 // A module or class loader may come first: "at java.base/java.util.List.of(...)", "at app//a.b.C.m(...)".
@@ -41,20 +41,18 @@ export async function gitTools() {
   return tools = null;
 }
 
-const gitTop = dir => repoTop(dir);
-
-// The folders to look from: the given ones, then the terminals' of the shown space.
-export function spaceDirs(extra = []) {
+// The folders to look from: the given ones, then the terminals' of the shown space, when it is on that machine.
+export function spaceDirs(extra = [], on = null) {
   const space = spaces().find(s => s.id === focused()?.space) ?? spaces().find(s => s.active);
-  const tabs = new Set((space?.tabs ?? []).map(t => t.id));
+  const tabs = new Set(((space?.machine ?? null) === on ? space?.tabs ?? [] : []).map(t => t.id));
   return [...extra, ...panes().filter(p => p.terminal && tabs.has(p.tab) && p.cwd).map(p => p.cwd)].filter(Boolean).map(slash);
 }
 
 // Sub-folders of folders, in one ls run: a Map of folder to its sub-folders.
-async function folders(paths) {
-  const t = await gitTools(), out = new Map();
+async function folders(paths, on) {
+  const t = on ? { ls: "ls" } : await gitTools(), out = new Map();
   if (!t || !paths.length) return out;
-  const r = await exec(t.ls, ["-1Ap", "--", ...paths], { timeout: 15000 }).catch(() => null);
+  const r = await exec(t.ls, ["-1Ap", "--", ...paths], { on, timeout: 15000 }).catch(() => null);
   let current = paths.length === 1 ? paths[0] : null;
   if (current) out.set(current, []);
   for (const raw of (r?.stdout ?? "").split(/\r?\n/)) {
@@ -63,32 +61,44 @@ async function folders(paths) {
   }
   return out;
 }
-const isRepo = async dir => (await readTextFile(`${dir}/.git/HEAD`).catch(() => null) ?? await readTextFile(`${dir}/.git`).catch(() => null)) !== null;
+const has = async (path, on) => await readTextFile(path, { on }).catch(() => null) !== null;
+const isRepo = async (dir, on) => await has(`${dir}/.git/HEAD`, on) || await has(`${dir}/.git`, on);
+// The repositories among folders. On another machine one test there: a read of each would cost a round trip each.
+async function reposAmong(dirs, on) {
+  if (!dirs.length) return [];
+  if (on) {
+    const r = await exec("sh", ["-c", 'for d; do [ -e "$d/.git" ] && printf "%s\\n" "$d"; done; :', "kit", ...dirs], { on, timeout: 15000 }).catch(() => null);
+    return (r?.stdout ?? "").split("\n").filter(Boolean);
+  }
+  const out = [];
+  for (const dir of dirs) if (await isRepo(dir)) out.push(dir);
+  return out;
+}
 
 // The repositories of `dirs` first, then the others in the folder that holds them, as the find dialogs' "All repos":
 // one or two folders up (the one with a CLAUDE.md or AGENTS.md when there is one; never a drive's root or the home
 // folder), the repositories in it and one level below. Folders are listed with ls; whether one is a repository is read
 // from its .git without starting anything. Kept a minute.
 const near = new Map();
-export async function reposNear(dirs) {
-  const key = dirs.join("|"), known = near.get(key);
+export async function reposNear(dirs, on = null) {
+  const key = `${on ?? ""}|${dirs.join("|")}`, known = near.get(key);
   if (known && Date.now() - known.at < 60000) return known.repos;
   const tops = [];
-  for (const d of [...new Set(dirs)]) { const t = await gitTop(d); if (t && !tops.includes(t)) tops.push(t); }
-  const repos = [...tops], mine = slash(home()).toLowerCase(), up = p => p.slice(0, p.lastIndexOf("/"));
+  for (const d of [...new Set(dirs)]) { const t = await repoTop(d, on); if (t && !tops.includes(t)) tops.push(t); }
+  const repos = [...tops], mine = slash(on ? await homeOf(on) ?? "" : home()).toLowerCase(), up = p => p.slice(0, p.lastIndexOf("/"));
   const fits = p => p.includes("/") && p.toLowerCase() !== mine;
   const roots = [];
   for (const top of tops) {
     const around = [up(up(top)), up(top)].filter(fits);
     let root = around[around.length - 1];
-    for (const folder of around) if (await readTextFile(`${folder}/CLAUDE.md`).catch(() => null) !== null || await readTextFile(`${folder}/AGENTS.md`).catch(() => null) !== null) { root = folder; break; }
+    for (const folder of around) if (await has(`${folder}/CLAUDE.md`, on) || await has(`${folder}/AGENTS.md`, on)) { root = folder; break; }
     if (root && !roots.includes(root)) roots.push(root);
   }
-  const level1 = [...(await folders(roots)).values()].flat().slice(0, 120), notRepo = [];
-  for (const dir of level1) (await isRepo(dir) ? repos : notRepo).push(dir);
-  for (const dir of [...(await folders(notRepo.slice(0, 60))).values()].flat().slice(0, 200)) if (await isRepo(dir)) repos.push(dir);
-  const seen = new Set();
-  const out = repos.filter(r => !seen.has(r.toLowerCase()) && seen.add(r.toLowerCase()));
+  const level1 = [...(await folders(roots, on)).values()].flat().slice(0, 120), first = await reposAmong(level1, on);
+  const below = [...(await folders(level1.filter(dir => !first.includes(dir)).slice(0, 60), on)).values()].flat().slice(0, 200);
+  repos.push(...first, ...await reposAmong(below, on));
+  const seen = new Set(), same = r => on ? r : r.toLowerCase();
+  const out = repos.filter(r => !seen.has(same(r)) && seen.add(same(r)));
   near.set(key, { at: Date.now(), repos: out });
   return out;
 }
@@ -97,18 +107,18 @@ export async function reposNear(dirs) {
 // found more than once, or { missing } with what to say.
 const found = new Map();
 const JDK = /^(java|javax|jdk|sun|com\.sun|kotlin|scala|groovy)\./;
-export async function resolveFrame(frame, dirs) {
+export async function resolveFrame(frame, dirs, on = null) {
   // The JDK's and the language's own code is in no repository: no search.
   if (frame.fqn && JDK.test(frame.fqn)) return { missing: `${frame.fqn} is in the JDK, not in these repositories`, line: frame.line };
-  if (frame.path && await readTextFile(frame.path).catch(() => null) !== null) return { path: frame.path, line: frame.line };
+  if (frame.path && await has(frame.path, on)) return { path: frame.path, line: frame.line };
   const parts = frame.fqn ? frame.fqn.split(".") : [];
   // The package is the lower-case start of the name: a.b.C$Inner.m -> a/b.
   const pkg = []; for (const p of parts) { if (/^[a-z_]/.test(p) && pkg.length < parts.length - 2) pkg.push(p); else break; }
-  const suffix = `${pkg.length ? pkg.join("/") + "/" : ""}${frame.file}`, key = `${suffix}|${dirs.join("|")}`;
+  const suffix = `${pkg.length ? pkg.join("/") + "/" : ""}${frame.file}`, key = `${on ?? ""}|${suffix}|${dirs.join("|")}`;
   if (found.has(key)) return { ...found.get(key), line: frame.line };
   const hits = [];
-  for (const repo of await reposNear(dirs)) {
-    const r = await exec("git", [...READ, "ls-files", "-z", "--", `:(glob)**/${suffix}`], { cwd: repo, timeout: 20000 }).catch(() => null);
+  for (const repo of await reposNear(dirs, on)) {
+    const r = await exec("git", [...READ, "ls-files", "-z", "--", `:(glob)**/${suffix}`], { cwd: repo, on, timeout: 20000 }).catch(() => null);
     for (const rel of (r?.code === 0 ? r.stdout : "").split("\0").filter(Boolean)) hits.push(`${repo}/${rel}`);
     // A frame with its package names one file: the first repository that has it wins.
     if (hits.length && frame.fqn) break;

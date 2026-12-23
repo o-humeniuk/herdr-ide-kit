@@ -1031,7 +1031,7 @@ export default class Files extends View {
     const groups = [
       [item.root ? ["fold", item.shut ? "Expand" : "Collapse"] : dir ? ["toggle", item.open ? "Collapse" : "Expand"] : ["open", "Open"]],
       [["copy", "Copy path"], path && ["copy-relative", "Copy relative path"], here && ["copy-item", dir ? "Copy the folder itself" : "Copy the file itself"]],
-      [here && ["send", `Send to ${agentWord(agentPane(abs))}`]],
+      [["send", `Send to ${agentWord(agentPane(abs))}`]],
       // The search dialogs, on this folder and what is under it.
       dir ? [["find-file", "Find file here"], ["find-text", "Find in files here"]] : [],
       [here && ["reveal", labels()], ["terminal", "Open terminal here"]],

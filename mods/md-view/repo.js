@@ -1,6 +1,6 @@
 // What git says about a repository, asked once for all the kit's views: they share one engine, so what one asked the
 // others read. Git runs again only after a change that matters (not in an ignored folder, not in git's own store).
-import { exec, readTextFile, settings, window } from "herdr";
+import { exec, home, readTextFile, settings, window } from "herdr";
 
 // tops: folder -> its repository; states: repository -> its status; eyes: the folders some view watches.
 // Finished values only: a copy that closes drops its running work.
@@ -12,6 +12,17 @@ const norm = p => slash(p).replace(/\/+$/, "").toLowerCase();
 const within = (path, root) => path === root || path.startsWith(root + "/");
 const keyOf = (path, on) => `${on ?? ""}|${norm(path)}`;
 const read = (path, on) => readTextFile(path, on ? { on } : undefined).catch(() => null);
+
+// The home folder of a machine (null: this computer), with forward slashes; null when it does not answer. Found once.
+export async function homeOf(on) {
+  if (!on) return slash(home());
+  const homes = kept.homes ??= new Map();
+  if (homes.has(on)) return homes.get(on);
+  const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 15000 }).catch(() => null);
+  const found = r && r.code === 0 && r.stdout ? slash(r.stdout) : null;
+  if (found) homes.set(on, found);
+  return found;
+}
 
 // { top, head, branch, linked } from the files in .git, without a process. head: whether there is one; the branch of a
 // detached HEAD is its commit's first letters. linked: a worktree or submodule, whose git folder is elsewhere.

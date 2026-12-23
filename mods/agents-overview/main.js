@@ -3,27 +3,16 @@
 // sent yet. A click shows the agent and opens Review there. Agents in one repository share its numbers.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, panes, spaces, terminals, exec, readTextFile, home, run, props, closeOverlay, checking } from "herdr";
+import { agents, panes, spaces, terminals, exec, readTextFile, run, props, closeOverlay, checking } from "herdr";
 import { theme, page, num, guard } from "./style.js";
 import { paneName, agentKind } from "./open.js";
-import { repoState, repoTop } from "./repo.js";
+import { homeOf, repoState, repoTop } from "./repo.js";
 import { notesKey, loadNotes } from "./notes.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const BASES = ["origin/main", "origin/master", "origin/develop", "main", "master", "develop"];
 const clock = ms => new Date(ms).toTimeString().slice(0, 5);
 const count = (text, sep = "\n") => (text ?? "").split(sep).filter(Boolean).length;
-
-// The home folder of a machine (this computer's, or a space's machine through herdr-core), found once.
-const HOMES = new Map();
-async function homeOf(on) {
-  if (!on) return home().replace(/\\/g, "/");
-  if (HOMES.has(on)) return HOMES.get(on);
-  const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 15000 }).catch(() => null);
-  const found = r && r.code === 0 && r.stdout ? r.stdout.replace(/\\/g, "/") : null;
-  if (found) HOMES.set(on, found);
-  return found;
-}
 
 
 // Whether the saved turn is this agent's: the hook records the terminal (HC_TERMINAL_ID); a turn saved without it

@@ -131,14 +131,13 @@ export function logClick(view, file, key, cx) {
   const line = view.log.lines[Number(key)];
   const frame = line ? parseFrame(line.text) : null;
   if (!frame) return;
-  if (machine()) { view.say(`Stack frames are looked up in this computer's repositories; this log is on ${machine()}`, cx); return; }
   view.say("Looking for the code of this frame…", cx);
-  const dir = file.replace(/\\/g, "/").replace(/\/[^/]*$/, "");
+  const dir = file.replace(/\\/g, "/").replace(/\/[^/]*$/, ""), on = machine();
   cx.spawn(async cx => {
     try {
-      const at = await resolveFrame(frame, spaceDirs([dir]));
-      if (at.path) { openFile(at.path, null, at.line); view.say(`${at.path.split("/").pop()}:${at.line}`, cx); }
-      else if (at.several) { setShared("file-find.start", { mode: "file", query: frame.file, from: dir, scope: "all", at: Date.now() }); run("mod.open", { name: "file-find" }); view.say(`${at.several.length} files are named ${frame.file}`, cx); }
+      const at = await resolveFrame(frame, spaceDirs([dir], on), on);
+      if (at.path) { openFile(at.path, null, at.line, on ?? undefined); view.say(`${at.path.split("/").pop()}:${at.line}`, cx); }
+      else if (at.several) { setShared("file-find.start", { mode: "file", query: frame.file, from: dir, on, scope: "all", at: Date.now() }); run("mod.open", { name: "file-find" }); view.say(`${at.several.length} files are named ${frame.file}`, cx); }
       else view.say(at.missing, cx);
     } catch (e) { view.say(String(e?.message ?? e), cx); }
   });

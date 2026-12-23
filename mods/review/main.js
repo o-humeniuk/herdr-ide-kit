@@ -6,7 +6,7 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualLi
 import { exec, readTextFile, writeTextFile, appHome, home, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window, watchFolder, knownAgents } from "herdr";
 import { theme, page as pageOf, card as cardOf, pill, num, guard } from "./style.js";
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo, agentKind, agentWord, AGENT } from "./open.js";
-import { repoState, repoTop, watching } from "./repo.js";
+import { homeOf, repoState, repoTop, watching } from "./repo.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
 
@@ -102,17 +102,6 @@ function statsOf(files) {
     else if (CODE.test(f.path)) s.code++;
   }
   return s;
-}
-
-// The home folder of a machine (this computer's, or a space's machine through herdr-core), found once.
-const HOMES = new Map();
-async function homeOf(on) {
-  if (!on) return home().replace(/\\/g, "/");
-  if (HOMES.has(on)) return HOMES.get(on);
-  const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on, timeout: 15000 }).catch(() => null);
-  const found = r && r.code === 0 && r.stdout ? r.stdout.replace(/\\/g, "/") : null;
-  if (found) HOMES.set(on, found);
-  return found;
 }
 
 // The repository's entry in the hook's turns.json: { last, file, at }, or null.

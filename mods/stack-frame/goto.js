@@ -18,8 +18,9 @@ const JAVA_LANG = new Set(("String Object Integer Long Boolean Double Float Shor
   "NullPointerException UnsupportedOperationException InterruptedException").split(" "));
 const esc = s =>s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-async function git(args, cwd) {
-  const r = await exec("git", [...READ, ...args], { cwd, timeout: 20000 }).catch(() => null);
+// `on`: the machine the file is on, null for this computer.
+async function git(args, cwd, on) {
+  const r = await exec("git", [...READ, ...args], { cwd, on, timeout: 20000 }).catch(() => null);
   return r && r.code === 0 ? r.stdout : null;
 }
 
@@ -38,15 +39,15 @@ export function wordAt(text, offset) {
 }
 
 // The line of a declaration in a file, from a git grep pattern; 1 when not found.
-async function lineOf(top, rel, pattern) {
-  const out = await git(["grep", "-n", "-I", "-E", "-e", pattern, "--", rel], top);
+async function lineOf(top, rel, pattern, on) {
+  const out = await git(["grep", "-n", "-I", "-E", "-e", pattern, "--", rel], top, on);
   const first = out?.split("\n").find(Boolean);
   return first ? Number(first.split(":")[1]) || 1 : 1;
 }
 
 // Files that git grep finds for a pattern, with the line of the first hit.
-async function grepFiles(top, pattern) {
-  const out = await git(["grep", "-n", "-I", "--untracked", "-E", "-e", pattern], top);
+async function grepFiles(top, pattern, on) {
+  const out = await git(["grep", "-n", "-I", "--untracked", "-E", "-e", pattern], top, on);
   const files = new Map();
   for (const rec of (out ?? "").split("\n")) {
     const m = /^(.*?):(\d+):/.exec(rec);
@@ -55,34 +56,34 @@ async function grepFiles(top, pattern) {
   return [...files].map(([rel, line]) => ({ rel, line }));
 }
 
-const findDialog = (mode, query, from, scope, word = false) => {
-  setShared("file-find.start", { mode, query, from, scope, word, at: Date.now() });
+const findDialog = (mode, query, from, scope, word = false, on = null) => {
+  setShared("file-find.start", { mode, query, from, on, scope, word, at: Date.now() });
   run("mod.open", { name: mode === "text" ? "text-find" : "file-find" });
 };
 
 // Goes to what the cursor is on in `file`. Returns a short note on what happened.
-export async function goToDeclaration(file, text, offset) {
+export async function goToDeclaration(file, text, offset, on = null) {
   const path = file.replace(/\\/g, "/"), dir = path.slice(0, path.lastIndexOf("/")), ext = path.split(".").pop().toLowerCase();
   // A stack frame on this line ("at a.b.C.m(C.java:12)", or a bare "C.java:12"): its code.
   const lineStart = text.lastIndexOf("\n", offset - 1) + 1, lineEnd = text.indexOf("\n", offset);
   const frame = parseFrame(text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd));
-  if (frame) return openFrame(frame, dir);
+  if (frame) return openFrame(frame, dir, on);
   const { word, dotted, quoted, before } = wordAt(text, offset);
   if (!word && !quoted) return "Put the cursor on a name first";
   // A method, field, function, variable or nested type declared in this file: there first.
   const local = word && !quoted ? declaredHere(text, word, offset) : 0;
-  if (local) { openFile(path, null, local, undefined, { find: word }); return `${word}: line ${local} of this file`; }
-  const found = await repoTop(dir);
-  if (!found) { findDialog("text", word, dir, "one", true); return `Not in a git repository: finding ${word}`; }
+  if (local) { openFile(path, null, local, on ?? undefined, { find: word }); return `${word}: line ${local} of this file`; }
+  const found = await repoTop(dir, on);
+  if (!found) { findDialog("text", word, dir, "one", true, on); return `Not in a git repository: finding ${word}`; }
   const top = found.replace(/\\/g, "/"), here = path.toLowerCase().startsWith(top.toLowerCase() + "/") ? path.slice(top.length + 1) : path;
   const name = (quoted || word || "").split(".").pop();
-  const open = (rel, line) => { openFile(`${top}/${rel}`, null, line, undefined, name ? { find: name } : undefined); return `${rel}${line > 1 ? `:${line}` : ""}`; };
+  const open = (rel, line) => { openFile(`${top}/${rel}`, null, line, on ?? undefined, name ? { find: name } : undefined); return `${rel}${line > 1 ? `:${line}` : ""}`; };
 
   // ExtJS: an xtype, then a class name in quotes, or a dotted name in a script.
   if (quoted && /xtype\s*:\s*$/.test(before) && /^[\w.-]+$/.test(quoted)) {
-    const hits = await grepFiles(top, `['"]widget\\.${esc(quoted)}['"]`);
+    const hits = await grepFiles(top, `['"]widget\\.${esc(quoted)}['"]`, on);
     if (hits.length === 1) return open(hits[0].rel, hits[0].line);
-    findDialog("text", `widget.${quoted}`, dir, hits.length ? "one" : "all");
+    findDialog("text", `widget.${quoted}`, dir, hits.length ? "one" : "all", false, on);
     return hits.length ? `${hits.length} files define xtype ${quoted}` : `No alias widget.${quoted} here: searching all repositories`;
   }
   // A quoted name is the class; a dotted one in a script may end in a method or field, so every prefix that ends in a
@@ -92,24 +93,24 @@ export async function goToDeclaration(file, text, offset) {
       ? dotted.split(".").map((_p, i, all) => all.slice(0, i + 1)).filter(p => p.length > 1 && /^[A-Z]/.test(p[p.length - 1])).map(p => p.join(".")).reverse()
       : [];
   if (names.length) {
-    const hits = await grepFiles(top, `Ext\\.define\\(\\s*['"](${names.map(esc).join("|")})['"]`);
+    const hits = await grepFiles(top, `Ext\\.define\\(\\s*['"](${names.map(esc).join("|")})['"]`, on);
     const named = new Map();
     for (const h of hits) {
-      const m = /Ext\.define\(\s*['"]([^'"]+)['"]/.exec(await git(["grep", "-h", "-m", "1", "-E", "-e", "Ext\\.define\\(", "--", h.rel], top) ?? "");
+      const m = /Ext\.define\(\s*['"]([^'"]+)['"]/.exec(await git(["grep", "-h", "-m", "1", "-E", "-e", "Ext\\.define\\(", "--", h.rel], top, on) ?? "");
       if (m) (named.get(m[1]) ?? named.set(m[1], []).get(m[1])).push(h);
     }
     const best = names.find(n => named.has(n)), defined = best ? named.get(best) : [];
     if (defined.length === 1) return open(defined[0].rel, defined[0].line);
     const name = best ?? names[0];
-    if (defined.length > 1) { findDialog("text", `'${name}'`, dir, "one"); return `${defined.length} files define ${name}`; }
-    findDialog("text", `'${name}'`, dir, "all");
+    if (defined.length > 1) { findDialog("text", `'${name}'`, dir, "one", false, on); return `${defined.length} files define ${name}`; }
+    findDialog("text", `'${name}'`, dir, "all", false, on);
     return `No Ext.define of ${name} here: searching all repositories`;
   }
 
   // A type: a file named after it.
   if (/^[A-Z][\w$]*$/.test(word)) {
     const exts = TYPE_FILES.includes(ext) ? TYPE_FILES : [...TYPE_FILES, "js", "ts"];
-    const out = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...exts.map(e => `:(glob)**/${word}.${e}`)], top);
+    const out = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...exts.map(e => `:(glob)**/${word}.${e}`)], top, on);
     const files = (out ?? "").split("\0").filter(Boolean);
     const pattern = `\\b(class|interface|enum|record|@interface|object|trait)\\s+${esc(word)}\\b`;
     // The import of this file names its package.
@@ -127,12 +128,12 @@ export async function goToDeclaration(file, text, offset) {
       const sameDir = files.filter(f => f.startsWith(folder) && !f.slice(folder.length).includes("/"));
       pick = byImport.length === 1 ? byImport[0] : sameDir.length === 1 ? sameDir[0] : null;
     }
-    if (pick) return open(pick, await lineOf(top, pick, pattern));
-    findDialog("file", `${word}.`, dir, files.length ? "one" : "all");
+    if (pick) return open(pick, await lineOf(top, pick, pattern, on));
+    findDialog("file", `${word}.`, dir, files.length ? "one" : "all", false, on);
     return files.length ? `${files.length} files are named ${word}: choose one` : `No ${word} file here: searching all repositories`;
   }
 
-  findDialog("text", word, dir, "one", true);
+  findDialog("text", word, dir, "one", true, on);
   return `Finding ${word}`;
 }
 
@@ -163,18 +164,18 @@ export function declaredHere(text, word, offset) {
 }
 
 // A stack frame's code: the file at the frame's line, Find file when several share a bare name, or why not.
-export async function openFrame(frame, dir) {
-  const at = await resolveFrame(frame, spaceDirs(dir ? [dir] : []));
-  if (at.path) { openFile(at.path, null, at.line); return `${at.path.split("/").pop()}:${at.line}`; }
-  if (at.several) { findDialog("file", frame.file, dir, "all"); return `${at.several.length} files are named ${frame.file}`; }
+export async function openFrame(frame, dir, on = null) {
+  const at = await resolveFrame(frame, spaceDirs(dir ? [dir] : [], on), on);
+  if (at.path) { openFile(at.path, null, at.line, on ?? undefined); return `${at.path.split("/").pop()}:${at.line}`; }
+  if (at.several) { findDialog("file", frame.file, dir, "all", false, on); return `${at.several.length} files are named ${frame.file}`; }
   return at.missing;
 }
 
 // Find usages: the word everywhere in the file's repository, as a whole word, whatever folder the dialog was last on.
-export function findUsages(file, text, offset, selected) {
+export function findUsages(file, text, offset, selected, on = null) {
   const path = file.replace(/\\/g, "/"), dir = path.slice(0, path.lastIndexOf("/"));
   const word = selected || wordAt(text, offset).word;
   if (!word || word.length < 3) return "Put the cursor on a name of 3 letters or more";
-  findDialog("text", word, dir, "one", !selected);
+  findDialog("text", word, dir, "one", !selected, on);
   return `Usages of ${word}`;
 }
