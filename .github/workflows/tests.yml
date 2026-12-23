@@ -1,0 +1,38 @@
+# The tests that need no Herdr window, for every pull request and for main.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Shared copies agree
+        run: python src/sync.py --check
+
+      # Herdr loads the mods as modules; node only reads them for mistakes in the syntax.
+      - name: The mods' syntax
+        run: |
+          for file in mods/*/*.js; do node --input-type=module --check < "$file" || { echo "$file"; exit 1; }; done
+
+      - name: Hooks, snapshot and installer
+        run: python -m unittest discover -s tests -v

@@ -14,6 +14,7 @@ them.
 | `core/` | The optional Windows worker in Rust. `core/src/hook.rs` does what the hooks in `hooks/` do (`--native-hooks`): change both, and run `core/compare.py`, which checks that they save the same. `src/worker.json` names the published build the installer downloads |
 | `src/sync.py`, `pull.py`, `build.py`, `prompt.py`, `page.py` | Build scripts, see "Build and release" |
 | `src/bench.py`, `src/scenes.py` | Times the hooks, Git and the worker; counts Git runs and redraws in a test window. Run both before and after a change made for speed |
+| `tests/` | `python -m unittest discover -s tests`: hooks, snapshot and installer, without Herdr; GitHub runs them for every pull request (`tests.yml`). `tests/window/` opens a second Herdr window and is run by hand |
 | `dist/` | Built: `herdr-ide-kit.py`, `manifest.json`, `INSTALL-PROMPT.txt`. Never edit by hand |
 
 Herdr's own documentation is on the machine, in the Herdr home (`~/.config/herdr-app`, or `$HERDR_APP_HOME`):
@@ -110,6 +111,7 @@ These cost a day each to find. Keep to them.
   its `window().active` follows what the person does in their own window. A test driver makes what it needs itself.
 - To exercise a handler without a click, call the method from a `cx.spawn` in a scratch copy and show the result in
   the view.
+- `python src/build.py --version X.Y.Z --out DIR` builds an installer to try and leaves `dist/` alone.
 - Test the installer against scratch folders: `--herdr-home DIR --claude-home DIR --codex-home DIR`, with Claude Code only,
   Codex only and both. Install twice (the second run
   must change nothing), check `status`, then `uninstall` and compare with the folders before.
@@ -137,7 +139,7 @@ pull request.
   finish one branch before starting the next.
 - Open a pull request into `main` with `Fixes #<issue>` in its text. It carries one commit, no `dist/` and no
   version number: those belong to the release.
-- Merge it from the clone, never with GitHub's button or API, which write the account's own e-mail into the commit:
+- Wait until its checks have passed (`gh pr checks --watch`), then merge it from the clone, never with GitHub's button or API, which write the account's own e-mail into the commit:
   `git merge --ff-only <branch>` on `main`, push `main`, delete the branch. GitHub then shows it as merged.
 - Versions are `X.Y.Z`: a fix raises Z, a new feature Y, a change that needs a manual step from its user X.
 

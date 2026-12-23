@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Builds dist/herdr-ide-kit.py: src/kit.py with the files to install appended as "#KIT " lines.
 
-  python src/build.py --version X.Y.Z
+  python src/build.py --version X.Y.Z [--out DIR]
 
 The mods and the scripts are taken from the repository's mods/ and hooks/. src/pull.py brings them there from the
-live folders they are developed in. Also writes dist/manifest.json and dist/INSTALL-PROMPT.txt.
+live folders they are developed in. Also writes dist/manifest.json and dist/INSTALL-PROMPT.txt. With --out only the
+installer is written, into that folder: a build to try, which leaves dist/ alone.
 """
 import argparse
 import hashlib
@@ -29,6 +30,7 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
+    parser.add_argument("--out")
     args = parser.parse_args()
     root = os.path.normpath(os.path.join(here, ".."))
 
@@ -69,10 +71,13 @@ def main():
     data = json.dumps(packed, ensure_ascii=True, sort_keys=True)
     lines = ["#KIT " + data[i:i + 1000] for i in range(0, len(data), 1000)]
     out = script.rstrip("\n") + "\n\n\n# The files this installer writes, as JSON cut into lines. Do not edit.\n" + "\n".join(lines) + "\n"
-    target = os.path.join(here, "..", "dist", "herdr-ide-kit.py")
+    target = os.path.join(args.out or os.path.join(here, "..", "dist"), "herdr-ide-kit.py")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(target, "w", encoding="utf-8", newline="\n") as f:
         f.write(out)
+    if args.out:
+        print("built %s: %d files" % (os.path.normpath(target), len(files)))
+        return
     digest = hashlib.sha256(out.encode("utf-8")).hexdigest()
     with open(os.path.join(os.path.dirname(target), "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump({"version": args.version, "sha256": digest, "bytes": len(out.encode("utf-8")),
