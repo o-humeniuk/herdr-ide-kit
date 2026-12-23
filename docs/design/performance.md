@@ -274,3 +274,23 @@ line counts while it is in front, and the turn hook.
 `core/compare.py` 19 events give the same files as Python. The agent waits 13 to 15 ms at a prompt in place of 73. They are
 on request (`--native-hooks`), not on by default: nobody has tried them against a company's virus scanner yet. The log viewer
 follows a log through the worker's `tail` op, without the process each second that `wc` costs.
+
+## The whole window, with and without the kit
+
+Processor time of a test window and every process it started, on Windows, as a share of one core. Two runs each, with the Files
+panel shown in both and the window treated as the active one throughout. The agents' hooks are not in it.
+
+| | Herdr's own layout | With the kit |
+|---|---|---|
+| Nothing happens, 12 s | 9 to 11 %, 12 processes | 5 to 6 %, 2 processes |
+| A file written every 0.1 s, 12 s | 177 to 185 %, 342 to 376 processes | 9 to 10 %, 10 processes |
+
+The kit waits longer between Git runs while files keep changing, so in such a burst its marks can be some seconds behind.
+Herdr's own mods rest while their window is not the active one; a first measurement that left this out swung between 6 and
+183 %.
+
+## The snapshot of a turn stays in Python
+
+Review's sessions and turns and the agents overview are made from it, so it is not dropped. It costs 38 ms when nothing
+changed, nearly all of it Git's, plus some 56 ms for Python to start, and nobody waits for it: it runs after the hook has
+answered. In Rust it would save the start and not Git's part.
