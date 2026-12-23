@@ -7,7 +7,7 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, se
 import { theme, page, guard } from "./style.js";
 import { openFile, reference, sendToAgent, paneName, agentPane, agentWord } from "./open.js";
 import { core } from "./core.js";
-import { headOf, repoTop, repoState, watching, gitBin } from "./repo.js";
+import { headOf, homeOf, repoTop, repoState, watching, gitBin } from "./repo.js";
 import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
 
 // Whether a Files panel is on screen: a hidden panel keeps its copy and its timers, which need not read anything until
@@ -337,7 +337,7 @@ export default class Files extends View {
     });
     this.saved = new Map();
     this.entries = new TreeMap(); this.folders = new TreeSet(); this.pending = new Set(); this.marks = {};
-    this.recent = new Map(); this.dismissed = new Set(); this.revealKey = null; this.revealIndex = -1; this.needScroll = false;
+    this.recent = new Map(); this.wrote = { here: [], there: [], on: null, at: 0, text: null, reading: false }; this.dismissed = new Set(); this.revealKey = null; this.revealIndex = -1; this.needScroll = false;
     this.lastReveal = Date.now(); this.scroll = VirtualListScrollHandle.new();
     // `picked`: the only selected row; `lastClick` tells a double-click; `panelId` names this copy to
     // the menu it opens.
@@ -345,7 +345,7 @@ export default class Files extends View {
     // Folders added beside the terminal's own, each a tree of its own; `shut` holds the roots folded away.
     this.extras = []; this.extrasFor = null; this.extrasAt = 0; this.opened = new Map(); allRoots(); allHidden(); this.shut = new TreeSet(stored("shut") ?? []);
     this.refresh(cx);
-    cx.timer.every(500, cx => { this.answer(cx); this.refreshIfDue(cx); this.publishPick(); });
+    cx.timer.every(500, cx => { this.answer(cx); this.refreshIfDue(cx); this.recentThere(cx); this.publishPick(); });
     if (checking()) return;
     cx.spawn(async cx => {
       // The turn hook writes beside recent.json (turns, background, its index copies): only a change of recent.json
@@ -364,14 +364,47 @@ export default class Files extends View {
     let list;
     try { list = JSON.parse(await readTextFile(RECENT()) || "[]"); } catch { return; }
     if (!Array.isArray(list)) return;
-    const now = Date.now();
-    this.recent = new Map(list.filter(e => e?.path && now - e.at < FRESH_MS && !this.dismissed.has(`${norm(e.path)}@${e.at}`))
-      .map(e => [norm(e.path), { at: e.at, edit: e.kind === "edit" }]));
+    this.wrote.here = list; this.markRecent();
     // A new file is brought into view; a changed one is only marked, or the tree would jump at every edit.
     const newest = list.reduce((a, e) => e?.path && e.kind !== "edit" && e.at > (a?.at ?? this.lastReveal) ? e : a, null);
     if (newest) { this.lastReveal = newest.at; this.reveal(newest.path, cx); }
     this.extrasAt = 0;
     cx.notify();
+  }
+
+  // The marks: what the agents here wrote, and those on the space's machine.
+  markRecent() {
+    const now = Date.now(), { here, there, on } = this.wrote;
+    this.recent = new Map([...here, ...(on && on === this.on ? there : [])]
+      .filter(e => e?.path && now - e.at < FRESH_MS && !this.dismissed.has(`${norm(e.path)}@${e.at}`))
+      .map(e => [norm(e.path), { at: e.at, edit: e.kind === "edit" }]));
+  }
+
+  // The same list on the space's machine, where the kit's hooks run too (install --hooks-only). It cannot be watched
+  // from here: read every five seconds while the panel is seen.
+  recentThere(cx) {
+    const on = this.on, w = this.wrote, now = Date.now();
+    if (!on || w.reading || (w.on === on && now - w.at < 5000) || !this.panelShown || window()?.active === false) return;
+    w.reading = true;
+    cx.spawn(async cx => {
+      try {
+        const where = await homeOf(on), text = where ? await readTextFile(`${where}/.claude/run/herdr-recent/recent.json`, { on }).catch(() => null) : null;
+        const first = w.on !== on, same = !first && text === w.text;
+        w.on = on; w.at = Date.now(); w.text = text;
+        if (same || on !== this.on) return;
+        let list = [];
+        try { list = JSON.parse(text || "[]"); } catch { return; }
+        if (!Array.isArray(list)) return;
+        const seen = first ? Infinity : Math.max(0, ...w.there.map(e => e?.at ?? 0));
+        w.there = list; this.markRecent();
+        // What came since the last look is brought into view, as here; what was there before is only marked.
+        const newest = list.reduce((a, e) => e?.path && e.kind !== "edit" && e.at > (a?.at ?? seen) ? e : a, null);
+        if (newest) this.reveal(newest.path, cx, on);
+        // The folders are listed there every 30 seconds: now at once.
+        if (!first && this.context) this.context.pollAt = 0;
+        cx.notify();
+      } finally { w.reading = false; }
+    });
   }
 
   // The terminal's own folder as a tree, like an added one.
@@ -548,10 +581,12 @@ export default class Files extends View {
   }
 
   // Opens the folders down to a file under the shown root and scrolls to it.
-  reveal(abs, cx) {
+  reveal(abs, cx, on = null) {
     const root = this.root, context = this.context;
-    if (!root || this.on) return;
+    if (!root || on !== (this.on ?? null)) return;
     const base = norm(root), target = norm(abs);
+    // The added folders are this computer's.
+    if (on && !target.startsWith(base + "/")) return;
     if (!target.startsWith(base + "/") || this.mainHidden()) return this.revealIn(this.extras.find(x => target.startsWith(norm(x.root) + "/")), abs, cx);
     const parts = abs.replace(/\\/g, "/").slice(base.length + 1).split("/");
     this.revealKey = target; this.needScroll = true;
@@ -1121,7 +1156,7 @@ export default class Files extends View {
     const viewedFile = location().file ?? null, viewedKey = viewedFile ? norm(viewedFile) : null;
     if (viewedFile && viewedKey !== this.selectedKey) {
       if (this.file) this.show(null);
-      this.reveal(viewedFile, cx);
+      this.reveal(viewedFile, cx, this.on ?? null);
     }
     const t = theme();
     const font = this.code ? settings() : null;

@@ -98,6 +98,18 @@ sessions: the hooks, the status line and the rule load at start. The same comman
 **Codex asks before it runs a new or changed hook.** Until then it skips it without a word: type `/hooks` in Codex and trust
 the kit's. `python dist/herdr-ide-kit.py status` names the ones still waiting.
 
+**A machine you reach from Herdr over ssh** (Herdr's Settings > Machines, a WSL distribution too) needs nothing for files,
+search, history and Review of its branches. For the marks in the Files panel, Recent files and the agents' sessions in Review,
+the kit's hooks must run there. Copy the installer over and run it there:
+
+```
+scp dist/herdr-ide-kit.py my-server:
+ssh my-server python3 herdr-ide-kit.py install --hooks-only
+```
+
+It adds the hooks and the Markdown path rule for the agents found there and nothing else; `uninstall` puts things back. It needs
+Python 3 and Git. The marks follow within five seconds.
+
 Leave a part out with `--no-keys`, `--no-hook`, `--no-usage` (tab row and status line), `--no-working-icon` (sidebar
 and pane header) or `--no-rules` (`CLAUDE.md` and `AGENTS.md`). Other folders: `--herdr-home DIR`, `--claude-home DIR`,
 `--codex-home DIR`. Remove everything with `python dist/herdr-ide-kit.py uninstall`.

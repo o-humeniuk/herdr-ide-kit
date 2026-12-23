@@ -98,8 +98,8 @@ class Window:
         except ValueError:
             return {}
 
-    def open(self):
-        made = self.app("do", "space.new", json.dumps({"name": "kit-test", "folder": self.repo, "focus": False, "machine": ""}), real=True)
+    def open(self, folder=None, machine=""):
+        made = self.app("do", "space.new", json.dumps({"name": "kit-test", "folder": folder or self.repo, "focus": False, "machine": machine}), real=True)
         self.space = made.get("space")
         if not self.space:
             raise SystemExit("Herdr made no test space: is its window open?")
@@ -112,6 +112,8 @@ class Window:
         for i in range(40):
             time.sleep(.5)
             if self.app("status").get("space") == self.space:
+                # On screen also when the person has it closed: a hidden Files panel rests, and nothing is left to test.
+                self.app("do", "layout.show", json.dumps({"id": "panel"}))
                 return
             if i == 10:
                 self.app("do", "space.select", json.dumps({"id": self.space}))

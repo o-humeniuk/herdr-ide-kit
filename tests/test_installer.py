@@ -82,6 +82,34 @@ class Installer(Scratch):
         self.kit("uninstall")
         self.assertEqual(self.tree(), before, "everything is as it was")
 
+    def test_hooks_only_where_there_is_no_herdr(self):
+        """On a machine Herdr reaches: no Herdr home is needed or made, and later commands know without being told."""
+        def run(*args):
+            r = subprocess.run([sys.executable, os.path.join(self.built, "herdr-ide-kit.py"), *args, "--claude-home", self.path("c")],
+                               env=self.env, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+            return r.stdout
+        before = self.tree()
+        run("install", "--hooks-only", "--dry-run")
+        self.assertEqual(self.tree(), before)
+        run("install", "--hooks-only")
+        settings = self.json("c", "settings.json")
+        self.assertIn("herdr-recent-file.py", json.dumps(settings["hooks"]))
+        self.assertEqual(settings["statusLine"], SETTINGS["statusLine"], "the status line has no reader there")
+        self.assertFalse(os.path.exists(self.path(".config")))
+        installed = self.tree()
+        run("install")
+        self.assertEqual(self.tree(), installed, "the second run changes nothing")
+        self.assertIn("hooks only", run("status"))
+        run("uninstall")
+        self.assertEqual(self.tree(), before)
+
+    def test_hooks_only_beside_herdr_is_refused(self):
+        r = subprocess.run([sys.executable, os.path.join(self.built, "herdr-ide-kit.py"), "install", "--hooks-only", "--herdr-home", self.path("h")],
+                           env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("without --hooks-only", r.stderr)
+
     def test_one_agent_only(self):
         for agent, other in (("claude", "x"), ("codex", "c")):
             before = {p: d for p, d in self.tree().items() if p.startswith(other)}

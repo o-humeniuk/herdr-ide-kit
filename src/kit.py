@@ -5,6 +5,7 @@
   python herdr-ide-kit.py install --dry-run   what an install would change, changing nothing
   python herdr-ide-kit.py install             install or update
   python herdr-ide-kit.py install --worker    also download the optional worker for faster file search (Windows)
+  python herdr-ide-kit.py install --hooks-only  on a machine Herdr reaches over ssh: the agents' hooks, nothing of Herdr
   python herdr-ide-kit.py uninstall           put things back
 
 Everything it replaces is first copied to <herdr home>/herdr-ide-kit-backup/<time>/.
@@ -94,6 +95,8 @@ KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the
 HERDR_KEYS = {("terminal", "ctrl-shift-f"): ("terminal.search", ("terminal", "ctrl-f"))}
 # In the Herdr home: the version installed, shown by the usage dialog. Beside the mods, so their files stay as built.
 VERSION_FILE = "herdr-ide-kit.json"
+# In place of the Herdr home on a machine without Herdr (install --hooks-only), in the person's home folder.
+HOOKS_HOME = ".herdr-ide-kit"
 # The optional worker (core/), built on GitHub from its own tag: {"version", "url", "sha256"}, from src/worker.json.
 WORKER = json.loads("""@WORKER@""")
 WORKER_EXE = "herdr-kit-core.exe"
@@ -130,6 +133,15 @@ class Kit:
         self.args = args
         self.home = os.path.abspath(args.herdr_home or os.environ.get("HERDR_APP_HOME")
                                     or os.path.join(os.path.expanduser("~"), ".config", "herdr-app"))
+        # A machine without Herdr that Herdr reaches: what was installed and the backups are kept in a folder of the kit's
+        # own, and once it is there every later command knows.
+        own = os.path.abspath(args.herdr_home or os.path.join(os.path.expanduser("~"), HOOKS_HOME))
+        herdr = os.path.isdir(os.path.join(self.home, "layouts"))
+        self.hooks_only = getattr(args, "hooks_only", False) or (not herdr and os.path.isfile(os.path.join(own, VERSION_FILE)))
+        if self.hooks_only:
+            if herdr:
+                sys.exit("Herdr is installed here (%s): run install without --hooks-only." % self.home)
+            self.home = own
         self.claude = os.path.abspath(args.claude_home or os.environ.get("CLAUDE_CONFIG_DIR")
                                       or os.path.join(os.path.expanduser("~"), ".claude"))
         self.codex = os.path.abspath(args.codex_home or os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex"))
@@ -826,7 +838,7 @@ class Kit:
 
     def drop_old_workers(self):
         """The files of workers that still ran when they were replaced."""
-        for name in os.listdir(self.home):
+        for name in os.listdir(self.home) if os.path.isdir(self.home) else []:
             if name.startswith(WORKER_EXE + ".old") and not self.dry:
                 self.drop(os.path.join(self.home, name), 1)
 
@@ -932,7 +944,28 @@ class Kit:
                 value["native"] = self.native
             self.write_json(path, value)
 
+    def install_hooks_only(self):
+        print("Herdr IDE kit %s, hooks only%s\n" % (VERSION, "   (dry run: nothing is changed)" if self.dry else ""))
+        for agent in self.agents:
+            self.install_hook(agent)
+            self.install_turn_hook(agent)
+            if not self.args.no_rules:
+                self.install_rule(agent)
+        self.install_version()
+        if self.dry:
+            print("\nDry run finished. Run it again without --dry-run to install.")
+            return 0
+        print("\nInstalled. Start a new %s session here. In Herdr, spaces on this machine then mark the files its agents write," % " or ".join(AGENTS[a]["name"] for a in self.agents))
+        print("list them in Recent files, and show its sessions in Review.")
+        if self.trust:
+            print("In Codex type /hooks and trust the kit's hooks: until then Codex skips the new ones.")
+        for line in self.pending:
+            print("  - " + line)
+        return 2 if self.pending else 0
+
     def install(self):
+        if self.hooks_only:
+            return self.install_hooks_only()
         self.need_home()
         print("Herdr IDE kit %s -> %s%s\n" % (VERSION, self.home, "   (dry run: nothing is changed)" if self.dry else ""))
         self.install_mods()
@@ -974,7 +1007,8 @@ class Kit:
         return 0
 
     def uninstall(self):
-        self.need_home()
+        if not self.hooks_only:
+            self.need_home()
         print("Herdr IDE kit %s: removing from %s%s\n" % (VERSION, self.home, "   (dry run)" if self.dry else ""))
         # The layout first, so the Files panel never points at a mod that is gone.
         name = self.layout_name()
@@ -1067,9 +1101,14 @@ class Kit:
 
     def status(self):
         print("Herdr IDE kit %s (tested with %s)" % (VERSION, TESTED))
-        print("  Herdr home : %s%s" % (self.home, "" if os.path.isdir(self.home) else "   (not found)"))
+        if self.hooks_only:
+            print("  hooks only : no Herdr here; kept in %s" % self.home)
+        else:
+            print("  Herdr home : %s%s" % (self.home, "" if os.path.isdir(self.home) else "   (not found)"))
         for agent in self.agents:
             print("  %-11s: %s" % ("Claude home" if agent == "claude" else "Codex home", self.home_of(agent)))
+        if self.hooks_only:
+            return self.status_agents()
         code, out = self.run_cli("--version", timeout=15)
         print("  herdr-app  : %s" % (out.strip().splitlines()[0] if code == 0 and out.strip() else "not found on PATH"))
         if not os.path.isdir(self.home):
@@ -1096,11 +1135,14 @@ class Kit:
                                          "installed, version %s" % WORKER["version"] if sha == WORKER["sha256"] else
                                          "installed, another version: run install again" if sha == self.worker else
                                          "installed by hand, another build"))
+        return self.status_agents()
+
+    def status_agents(self):
         for agent in self.agents:
             home = self.home_of(agent)
             settings = self.read_json(os.path.join(home, AGENTS[agent]["hooks"])) or {}
             print("  %s" % AGENTS[agent]["name"])
-            if agent == "claude":
+            if agent == "claude" and not self.hooks_only:
                 line = settings.get("statusLine")
                 print("    status line: %s" % ("hands the limits to the kit" if isinstance(line, dict) and STATUSLINE in (line.get("command") or "")
                                                else "not set up: the chip has no data"))
@@ -1128,6 +1170,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["install", "uninstall", "status"])
     parser.add_argument("--dry-run", action="store_true", help="show what would change and change nothing")
+    parser.add_argument("--hooks-only", action="store_true", help="for a machine without Herdr that Herdr reaches over ssh: only the hooks of the agents there, so that "
+                        "Herdr can mark the files they write and Review can show their sessions")
     parser.add_argument("--no-keys", action="store_true", help="leave keys.json alone (the dialogs then open from the command palette only)")
     parser.add_argument("--no-hook", action="store_true", help="leave the agents' hooks alone (no marks on new and changed files, no agent sessions in Review)")
     parser.add_argument("--no-claude-md", "--no-rules", dest="no_rules", action="store_true", help="leave the user's CLAUDE.md and AGENTS.md alone")

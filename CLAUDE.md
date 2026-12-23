@@ -14,7 +14,7 @@ them.
 | `core/` | The optional Windows worker in Rust. `core/src/hook.rs` does what the hooks in `hooks/` do (`--native-hooks`): change both, and run `core/compare.py`, which checks that they save the same. `src/worker.json` names the published build the installer downloads |
 | `src/sync.py`, `pull.py`, `build.py`, `prompt.py`, `page.py` | Build scripts, see "Build and release" |
 | `src/bench.py`, `src/scenes.py` | Times the hooks, Git and the worker; counts Git runs and redraws in a test window. Run both before and after a change made for speed |
-| `tests/` | `python -m unittest discover -s tests`: hooks, snapshot and installer, without Herdr; GitHub runs them for every pull request (`tests.yml`). `tests/window/` opens a second Herdr window and is run by hand |
+| `tests/` | `python -m unittest discover -s tests`: hooks, snapshot and installer, without Herdr; GitHub runs them for every pull request (`tests.yml`). `tests/window/` opens a second Herdr window and is run by hand, two at a time at most; let one end by itself, for a killed one leaves its space and folder behind |
 | `dist/` | Built: `herdr-ide-kit.py`, `manifest.json`, `INSTALL-PROMPT.txt`. Never edit by hand |
 
 Herdr's own documentation is on the machine, in the Herdr home (`~/.config/herdr-app`, or `$HERDR_APP_HOME`):
