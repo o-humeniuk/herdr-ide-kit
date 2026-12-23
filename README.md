@@ -202,6 +202,7 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 | `src/` | The installer's code (`kit.py`) and the scripts that build it |
 | `dist/` | The built installer, its manifest and the install prompt |
 | `docs/img/` | Screenshots |
+| `docs/design/` | Designs of larger changes: [performance](docs/design/performance.md) |
 
 The mods are developed in place, in Herdr's own `mods/` folder, because Herdr reloads a mod when its file is saved.
 After a change:
