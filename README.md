@@ -35,7 +35,7 @@ Tested with herdr-app 0.1.21, Claude Code and Codex 0.179.0 on Windows 11. macOS
 | Recent files | The files opened and written last: this space's first, then the others under a line. Enter goes back to the previous one. | Ctrl+Shift+R |
 | Agent usage | The 5-hour and 7-day plan limits in the tab row as bars from green to red, beside the icon of the agent they belong to: the one in front (else the latest in its folder). When the tabs need the room, it drops the bars, then goes itself, before a tab is hidden. Its window has a page for Claude and one for Codex: the session in front with its model and effort, the limits with their reset times, the sessions, tokens in total and by model, day and project, and the kit's installed version with a link to its releases. | Click the chip left of Files |
 | Model and effort | In the usage window, click the model or the effort and pick another: the kit types the agent's own command (`/model`, `/effort`) into its prompt. Only while the agent waits for you, never in the middle of a turn. Codex changes the session only; Claude Code also keeps the choice for new sessions. | The two pills in the usage window |
-| Working icons | A working agent's own icon instead of Herdr's turning circle. It slowly fades and comes back, in the sidebar (with a yellow dot at the end of the row) and in the tab row; one time in ten the sidebar shows something else. The pane header of an agent alone in its tab shows the folder and branch only. | `--no-working-icon` leaves the sidebar and the pane header as Herdr has them |
+| Pane header | The pane header of an agent alone in its tab shows the folder and branch only: its icon and title are in the tab above it. | `--no-working-icon` leaves the pane header as Herdr has it |
 
 Find file and Find in files search all the space's folders or one chosen from a side panel, remembered per space
 (Tab changes the folders, Alt+↑ widens). When nothing matches, the footer says where it looked and how to look wider. Send to Claude (Send to Codex) puts `path:12-30` into the prompt of the agent working in that folder (else the one that changed last)
@@ -66,7 +66,7 @@ The project, the session and the numbers in the screenshots are sample data.
 | Plan limits | subscription accounts, after every reply | ChatGPT plans, at the end of a turn and when the window opens |
 | Tokens by model, day and project | yes | yes; Codex counts no cache writes |
 | Changing model and effort from the usage window | yes, also for new sessions | yes, this session |
-| Working icons | yes | yes |
+| Pane header | yes | yes |
 | Set up by the installer | hooks and status line in `settings.json`, a rule in `CLAUDE.md` | hooks in `hooks.json`, a rule in `AGENTS.md`; trust them once with `/hooks` |
 
 A file an agent writes with a command instead of its edit tool gets no mark in the Files panel. Review lists it all the same.
@@ -96,7 +96,7 @@ sessions: the hooks, the status line and the rule load at start. The same comman
 **Codex asks before it runs a new or changed hook.** Until then it skips it without a word: type `/hooks` in Codex and trust
 the kit's. `python dist/herdr-ide-kit.py status` names the ones still waiting.
 
-Leave a part out with `--no-keys`, `--no-hook`, `--no-usage` (tab row and status line), `--no-working-icon` (sidebar and
+Leave a part out with `--no-keys`, `--no-hook`, `--no-usage` (tab row and status line), `--no-working-icon` (the
 pane header) or `--no-rules` (`CLAUDE.md` and `AGENTS.md`). Other folders: `--herdr-home DIR`, `--claude-home DIR`,
 `--codex-home DIR`. Remove everything with `python dist/herdr-ide-kit.py uninstall`.
 
@@ -134,7 +134,7 @@ Use your Herdr home instead if you set `HERDR_APP_HOME`. The installer leaves a 
 
 | Where | Change |
 |---|---|
-| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, `stack-frame`, `send-output`, `agents-overview`, `history`, and three copies of your Herdr's own mods, made on your machine: `ide-tabs` (the tab row, `sheet-tabs`, with the usage chip), `ide-side` (the sidebar, `sheet-side`, with the working icons) and `ide-pane` (the pane header, `sheet-pane`) |
+| `<herdr home>/mods/` | Adds `md-view`, `claude-files`, `file-find`, `text-find`, `recent-files`, `claude-usage`, `review`, `stack-frame`, `send-output`, `agents-overview`, `history`, and two copies of your Herdr's own mods, made on your machine: `ide-tabs` (the tab row, `sheet-tabs`, with the usage chip) and `ide-pane` (the pane header, `sheet-pane`) |
 | The shown layout | If it is Herdr's own, makes a personal copy (`my-<name>`) and shows it. In it the Files panel uses `claude-files`, the tab row, the sidebar and the pane header use the three copies and `md-view` handles file links. |
 | `<herdr home>/keys.json` | Binds `shift shift`, `ctrl-shift-g`, `ctrl-shift-s`, `ctrl-shift-f`, `ctrl-shift-r`, `ctrl-shift-d` and `ctrl-shift-h`, each only if it is free. In a terminal it moves Herdr's find bar from `ctrl-shift-f` to `ctrl-f` (only while `ctrl-f` is free there); uninstall puts it back. The stack-frame command has no key: it is in the palette. |
 | `<herdr home>/herdr-ide-kit.json` | The version installed and the day, shown in the usage window |
@@ -159,7 +159,7 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
   give it to the program again.
 - A personal layout and an edited `keys.json` no longer receive Herdr's updates to its own layout and default keys.
 - `claude-files` is a changed copy of Herdr's Files mod as of 0.1.21: later changes to Herdr's own do not reach it.
-- `ide-tabs`, `ide-side` and `ide-pane` are made from Herdr's own mods at install. After a Herdr update run install again.
+- `ide-tabs` and `ide-pane` are made from Herdr's own mods at install. After a Herdr update run install again.
   When one of them has changed too much, the installer leaves Herdr's own in place; without the tab row the usage window
   opens from the command palette (Agent usage).
 - Claude's limits are what Claude Code hands its status line: subscription accounts only, fresh with every reply, standing
@@ -197,7 +197,7 @@ Everything replaced is first copied to `<herdr home>/herdr-ide-kit-backup/<time>
 
 | Folder | Holds |
 |---|---|
-| `mods/` | The eleven mods, as they are installed into Herdr (the three copies of Herdr's own are made by the installer) |
+| `mods/` | The eleven mods, as they are installed into Herdr (the two copies of Herdr's own are made by the installer) |
 | `hooks/` | The scripts for Claude Code and Codex |
 | `src/` | The installer's code (`kit.py`) and the scripts that build it |
 | `dist/` | The built installer, its manifest and the install prompt |

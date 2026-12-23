@@ -128,7 +128,7 @@ No new parts, and all platforms gain. In this order:
 | # | Change | How |
 |---|---|---|
 | 1.1 | A floor under the Files panel's refresh | At least 1 s between two refreshes caused by the watch, doubling to 8 s while changes keep coming, as the added folders do already with `hurry`. One more read 300 ms after it goes quiet, so the last change is never missed |
-| 1.2 | A cheap working icon | Put the `loop` on the `svg` itself instead of on an element around it, with the icon drawn as a tinted `svg`. Herdr's newest source fades that without redrawing the view; 0.1.21 does not. If Phase 0 shows the icon costs more than 2 % of a core on 0.1.21, it stands still there (the yellow dot in the sidebar already says "working") |
+| 1.2 | No fading icon (done, #303) | Herdr's own still icon and turning circle again, at the maintainer's request. Herdr 0.1.21 draws that circle without redrawing the view, and the kit's copy of the sidebar goes |
 | 1.3 | A chip that draws only on change | The status line script leaves the file alone when only the time differs and the last write is under 30 s old. The chip compares what it read with what it shows before `cx.notify()` |
 | 1.4 | The edit hook in the background | `"async": true` for Claude Code's `PostToolUse` hook, and `args` in place of a command line, which starts Python without Git Bash |
 | 1.5 | Fewer Git runs in Review | `git status --porcelain=v2 --branch` tells branch, HEAD and changes in one run instead of three |
@@ -205,7 +205,6 @@ in the middle leaves every view working.
 
 | Request | Why |
 |---|---|
-| Release the cheaper `opacity` loops, and take in images and elements with a child | The working icon then costs next to nothing. The fix is in the source after 0.1.21 |
 | `watchFolder` that can leave out folders on Windows and macOS | On Linux it skips ignored folders already |
 | Folder listing and file size for mods, outside the home folder | Saves the `ls`, `wc` and PowerShell runs for everyone without the worker |
 
@@ -228,7 +227,7 @@ be dropped.
 
 Taken by the maintainer on 2026-12-23:
 
-1. **The Terminator is removed** (#301). It moved several parts, which no version of Herdr can draw cheaply.
+1. **The Terminator is removed** (#301), and then the fading icon too (#303): working agents look as Herdr shows them.
 2. **Native hooks come with `--worker`** for Claude Code, after a check with a company virus scanner. Codex users ask for
    them with `--native-hooks`.
 3. **No worker for Linux and macOS for now.** They keep the way without it.

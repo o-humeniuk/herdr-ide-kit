@@ -26,20 +26,12 @@ TESTED = "herdr-app 0.1.21, Windows 11"
 MODS = ["md-view", "claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame", "send-output", "agents-overview", "history"]
 # The dialogs: never a panel of the layout.
 DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review", "stack-frame", "send-output", "agents-overview", "history")
-# The usage chip sits in the tab row; a working agent's icon fades and comes back there and in the sidebar, and the pane
-# header says less. Those three are Herdr's own mods: the kit makes copies of them, with these
-# text patches.
+# The usage chip sits in the tab row, and the pane header says less. Those two are Herdr's own mods: the kit makes copies
+# of them, with these text patches.
 TABS_COPY = "ide-tabs"
 TABS_PATCHES = [
     ('} from "./sidebar.js";\n',
-     '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\nimport { breathing } from "./working.js";\n'),
-    # A working agent's icon fades and comes back, and the circle stays only where there is no icon.
-    ('el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))',
-     'el.child(tab.status === "working" ? breathing(program, t, t.muted) : program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14))'),
-    ('.child(program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))',
-     '.child(c.status === "working" ? breathing(program, t, ink) : program.tint ? svg(program.icon).size(14).text_color(ink) : image(program.icon).size(14))'),
-    ('.when(tab.status === "working", el', '.when(tab.status === "working" && !program?.icon, el'),
-    ('.when(!squeeze && c.status === "working", el', '.when(!squeeze && c.status === "working" && !program?.icon, el'),
+     '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\n'),
     ('    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n  }\n',
      '    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n    usageStart(cx);\n  }\n'),
     ('    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;\n',
@@ -52,19 +44,6 @@ TABS_PATCHES = [
     ('        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files",',
      '        .when(usageW > 0, el => el.child(usageChip(usageW, t, stop)))\n'
      '        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files",'),
-]
-SIDE_PATCHES = [
-    ('import { h_flex } from "gpui-base";\n', 'import { h_flex } from "gpui-base";\nimport { breathing } from "./working.js";\n'),
-    ('function mark(t, status, compact = false) {', 'function mark(t, status, compact = false, program = null) {'),
-    ('if (status === "working") return slot.child(', 'if (status === "working") return program?.icon ? slot.child(div().size(7).rounded_full().bg(t.working)) : slot.child('),
-    ('mark(t, a.status, byPriority && !a.pinned)', 'mark(t, a.status, byPriority && !a.pinned, a.program)'),
-    ('mark(t, status, byPriority)', 'mark(t, status, byPriority, k.program)'),
-    ('mark(t, a.status, true)', 'mark(t, a.status, true, a.program)'),
-    ('const pic = appIcon(a.program, 15, t);', 'const pic = a.status === "working" && a.program?.icon ? breathing(a.program, t) : appIcon(a.program, 15, t);'),
-    ('const pic = appIcon(k.program, 14, t);', 'const pic = status === "working" && k.program?.icon ? breathing(k.program, t) : appIcon(k.program, 14, t);'),
-    ('el.child(mark(t, top, true))',
-     'el.child(((lead) => lead ? breathing(lead, t) : mark(t, top, true))(top === "working" && members.find(m => m.agent.status === top && m.agent.program?.icon)?.agent.program))'),
-    ('.child(appIcon(a.program, 15, t) ??', '.child((a.status === "working" && a.program?.icon ? breathing(a.program, t) : appIcon(a.program, 15, t)) ??'),
 ]
 # Right under the tab, which shows the agent's icon and title: an agent alone in its tab gets its folder and branch only.
 # In a split tab each pane keeps its icon and name, and a still dot says which one works.
@@ -79,10 +58,11 @@ PANE_PATCHES = [
 ]
 # The copy: (Herdr's mod, the file patched, the patches, the kit's files put in, what it is, what the copy adds)
 COPIES = {
-    TABS_COPY: ("sheet-tabs", "main.js", TABS_PATCHES, ("chip.js", "style.js", "working.js"), "tab row", "the usage chip and the fading icon of a working agent"),
-    "ide-side": ("sheet-side", "agents.js", SIDE_PATCHES, ("working.js",), "sidebar", "the fading icon of a working agent"),
+    TABS_COPY: ("sheet-tabs", "main.js", TABS_PATCHES, ("chip.js", "style.js"), "tab row", "the usage chip"),
     "ide-pane": ("sheet-pane", "main.js", PANE_PATCHES, (), "pane header", "less in it: the folder and branch of an agent alone in its tab"),
 }
+# Copies earlier versions made: a layout that shows one goes back to Herdr's own mod, and the copy is removed.
+RETIRED = {"ide-side": "sheet-side"}
 # Claude Code's status line command: it saves the plan limits, the model and the effort for the chip.
 STATUSLINE = "herdr-usage-statusline.py"
 # (section of keys.json, stroke) -> action. The terminal section wins over global while a terminal has the keyboard.
@@ -506,6 +486,38 @@ class Kit:
             self.say("note", "layout '%s' does not use Herdr's sheet tab row: the usage chip has nowhere to show; "
                              "the limits open from the command palette (Agent usage)" % name)
 
+    def retire(self):
+        """Puts Herdr's own mods back where a layout shows a copy the kit no longer makes, then removes the copy."""
+        folder = os.path.join(self.home, "layouts")
+        for copy, own in RETIRED.items():
+            left = False
+            for file in sorted(os.listdir(folder)):
+                path = os.path.join(folder, file)
+                tree = self.read_json(path) if file.endswith(".json") else None
+                if tree is None or not self.swap_mod(tree, copy, own):
+                    continue
+                if self.act("layout '%s': %s -> %s" % (file[:-5], copy, own)):
+                    self.backup(path, self.home, "herdr")
+                    self.write_json(path, tree)
+                else:
+                    left = True
+            mod = os.path.join(self.home, "mods", copy)
+            if os.path.isdir(mod) and self.act("remove mod %s: Herdr's own is used again" % copy) and not left:
+                self.backup(mod, self.home, "herdr")
+                shutil.rmtree(mod)
+
+    def swap_mod(self, node, was, now):
+        """Changes the mod of every panel that shows `was`. True when there was one."""
+        found = False
+        if isinstance(node, dict):
+            content = node.get("content")
+            if isinstance(content, dict) and content.get("mod") == was:
+                content["mod"], found = now, True
+            node = list(node.values())
+        for value in node if isinstance(node, list) else []:
+            found = self.swap_mod(value, was, now) or found
+        return found
+
     def install_keys(self):
         print("Keys (%s)" % os.path.join(self.home, "keys.json"))
         path = os.path.join(self.home, "keys.json")
@@ -853,6 +865,7 @@ class Kit:
             if not (self.args.no_usage if copy == TABS_COPY else self.args.no_working_icon):
                 self.install_copy(copy)
         self.install_layout()
+        self.retire()
         if not self.args.no_keys:
             self.install_keys()
         for agent in self.agents:
@@ -897,6 +910,7 @@ class Kit:
             if changed and self.act("layout '%s': %s" % (name, "; ".join(sorted(set(changed))))):
                 self.backup(path, self.home, "herdr")
                 self.write_json(path, tree)
+        self.retire()
         path = os.path.join(self.home, "keys.json")
         keys = self.read_json(path) or {}
         mine = [k for k, a in KEYS.items() if (keys.get(k[0]) or {}).get(k[1]) == a]
@@ -1041,7 +1055,7 @@ def main():
     parser.add_argument("--no-hook", action="store_true", help="leave the agents' hooks alone (no marks on new and changed files, no agent sessions in Review)")
     parser.add_argument("--no-claude-md", "--no-rules", dest="no_rules", action="store_true", help="leave the user's CLAUDE.md and AGENTS.md alone")
     parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
-    parser.add_argument("--no-working-icon", action="store_true", help="leave Herdr's sidebar and pane header alone: no moving agent icon, and Herdr's turning circle")
+    parser.add_argument("--no-working-icon", action="store_true", help="leave Herdr's pane header alone")
     parser.add_argument("--worker", action="store_true", help="also download the optional worker, a small program that makes the Files panel and file search faster (Windows)")
     parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")
     parser.add_argument("--claude-home", help="Claude Code's folder (default: $CLAUDE_CONFIG_DIR or ~/.claude)")

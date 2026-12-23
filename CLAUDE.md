@@ -42,14 +42,14 @@ by `pull.py`) makes the copies, and `build.py` refuses to build when one differs
 | `md-view/frames.js`, `md-view/goto.js` | `stack-frame` (a stack frame from a terminal's selection) |
 | `file-find/main.js`, `file-find/types.js` | `text-find`, `recent-files` (the same dialog; `mode.js` says which) |
 | `file-find/core.js` | `text-find`, `recent-files`, `claude-files` (optional local Rust helper) |
-| `claude-usage/chip.js`, `claude-usage/working.js` | `ide-tabs`, by the installer, on the user's machine; `working.js` also `ide-side` |
+| `claude-usage/chip.js` | `ide-tabs`, by the installer, on the user's machine |
 
 `file-find/types.js` repeats the file-type table of `claude-files/main.js`. Keep the two in step by hand.
 
-`ide-tabs`, `ide-side` and `ide-pane` are not in the repository. The installer makes them from the `sheet-tabs`,
-`sheet-side` and `sheet-pane` mods of the Herdr it finds, with the text patches in `COPIES` (`src/kit.py`). A patch whose
+`ide-tabs` and `ide-pane` are not in the repository. The installer makes them from the `sheet-tabs`
+and `sheet-pane` mods of the Herdr it finds, with the text patches in `COPIES` (`src/kit.py`). A patch whose
 text is not found exactly once leaves Herdr's own mod in place, and so does a copy that does not load. After changing
-`chip.js`, `working.js` or a patch, run the installer here to remake them.
+`chip.js` or a patch, run the installer here to remake them.
 
 ## The look
 
