@@ -74,6 +74,15 @@ Most of an edit hook is the shell and Python starting. The work itself is a few 
 | Files, Review | The repository's root is asked of Git at every refresh, though it hardly ever changes |
 | Log tab in front | One `wc` process a second while the log grows |
 
+Counted in a second Herdr window (`src/scenes.py`, 300 files, before Phase 1):
+
+| Scene | Git runs | Redraws of the Files panel |
+|---|---|---|
+| 10 s idle, Files in front | 0 | 2 |
+| 10 s of edits, one every 100 ms | 129 | 132 |
+| 10 s of writes in an ignored folder | 132 | 136 |
+| 16 s, Files and Review in front (Review's first reading included) | 18 | 5 |
+
 Herdr used 10 to 20 % of one core during two samples of a minute, with agents open. How much of that is the kit is **not
 known**: it includes the terminals and Herdr's own views. Phase 0 answers it.
 
@@ -111,6 +120,9 @@ SSH beyond what fewer runs bring.
 ## Phase 0: measure
 
 Without this the later phases are guesses.
+
+Done in #305 (`src/bench.py`, `src/scenes.py`), except Herdr's CPU with and without the kit: in a second window it depends
+on what the person does in theirs, so the counts are used instead.
 
 1. `src/bench.py`: the measurements above against scratch folders (generated repositories, a home of its own), printed
    as a table and as JSON. It never touches the real home or a real repository.

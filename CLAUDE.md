@@ -13,6 +13,7 @@ them.
 | `src/kit.py` | The installer's code: install, status, uninstall, layout and settings changes |
 | `core/` | The optional Windows worker in Rust. `src/worker.json` names the published build the installer downloads |
 | `src/sync.py`, `pull.py`, `build.py`, `prompt.py`, `page.py` | Build scripts, see "Build and release" |
+| `src/bench.py`, `src/scenes.py` | Times the hooks, Git and the worker; counts Git runs and redraws in a test window. Run both before and after a change made for speed |
 | `dist/` | Built: `herdr-ide-kit.py`, `manifest.json`, `INSTALL-PROMPT.txt`. Never edit by hand |
 
 Herdr's own documentation is on the machine, in the Herdr home (`~/.config/herdr-app`, or `$HERDR_APP_HOME`):
