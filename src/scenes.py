@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.request
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 LEFT_OUT = shutil.ignore_patterns("herdr-ide-kit-backup", "*.sock", "*.lock", "*.endpoint", "telemetry", "*.old", "update-notes-media")
@@ -118,6 +119,15 @@ class Window:
     def close(self):
         if self.process:
             self.process.terminate()
+            self.process.wait(10)
+        # The window's own worker holds its .exe, in the folder to delete, for five idle minutes.
+        try:
+            with open(self.home + "/herdr-kit-core.endpoint", encoding="utf-8") as f:
+                end = json.load(f)
+            request = urllib.request.Request("http://127.0.0.1:%d/v1" % end["port"], data=b'{"op":"stop","dir":"/"}', headers={"X-Herdr-Kit": end["token"]})
+            urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3).read()
+        except (OSError, ValueError, KeyError):
+            pass
         if self.space:
             self.app("do", "space.close", json.dumps({"id": self.space, "confirmed": True}), real=True)
 
