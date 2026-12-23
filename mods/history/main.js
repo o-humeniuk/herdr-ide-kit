@@ -10,7 +10,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { exec, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window, watchFolder } from "herdr";
 import { theme, page, pill, num, guard } from "./style.js";
-import { agentPane, sendToAgent, paneName, navGo, agentWord } from "./open.js";
+import { agentPane, sendToAgent, paneName, navGo, agentWord, openCommit } from "./open.js";
 import { headOf, repoTop } from "./repo.js";
 
 // --literal-pathspecs: a folder or file shown alone is a path as it is, never a pattern ("[id].tsx").
@@ -397,12 +397,7 @@ export default class History extends View {
   // Review's Commit mode on this commit, in this space: its diff, notes, Back and Forward.
   review(c, path = null) {
     if (!c) return;
-    const space = spaces().find(s => s.id === this.space);
-    setShared("review", { ...(shared("review") ?? {}), want: { cwd: this.root, on: this.on, space: this.space, at: Date.now(), mode: "commit", arg: c.hash, path } });
-    const tabs = new Set((space?.tabs ?? []).map(t => t.id));
-    const mine = panes().find(p => p.mod === "review" && tabs.has(p.tab));
-    if (mine) run("tab.select", { id: mine.tab });
-    else run("tab.new", { mod: "review", name: "Review", ...(space ? { space: space.id, props: { space: space.id } } : {}) });
+    openCommit(this.root, this.on, this.space, c.hash, path);
   }
 
   copy(c, cx) {

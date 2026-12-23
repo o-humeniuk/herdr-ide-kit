@@ -3,6 +3,7 @@
 // between, nothing is overwritten and the bar offers to save anyway or to reload. The file's own line ends are kept.
 import { readTextFile, writeTextFile, props } from "herdr";
 import { tabKey } from "./open.js";
+import { closePast } from "./versions.js";
 
 // Why this file cannot be edited here, or null when it can.
 export function cannotEdit(view) {
@@ -64,6 +65,7 @@ export function startEdit(view, cx) {
   const range = view.code?.selected_range();
   view.editing = true; view.dirty = false; view.conflict = false; view.asking = false;
   view.flagEditing();
+  if (view.past) closePast(view);
   view.showDiff = false; view.closeFind();
   if (view.markdown) view.source = true;
   view.code?.release(); view.code = null;

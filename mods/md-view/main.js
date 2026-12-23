@@ -16,6 +16,7 @@ import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 import { gitTools } from "./frames.js";
 import { cannotEdit, startEdit, stopEdit, escapeEdit, save, dropDraft, findDraft, restoreDraft } from "./edit.js";
 import { cells, isSeparator, copyRich } from "./rich.js";
+import { pastInit, pastRelease, togglePast, closePast, loadPast, showVersion, pastKey, pastPanel } from "./versions.js";
 import { structureOf, codeStructure } from "./structure.js";
 
 // The machine the file is on (a space's `machine`), or null for this computer.
@@ -201,6 +202,8 @@ export default class MdView extends View {
     // whether the view holds the whole file.
     this.editing = false; this.dirty = false; this.conflict = false; this.asking = false;
     this.draft = null; this.madeAt = Date.now();
+    // The file's history and blame (versions.js).
+    pastInit(this); this.versionList = VirtualListScrollHandle.new();
     this.raw = null; this.saved = null; this.crlf = false; this.cut = false;
     // A log reads its end with tail and follows it (log.js).
     this.isLog = isLogFile(props()?.file);
@@ -416,6 +419,7 @@ export default class MdView extends View {
       this.search();
       findDraft(this);
       if (this.showDiff) this.loadDiff(cx);
+      if (this.past) loadPast(this, cx);
       const line = this.wantLine, mark = this.wantMark;
       this.wantLine = null; this.wantMark = null;
       if (line) {
@@ -483,6 +487,7 @@ export default class MdView extends View {
         put(); await cx.sleep(50); put();
         this.search();
         if (this.showDiff) this.loadDiff(cx);
+        if (this.past) loadPast(this, cx);
         cx.notify();
         return;
       }
@@ -537,6 +542,7 @@ export default class MdView extends View {
 
   jump(line, mark) {
     if (!line || this.text === null) return;
+    if (this.past) closePast(this);
     this.placeLine = line;
     if (this.source) {
       this.editor();
@@ -709,6 +715,7 @@ export default class MdView extends View {
   backToText() { if (this.source && this.code) this.code.focus(); else this.handle.focus(); }
 
   toggleDiff(cx) {
+    if (this.past) closePast(this);
     this.showDiff = !this.showDiff;
     if (this.showDiff) { this.closeFind(); this.loadDiff(cx); }
   }
@@ -815,7 +822,7 @@ export default class MdView extends View {
     }
     if (this.source && this.code) this.code.focus(); else this.handle.focus();
   }
-  openFind() { this.showDiff = false; this.finding = true; this.inFind = true; this.findInput.focus(); }
+  openFind() { if (this.past) closePast(this); this.showDiff = false; this.finding = true; this.inFind = true; this.findInput.focus(); }
   closeFind() { this.finding = false; this.matches = []; this.at = -1; this.handle.focus(); }
 
   key(e, cx) {
@@ -832,6 +839,8 @@ export default class MdView extends View {
     else if (k === "s" && ctrl && !shift && this.editing) save(this, cx);
     else if (k === "escape" && this.editing && !this.finding) escapeEdit(this, cx);
     else if (k === "d" && ctrl && this.editing) return; // the editor's own
+    else if ((k === "h" || k === "b") && e.modifiers?.alt && !ctrl && !this.isLog) togglePast(this, k === "h" ? "history" : "blame", cx);
+    else if (this.past && !ctrl && !e.modifiers?.alt && pastKey(this, k, cx)) { /* taken */ }
     else if (k === "n" && e.modifiers?.alt && !ctrl) this.startNote(cx);
     else if (k === "b" && ctrl && !shift) { this.here(); this.declaration(cx); }
     else if (k === "f7" && e.modifiers?.alt) { this.here(); this.usages(cx); }
@@ -860,19 +869,24 @@ export default class MdView extends View {
 
   editor() {
     if (this.code || this.text === null) return;
-    this.code = EditorState.new({ language: this.markdown ? "markdown" : fileLanguage(props()?.file ?? ""), readonly: !this.editing, value: this.text, line_numbers: true, soft_wrap: this.markdown, folding: !this.markdown,
-      font_family: MONO, font_size: 13, syntax: this.syntax() });
+    this.code = EditorState.new({ ...this.editorOptions(), readonly: !this.editing, value: this.text });
+  }
+
+  editorOptions() {
+    return { language: this.markdown ? "markdown" : fileLanguage(props()?.file ?? ""), line_numbers: true, soft_wrap: this.markdown, folding: !this.markdown,
+      font_family: MONO, font_size: 13, syntax: this.syntax() };
   }
 
   toggle() {
     if (this.editing) return;
+    if (this.past) closePast(this);
     this.showDiff = false;
     this.source = !this.source;
     if (this.source) this.editor();
     this.search(); this.go(0);
   }
 
-  async close() { this.release(); this.structureInput?.release(); this.structureList?.release?.(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
+  async close() { this.release(); pastRelease(this); this.versionList?.release?.(); this.structureInput?.release(); this.structureList?.release?.(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
 
   // Ctrl+F4 and ✕: unsaved edits are asked about first, as Esc does.
   closeTab() {
@@ -903,6 +917,8 @@ export default class MdView extends View {
       !this.isLog && !this.showDiff && ["md-rich", "Copy as rich text", "Ctrl+Alt+C", cx => this.copyRich(cx)],
       ["md-copy", "Copy path", "Ctrl+Shift+C", cx => this.copy(cx)],
       !this.showDiff && !this.isLog && ["md-note", "Note on the selected lines", "Alt+N", cx => this.startNote(cx)],
+      !this.isLog && !this.editing && ["md-history", "File history", "Alt+H", cx => togglePast(this, "history", cx)],
+      !this.isLog && !this.editing && ["md-blame", "Who wrote each line (blame)", "Alt+B", cx => togglePast(this, "blame", cx)],
       code && ["md-decl", "Go to declaration", "Ctrl+B", cx => this.declaration(cx)],
       code && ["md-usages", "Find usages", "Alt+F7", cx => this.usages(cx)],
       !this.editing && ["md-reload", "Reload", "F5", cx => this.load(cx)],
@@ -1045,7 +1061,7 @@ export default class MdView extends View {
     change(this.diffOpts);
     try { localStorage.setItem("diff", JSON.stringify(this.diffOpts)); } catch { /* not kept */ }
     const after = this.diffOptions();
-    if (after.ignoreSpace !== before.ignoreSpace || after.context !== before.context) this.loadDiff(cx);
+    if (after.ignoreSpace !== before.ignoreSpace || after.context !== before.context) { if (this.past) showVersion(this, cx); else this.loadDiff(cx); }
   }
 
   // Ctrl+B or Ctrl+click: the declaration of the name under the cursor (goto.js).
@@ -1100,11 +1116,11 @@ export default class MdView extends View {
     const dark = settings()?.dark !== false;
     // In a light theme the surface colour can be the page's own: a code block then takes the hover colour and an edge.
     const c = dark ? IDEA : { text: t.foreground, block: t.surface && t.surface !== t.background ? t.surface : t.hover ?? t.surface, border: t.border, edge: t.border };
-    const outlined = !this.showDiff && (this.markdown ? this.outline && this.heads.length > 0 : this.structureOn && this.structure.length > 0);
+    const outlined = !this.showDiff && !this.past && (this.markdown ? this.outline && this.heads.length > 0 : this.structureOn && this.structure.length > 0);
     // The tab row's ✕ on a tab with unsaved edits: asked here, once for each click.
     const ask = shared("md-view.close");
     if (ask && ask.at > (this.askedAt ?? this.madeAt) && ask.tab === shared("md-view")?.tabs?.[tabKey(file, machine())]) { this.askedAt = ask.at; this.closeTab(); }
-    const main = this.isLog ? logPanel(this, file, t, dark, MONO) : this.showDiff ? this.diffView(t, dark)
+    const main = this.isLog ? logPanel(this, file, t, dark, MONO) : this.past ? pastPanel(this, t, dark, MONO) : this.showDiff ? this.diffView(t, dark)
       : this.text === null
         ? div().p(16).text_color(t.dim).child(this.error || "Loading…")
         : this.source && this.code

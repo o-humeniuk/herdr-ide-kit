@@ -245,6 +245,12 @@ function pieces(side, colors, markBg) {
 
 const number = (value, width, t) => div().w(width).flex_none().pr(6).text_right().text_color(t.dim).child(value == null ? "" : String(value));
 
+// One line of a file that is no diff, with `lead` before its number (the viewer's blame).
+export function plainRow(r, { t, colors, digits, lead, selected, tinted }) {
+  return h_flex().w_full().h(ROW).flex_none().overflow_hidden().when(Boolean(selected || tinted), el => el.bg(selected ? t.selection : t.raised))
+    .child(lead).child(number(r.n, Math.ceil(digits * CHAR) + 10, t)).child(h_flex().flex_none().pl(8).children(pieces(r, colors, null)));
+}
+
 // One row of the diff. `o`: { t, colors, digits, split, selected, noted }.
 export function row(r, o) {
   const { t, colors, digits } = o, gw = Math.ceil(digits * CHAR) + 10;

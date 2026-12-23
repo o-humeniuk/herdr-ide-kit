@@ -105,6 +105,15 @@ export function register(path, on) {
   return true;
 }
 
+// A commit in the Review tab of a space, its file `path` in front: Review's Commit mode, with its notes, Back and Forward.
+export function openCommit(root, on, space, hash, path = null) {
+  const at = spaces().find(s => s.id === space);
+  setShared("review", { ...(shared("review") ?? {}), want: { cwd: root, on, space, at: Date.now(), mode: "commit", arg: hash, path } });
+  const tabs = new Set((at?.tabs ?? []).map(t => t.id)), mine = panes().find(p => p.mod === "review" && tabs.has(p.tab));
+  if (mine) run("tab.select", { id: mine.tab });
+  else run("tab.new", { mod: "review", name: "Review", ...(at ? { space, props: { space } } : {}) });
+}
+
 // A file as it is written to an agent: relative to `cwd` when under it, with forward slashes, and "path:12" or
 // "path:12-30" for lines.
 export function reference(path, cwd, from, to) {
