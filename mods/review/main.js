@@ -36,16 +36,17 @@ const byFolder = (a, b) => folderOf(a.path).localeCompare(folderOf(b.path)) || a
 const thousands = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 // What Changes compares, each with the line under it in the compare menu ("turn" is kept for what 1.9.0 stored).
 // "The agent's edits" gets its name where it is shown (compareLabel).
-const MODES = { session: "The agent's edits", turn: "The agent's edits", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit" };
+const MODES = { session: "The agent's edits", turn: "The agent's edits", local: "Uncommitted", branch: "Branch", last: "Last commits", commit: "Commit", pr: "Pull request" };
 const MODE_TIPS = { session: "Every turn of its session", turn: "Every turn of its session",
   local: "What is not committed yet, new files included", branch: "Everything since the branch left its base",
-  last: "The last commits and what is not committed", commit: "One commit, by hash or name" };
+  last: "The last commits and what is not committed", commit: "One commit, by hash or name",
+  pr: "A branch against the one it goes into, both fetched first" };
 // Test files by their usual folders and names, code by its extension: code that changed with no test is marked.
 const TEST_DIR = /(^|\/)(tests?|__tests__|specs?|e2e)\//i;
 const TEST_NAME = /\.(test|spec)\.[^/]+$|(Test|Tests|IT)\.(java|kt|scala|groovy)$|_test\.(go|py)$|(^|\/)test_[^/]+\.py$/;
 const CODE = /\.(java|kt|kts|scala|groovy|js|mjs|cjs|jsx|ts|tsx|py|go|rb|php|cs|c|cc|cpp|h|hpp|rs|swift|drl)$/i;
 // What an empty base field means, shown in it.
-const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", local: "", turn: "", session: "" };
+const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", pr: "branch, or target...branch", local: "", turn: "", session: "" };
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed", "?": "new, not in git" };
 const zero = sha => /^0+$/.test(sha ?? "");
 const clock = ms => new Date(ms).toTimeString().slice(0, 5);
@@ -266,7 +267,9 @@ export default class Review extends View {
   // A commit handed over by History is shown without being kept: the mode chosen here stays for the next opening.
   pref() { return (this.root && this.override?.root === this.root && this.override) || (this.root && this.store.base[this.root]) || { mode: this.defaults[this.root] ?? "branch", arg: "" }; }
   mode() { return this.pref().mode; }
-  key() { return this.root ? notesKey(this.root, this.branch) : null; }
+  key() { return this.root ? notesKey(this.root, this.reviewed()) : null; }
+  // The branch the notes and the Viewed marks belong to: a pull request's own, else the one checked out.
+  reviewed() { return this.mode() === "pr" && this.pr?.root === this.root ? this.pr.source : this.branch; }
   git(args, timeout = 30000) { return this.gitIn(this.root ?? this.where?.cwd, args, timeout); }
   // Git in one repository: a session's other ones have their own.
   gitIn(cwd, args, timeout = 30000) {
@@ -306,8 +309,66 @@ export default class Review extends View {
     this.store.base[this.root] = { mode, arg, args };
     this.save();
     this.baseInputs[mode].set_value(arg);
+    // Asked for by name: what the remote has now, not what was fetched some time ago.
+    if (mode === "pr") this.pr = null;
     this.refresh(cx);
     cx.notify();
+  }
+
+  // The branch a branch leaves from by default: the remote's own, else one of the usual names. "" when there is none.
+  async defaultBase() {
+    const sym = await this.git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+    if (sym.code === 0 && sym.stdout.trim()) return sym.stdout.trim();
+    for (const name of ["origin/main", "origin/master", "origin/develop", "main", "master", "develop"])
+      if ((await this.git(["rev-parse", "--verify", "--quiet", `${name}^{commit}`])).code === 0) return name;
+    return "";
+  }
+
+  // A pull request without its host: "branch" or "target...branch", fetched from the remote and found among its
+  // branches. { root, arg, source, target, ref, into }: the two as typed, and the refs they are here.
+  async findPr(root, arg) {
+    const [first, second] = arg.split(/\s*\.{2,3}\s*/), typed = { source: second ?? first, target: second === undefined ? "" : first };
+    if (!typed.source) throw new Error("Type the pull request's branch and press Enter, or pick one from Branches");
+    // A name that starts with a dash would be an option to git.
+    if ([typed.source, typed.target].some(n => n.startsWith("-") || /[\s:^~?*[\\]/.test(n))) throw new Error(`Not a branch name: ${arg}`);
+    const remotes = (await this.git(["remote"])).stdout.split(/\r?\n/).filter(Boolean);
+    if (!typed.target) typed.target = await this.defaultBase();
+    if (!typed.target) throw new Error("No default branch found: type target...branch");
+    const split = name => {
+      const own = remotes.find(r => name.startsWith(`${r}/`));
+      return { remote: own ?? (remotes.includes("origin") ? "origin" : remotes[0]), name: own ? name.slice(own.length + 1) : name };
+    };
+    const ends = [split(typed.source), split(typed.target)];
+    // Only the two branches, and never a question for a password: this runs where nobody could answer it.
+    const failed = [];
+    for (const end of ends) {
+      if (!end.remote) continue;
+      const r = await this.git(["-c", "credential.interactive=false", "-c", "core.askPass=", "fetch", "--quiet", "--no-tags", end.remote, `+refs/heads/${end.name}:refs/remotes/${end.remote}/${end.name}`], 90000);
+      if (r.code !== 0) failed.push(`${end.name}: ${r.stderr.trim().split(/\r?\n/)[0] || "git did not answer"}`);
+    }
+    const found = async (end, typedName) => {
+      for (const ref of [end.remote && `refs/remotes/${end.remote}/${end.name}`, `refs/heads/${typedName}`])
+        if (ref && (await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).code === 0) return ref;
+      throw new Error(failed.length ? `Could not fetch ${failed[0]}` : `No branch ${typedName}`);
+    };
+    const ref = await found(ends[0], typed.source), into = await found(ends[1], typed.target);
+    return { root, arg, source: ends[0].name, target: ends[1].name, ref, into, failed: failed[0] ?? null };
+  }
+
+  // The remote's branches, the one committed to last first, for the Branches menu.
+  async openBranches(cx) {
+    const r = await this.git(["for-each-ref", "refs/remotes", "--sort=-committerdate", "--count=16", "--format=%(refname:lstrip=2)%09%(symref)%09%(committerdate:relative)%09%(authorname)%09%(subject)"]);
+    this.branches = r.code === 0 ? r.stdout.split(/\r?\n/).filter(Boolean).map(l => l.split("\t")).filter(b => !b[1]).slice(0, 14).map(([name, , at, who, subject]) => ({ name, at, who, subject })) : [];
+    this.openMenu("branches", cx);
+  }
+
+  // Every branch of every remote, for a list that lacks a new one.
+  fetchAll(cx) {
+    cx.spawn(async cx => {
+      this.note("Fetching the branches…", cx);
+      const r = await this.git(["-c", "credential.interactive=false", "-c", "core.askPass=", "fetch", "--quiet", "--all"], 120000);
+      if (r.code === 0) await this.openBranches(cx); else this.note(`Not fetched: ${r.stderr.trim().split(/\r?\n/)[0] || "git did not answer"}`, cx);
+    });
   }
 
   // [id, session] by its id; with none, the newest of this space's agent, else the repository's newest.
@@ -376,7 +437,8 @@ export default class Review extends View {
         // ref's commit, git status, and the line counts against the base found last time, which holds while HEAD and
         // the base ref stay where they were. When none of it moved, the list stands and only the diff on show is read
         // again. The base branch's name is the one found last time for this base.
-        const ref = mode === "commit" ? arg || "HEAD" : mode === "branch" ? (arg || (this.refFor === root ? this.refName : null)) : null;
+        if (mode === "pr" && (this.pr?.root !== root || this.pr.arg !== arg)) { this.pr = null; this.listed = null; this.pr = await this.findPr(root, arg); }
+        const ref = mode === "pr" ? this.pr.ref : mode === "commit" ? arg || "HEAD" : mode === "branch" ? (arg || (this.refFor === root ? this.refName : null)) : null;
         const last = this.listed?.root === root ? this.listed : null;
         const session = mode === "session" ? this.session : null;
         const state = await repoState(root, this.on, cx, { force });
@@ -426,15 +488,19 @@ export default class Review extends View {
           label = `commit ${tip.slice(0, 9)}`;
           const subject = await this.git(["log", "-1", "--format=%s", tip]);
           scope = { mode, tip, subject: subject.code === 0 ? subject.stdout.trim() : "" };
+        } else if (mode === "pr") {
+          const { source, target, into, failed } = this.pr;
+          tip = refRun?.code === 0 ? refRun.stdout.trim() : null;
+          if (!tip) throw new Error(`No branch ${source}`);
+          const [mb, many] = await Promise.all([this.git(["merge-base", into, tip]), this.git(["rev-list", "--count", `${into}..${tip}`])]);
+          if (mb.code !== 0) throw new Error(`${source} and ${target} have no commit in common`);
+          base = mb.stdout.trim();
+          label = `the pull request of ${source} into ${target} (merge base ${base.slice(0, 9)})`;
+          scope = { mode, source, target, tip, n: +many.stdout.trim() || 0, failed };
         } else {
           let ref = arg;
           if (!ref) {
-            const sym = await this.git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
-            ref = sym.code === 0 ? sym.stdout.trim() : "";
-            for (const name of ["origin/main", "origin/master", "origin/develop", "main", "master", "develop"]) {
-              if (ref) break;
-              if (await verify(name)) ref = name;
-            }
+            ref = await this.defaultBase();
             this.refFor = root; this.refName = ref;
           }
           if (!ref || !(await verify(ref))) throw new Error(ref ? `No branch ${ref}: type another base and press Enter` : "No default branch found: type a base and press Enter");
@@ -744,7 +810,7 @@ export default class Review extends View {
 
   sendNow(cx) {
     if (!this.notes.length) return;
-    const notes = this.notes, root = this.root, key = this.key(), branch = this.branch, label = this.label.replace(/ \(merge base.*$/, "");
+    const notes = this.notes, root = this.root, key = this.key(), branch = this.reviewed(), label = this.label.replace(/ \(merge base.*$/, "");
     const block = cwd => notesBlock(notes.map(n => ({ ...n, path: reference(this.absOfPath(n.path), cwd) })), branch, label);
     // Several lines pasted into a plain shell would run as commands: only an agent's prompt gets them.
     if (!agentPane(root)?.app) { cx.write_to_clipboard(block(null)); this.note("No agent in this space: the notes are on the clipboard", cx); return; }
@@ -833,7 +899,7 @@ export default class Review extends View {
   listPanel(t) {
     // The totals are in the summary; here only how many the filter leaves.
     const rows = this.rows, shownFiles = rows.filter(r => r.file).length, filtering = Boolean((this.filter?.value() ?? "").trim());
-    const empty = { session: this.scope?.pick != null ? "This turn changed no files" : "The session changed no files", turn: "Its last turn changed no files", local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files" };
+    const empty = { session: this.scope?.pick != null ? "This turn changed no files" : "The session changed no files", turn: "Its last turn changed no files", local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files", pr: "The branch changes nothing its target does not have" };
     return v_flex().w(LIST).flex_none().min_h(0).border_r(1).border_color(t.border)
       .when(!this.stream(), el => el.child(h_flex().h(34).flex_none().px(10).gap(8).items_center().border_b(1).border_color(t.border)
         .child(Input.new(this.filter).flex_1().h(24).px(8).rounded(7).border_1().border_color(t.input).bg(t.soft).text_size(12.5).text_color(t.foreground))))
@@ -1396,7 +1462,10 @@ export default class Review extends View {
     return h_flex().h(40).flex_none().px(10).gap(10).items_center().border_b(1).border_color(t.border).text_size(12.5)
       .when(stream, el => el.child(this.button("review-files", "≡", t, (_e, _cx) => { this.store.files = !this.store.files; this.save(); }, this.store.files === true, "The file list and the notes, on the left")))
       .child(this.dropdown("review-compare", this.compareLabel(mode), t, cx => this.openMenu("compare", cx), "What the changes are compared with"))
-      .when(["branch", "last", "commit"].includes(pref.mode), el => el.child(Input.new(this.baseInputs[pref.mode]).w(150).flex_none().h(26).px(8).rounded(7).border_1().border_color(t.input).bg(t.soft).text_size(12.5).text_color(t.foreground)))
+      .when(["branch", "last", "commit", "pr"].includes(pref.mode), el => el.child(Input.new(this.baseInputs[pref.mode]).w(pref.mode === "pr" ? 260 : 150).flex_none().h(26).px(8).rounded(7).border_1().border_color(t.input).bg(t.soft).text_size(12.5).text_color(t.foreground)))
+      .when(pref.mode === "pr", el => el
+        .child(this.button("review-branches", "Branches ▾", t, (_e, cx) => { cx.spawn(cx => this.openBranches(cx)); }, false, "Pick the pull request's branch among the remote's"))
+        .child(this.button("review-fetch", "Fetch", t, (_e, cx) => this.setBase("pr", pref.arg ?? "", cx), false, "Fetch both branches again")))
       .child(div().flex_none().text_color(t.foreground).child(`${viewed} of ${shown.length} file${shown.length === 1 ? "" : "s"} viewed`))
       .when(add > 0, el => el.child(div().flex_none().text_color(t.ansi2).child(`+${thousands(add)}`)))
       .when(del > 0, el => el.child(div().flex_none().text_color(t.ansi1).child(`−${thousands(del)}`)))
@@ -1468,7 +1537,7 @@ export default class Review extends View {
     for (const n of this.notes) { if (!this.notesBy.has(n.path)) this.notesBy.set(n.path, []); this.notesBy.get(n.path).push(n); }
     const lo = this.sel ? Math.min(this.sel.a, this.sel.b) : -1, hi = this.sel ? Math.max(this.sel.a, this.sel.b) : -1;
     const empty = { session: this.scope?.pick != null ? "This turn changed no files" : "The session changed no files", turn: "Its last turn changed no files",
-      local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files" };
+      local: "Nothing is uncommitted", branch: "No changes on this branch yet", commit: "This commit changes no files", pr: "The branch changes nothing its target does not have" };
     const body = !items.length
       ? div().p(16).text_size(12.5).text_color(this.error ? t.ansi1 : t.dim).child(this.error ?? (this.loading ? "Reading the changes…" : (this.filter?.value() ?? "").trim() ? "No file matches the filter" : empty[this.scope?.mode] ?? "No changes"))
       : div().flex_1().min_h(0).relative().text_size(FONT)
@@ -1781,6 +1850,7 @@ export default class Review extends View {
     if (s.mode === "local") return "What is not committed yet";
     if (s.mode === "last") return `The last ${s.n === 1 ? "commit" : `${s.n} commits`} and what is not committed yet`;
     if (s.mode === "commit") return `Commit ${s.tip.slice(0, 9)}${s.subject ? `: ${s.subject}` : ""}`;
+    if (s.mode === "pr") return `${s.source} into ${s.target}: ${s.n} commit${s.n === 1 ? "" : "s"}${s.failed ? ` · as fetched before, now ${s.failed}` : ""}`;
     return `Everything on ${this.branch || "this branch"} since it left ${s.ref}`;
   }
 
@@ -1850,7 +1920,10 @@ export default class Review extends View {
           ...turns.map((_, i) => turns.length - 1 - i).slice(0, 8).map(i => ({ op: `cmp:turn:${i}`, label: `Turn ${i + 1} · ${when(turns[i].at)}`,
             tip: turns[i].prompt || "(no prompt saved)", on: mode === "session" && this.turnPick === i })),
           { op: "-" }] : [{ op: "#", label: "No agent session here yet" }]),
-        ...["local", "branch", "last", "commit"].map(m => ({ op: `cmp:${m}`, label: MODES[m], tip: MODE_TIPS[m], on: mode === m }))];
+        ...["local", "branch", "last", "commit", "pr"].map(m => ({ op: `cmp:${m}`, label: MODES[m], tip: MODE_TIPS[m], on: mode === m }))];
+    } else if (kind === "branches") {
+      rows = [...((this.branches ?? []).length ? this.branches.map(b => ({ op: `pr:${b.name}`, label: b.name, tip: `${b.at} · ${b.who} · ${b.subject}`, on: this.pr?.ref === `refs/remotes/${b.name}` }))
+        : [{ op: "#", label: "No remote branches here yet" }]), { op: "-" }, { op: "pr-all", label: "Fetch all branches", tip: "When the one you look for is not in the list" }];
     } else rows = [{ op: "stream", label: "One scroll: every file", on: this.stream() }, { op: "single", label: "One file at a time", on: !this.stream() }, { op: "-" },
       { op: "risk", label: "Riskiest files first", on: this.store.riskSort === true }, { op: "-" },
       { op: "split", label: "Side by side", key: "S", on: o.split }, { op: "ws", label: "Ignore whitespace", key: "W", on: o.ignoreSpace },
@@ -1895,6 +1968,9 @@ export default class Review extends View {
     else if (ask.op === "cmp:session") this.compareSession(cx);
     else if (ask.op.startsWith("cmp:turn:")) this.compareTurn(Number(ask.op.slice(9)), cx);
     else if (ask.op.startsWith("cmp:")) { const m = ask.op.slice(4); if (m !== pref.mode) this.setBase(m, pref.args?.[m] ?? "", cx); }
+    // Another branch into the same target.
+    else if (ask.op.startsWith("pr:")) { const [first, second] = (pref.arg ?? "").split(/\.{2,3}/); this.setBase("pr", second === undefined ? ask.op.slice(3) : `${first}...${ask.op.slice(3)}`, cx); }
+    else if (ask.op === "pr-all") this.fetchAll(cx);
     else if (ask.op === "here") this.target(this.here(this.space), cx);
     else if (ask.op === "split") this.toggleSplit(cx);
     else if (ask.op === "ws") this.toggleSpace(cx);
