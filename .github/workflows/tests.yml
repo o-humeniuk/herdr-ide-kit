@@ -1,4 +1,5 @@
-# The tests that need no Herdr window, for every pull request and for main.
+# The tests that need no Herdr window, for every pull request and for main. macOS only on main: a machine of that kind can
+# take half an hour to come, and a pull request would wait for it.
 name: Tests
 
 on:
@@ -14,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["windows-latest", "ubuntu-latest"]' || '["windows-latest", "ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     defaults:

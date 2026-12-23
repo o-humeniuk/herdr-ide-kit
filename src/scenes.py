@@ -128,8 +128,17 @@ class Window:
             urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3).read()
         except (OSError, ValueError, KeyError):
             pass
-        if self.space:
+        # The space is in the person's own window too: it must not stay there.
+        for _ in range(5):
+            if not self.space:
+                return
             self.app("do", "space.close", json.dumps({"id": self.space, "confirmed": True}), real=True)
+            time.sleep(.5)
+            open_now = self.app("ls", real=True).get("spaces")
+            if open_now is not None and all(s.get("id") != self.space for s in open_now):
+                self.space = None
+        if self.space:
+            print("the test space %s is still open: close kit-test in Herdr" % self.space, file=sys.stderr)
 
     def counts(self):
         runs, renders = collections.Counter(), {}
