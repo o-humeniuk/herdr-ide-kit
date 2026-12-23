@@ -20,21 +20,28 @@ export async function readJson(name) {
   try { return JSON.parse(await readTextFile(`${DIR()}/${name}`) ?? "null"); } catch { return null; }
 }
 
+// What the chip draws of it: the times and how full a context is change with every message, and it shows neither.
+let seen = "";
+const drawn = () => JSON.stringify([status, (status.codex?.at ?? 0) > (status.claude?.at ?? 0)], (k, v) => k === "at" || k === "context" ? undefined : v);
+
 export async function usageRead() {
   for (const agent of Object.keys(AGENTS)) status[agent] = await readJson(AGENTS[agent].file) ?? status[agent];
   // What usage.py found in Codex's transcripts fills in what its hooks have not told: the newer limits count.
   const read = (await readJson(AGENTS.codex.tokens))?.status, told = status.codex;
   if (read) status.codex = { ...((read.at ?? 0) > (told?.at ?? 0) ? { at: read.at, rate_limits: read.rate_limits } : { at: told?.at, rate_limits: told?.rate_limits }),
     sessions: { ...read.sessions, ...told?.sessions } };
+  seen = drawn();
 }
 
 // Keeps the status fresh for the view that called it: on every change of the folder, and once a minute for the clock.
 export function usageStart(cx) {
   if (checking()) return;
+  let shown = "";
   cx.spawn(async cx => {
-    for (;;) {
+    for (let first = true; ; first = false) {
+      // Another view may have read the change first: each compares with what it drew itself.
       await usageRead();
-      cx.notify();
+      if (first || seen !== shown) { shown = seen; cx.notify(); }
       try { await watchFolder(DIR()); } catch { await cx.sleep(15000); }
     }
   });

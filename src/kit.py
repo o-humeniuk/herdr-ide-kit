@@ -84,6 +84,8 @@ WORKER_EXE = "herdr-kit-core.exe"
 HOOK = "herdr-recent-file.py"
 # The Claude Code tools after which the hook runs: a new file is highlighted, a changed one marked.
 MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
+# The first Claude Code whose hooks take `args`, which starts a program without a shell.
+EXEC_FORM = (2, 1, 139)
 # Saves the work tree before and after each turn, for Review's agent sessions.
 TURN_HOOK = "herdr-turn.py"
 TURN_EVENTS = ("UserPromptSubmit", "Stop", "SessionStart")
@@ -119,6 +121,7 @@ class Kit:
         self.pending = []
         self.files = None
         # Per copy: True when it is there and loads, None when it cannot be made here, False when not looked at.
+        self.claude_is = None
         self.copy_ready = {name: False for name in COPIES}
         # What installs made in the agent's home that was not there before: uninstall removes it once it is empty again.
         recorded = self.read_json(os.path.join(self.home, VERSION_FILE)) or {}
@@ -547,9 +550,48 @@ class Kit:
                 keys.setdefault(key[0], {})[key[1]] = KEYS[key]
             self.write_json(path, keys)
 
-    def hook_command(self, agent, name=HOOK):
+    def hook_handler(self, agent, name):
+        """How the agent starts a script of the kit. Claude Code starts it without a shell where it knows how (that shell
+        costs more than the hook's own work), and does not wait for the edit hook. Codex keeps the command line it trusts."""
         script = os.path.join(self.home_of(agent), "hooks", name).replace("\\", "/")
-        return '%s -I "%s"' % ("python" if os.name == "nt" else "python3", script)
+        python, out = "python" if os.name == "nt" else "python3", {"type": "command"}
+        if agent == "claude" and self.claude_version() >= EXEC_FORM:
+            out.update(command=python, args=["-I", script])
+            if name == HOOK:
+                out["async"] = True
+        else:
+            out["command"] = '%s -I "%s"' % (python, script)
+        return out
+
+    def claude_version(self):
+        """The version of the claude on PATH as numbers; (0,) when there is none or it does not say."""
+        if self.claude_is is None:
+            found = None
+            exe = shutil.which("claude")
+            if exe:
+                try:
+                    r = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+                    found = re.match(r"\s*(\d+)\.(\d+)\.(\d+)", r.stdout or "")
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            self.claude_is = tuple(int(n) for n in found.groups()) if found else (0,)
+        return self.claude_is
+
+    def renew(self, agent, hooks, events, name):
+        """Brings the kit's entries of these events to today's way of starting them; what else the person set stays.
+        Codex trusts a hook by its text: its entries are left alone. True when one changed."""
+        if agent != "claude":
+            return False
+        changed, want = False, self.hook_handler(agent, name)
+        for event in events:
+            for entry in hooks.get(event) or []:
+                for h in entry.get("hooks") or [] if self.runs(entry, name) else []:
+                    if isinstance(h, dict) and self.starts(h, name) and any(h.get(k) != want.get(k) for k in ("command", "args", "async")):
+                        for k in ("command", "args", "async"):
+                            h.pop(k, None)
+                        h.update(want)
+                        changed = True
+        return changed
 
     def install_script(self, agent, name, what):
         home = self.home_of(agent)
@@ -570,7 +612,11 @@ class Kit:
     @staticmethod
     def runs(entry, name):
         """Whether a hook entry runs this script of the kit."""
-        return isinstance(entry, dict) and any(name in (h.get("command") or "") for h in entry.get("hooks") or [] if isinstance(h, dict))
+        return isinstance(entry, dict) and any(Kit.starts(h, name) for h in entry.get("hooks") or [] if isinstance(h, dict))
+
+    @staticmethod
+    def starts(handler, name):
+        return name in " ".join([str(handler.get("command") or "")] + [str(a) for a in handler.get("args") or []])
 
     def adopt(self, hooks):
         """Codex can take Claude Code's hooks over, the kit's among them: one entry of each script stays. One that runs
@@ -607,6 +653,9 @@ class Kit:
                 self.write_json(path, settings)
         entries = hooks.setdefault("PostToolUse", [])
         mine = [e for e in entries if self.runs(e, HOOK)]
+        if self.renew(agent, hooks, ("PostToolUse",), HOOK) and self.act("start the edit hook without a shell, in the background, in %s" % path):
+            self.backup(path, home, agent)
+            self.write_json(path, settings)
         if mine and all(e.get("matcher") == MATCHER for e in mine):
             self.say("ok", "%s already runs the hook after Write and Edit" % file)
         elif mine:
@@ -618,7 +667,7 @@ class Kit:
                 self.write_json(path, settings)
         elif self.act("add a PostToolUse hook for Write and Edit to %s" % path):
             self.backup(path, home, agent)
-            entries.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": self.hook_command(agent), "timeout": 10}]})
+            entries.append({"matcher": MATCHER, "hooks": [dict(self.hook_handler(agent, HOOK), timeout=10)]})
             self.note_made(path)
             self.write_json(path, settings)
 
@@ -628,14 +677,16 @@ class Kit:
         path = os.path.join(home, file)
         settings = self.read_json(path, {}) or {}
         hooks = settings.setdefault("hooks", {})
+        if self.renew(agent, hooks, TURN_EVENTS, TURN_HOOK) and self.act("start the turn hook without a shell in %s" % path):
+            self.backup(path, home, agent)
+            self.write_json(path, settings)
         missing = [e for e in TURN_EVENTS if not any(self.runs(x, TURN_HOOK) for x in hooks.get(e) or [])]
         if not missing:
             self.say("ok", "%s keeps the agent's sessions for Review" % file)
         elif self.act("add %s hooks that keep the agent's sessions for Review to %s" % (" and ".join(missing), path)):
             self.backup(path, home, agent)
-            command = self.hook_command(agent, TURN_HOOK)
             for event in missing:
-                hooks.setdefault(event, []).append({"hooks": [{"type": "command", "command": command, "timeout": 30}]})
+                hooks.setdefault(event, []).append({"hooks": [dict(self.hook_handler(agent, TURN_HOOK), timeout=30)]})
             self.note_made(path)
             self.write_json(path, settings)
         if agent == "codex":

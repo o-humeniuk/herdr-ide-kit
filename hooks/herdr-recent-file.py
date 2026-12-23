@@ -65,6 +65,8 @@ def write_json(target, data):
 
 
 def main():
+    # When the edit was made: in the background a later edit's hook can finish first.
+    at = int(time.time() * 1000)
     # A review Review started (reviewer.py) is no agent's work.
     if os.environ.get("HERDR_IDE_KIT_REVIEWER"):
         return
@@ -84,7 +86,7 @@ def main():
 
     def change():
         for path, created in files:
-            record(target, os.path.normpath(os.path.join(cwd, path)), created)
+            record(target, os.path.normpath(os.path.join(cwd, path)), created, at)
     locked(target, change)
 
 
@@ -115,7 +117,7 @@ def patched(event):
     return list(found.items())
 
 
-def record(target, path, created):
+def record(target, path, created, at):
     now = int(time.time() * 1000)
     try:
         with open(target, encoding="utf-8") as f:
@@ -129,9 +131,11 @@ def record(target, path, created):
             continue
         if os.path.normcase(e["path"]) != same:
             kept.append(e)
-        elif e.get("kind", "new") == "new" and now - e.get("at", 0) < NEW_MS:
+            continue
+        at = max(at, e.get("at", 0))
+        if e.get("kind", "new") == "new" and now - e.get("at", 0) < NEW_MS:
             kind = "new"
-    entry = {"path": path, "at": now, "kind": kind}
+    entry = {"path": path, "at": at, "kind": kind}
     # The Herdr terminal of the agent that wrote it, so a view can tell agents apart.
     if os.environ.get("HC_TERMINAL_ID"):
         entry["terminal"] = os.environ["HC_TERMINAL_ID"]

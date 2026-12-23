@@ -13,6 +13,7 @@ import time
 
 SESSIONS = 12          # the sessions kept, newest first
 SESSION_AGE = 2 * 86400
+REST_MS = 30000         # a report that says nothing new is written this often at most: each write wakes the views
 
 
 def locked(target, change):
@@ -95,6 +96,7 @@ def merge(target, event):
         return event.get(name) if isinstance(event.get(name), dict) else {}
 
     sessions = old.get("sessions") if isinstance(old.get("sessions"), dict) else {}
+    told = dict(sessions)
     ident = event.get("session_id")
     if ident:
         sessions[ident] = {
@@ -110,7 +112,17 @@ def merge(target, event):
     fresh = sorted(((k, v) for k, v in sessions.items() if isinstance(v, dict) and now - (v.get("at") or 0) < SESSION_AGE * 1000),
                    key=lambda kv: -kv[1]["at"])[:SESSIONS]
 
-    write_json(target, {"at": at, "rate_limits": limits, "sessions": dict(fresh)})
+    new = {"at": at, "rate_limits": limits, "sessions": dict(fresh)}
+    last = (told.get(ident) or {}).get("at") if ident and isinstance(told.get(ident), dict) else None
+    if last and now - last < REST_MS and timeless(new) == timeless(dict(old, sessions=told)):
+        return
+    write_json(target, new)
+
+
+def timeless(status):
+    """The status without its times, and with its sessions in no order."""
+    return {"rate_limits": status.get("rate_limits"),
+            "sessions": {k: {n: x for n, x in v.items() if n != "at"} for k, v in status["sessions"].items() if isinstance(v, dict)}}
 
 
 def main():
