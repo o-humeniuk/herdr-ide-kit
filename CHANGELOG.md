@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.13.0
+
+Speed:
+
+- The kit runs Git only when something in a repository changed, and its views share the answer. With an agent editing for
+  ten seconds it takes 5 Git runs instead of 129; with a build writing into ignored folders none instead of 132; with
+  Files and Review open and nothing changing, one check every five minutes (#307, #311, #314).
+- The Files panel and the usage chip draw again only when something in them changed. While files keep changing the marks
+  are read once a second at most, then less often, down to every eight seconds (#307, #309).
+- Claude Code no longer waits for the edit hook, and starts the kit's hooks without a shell (Claude Code 2.1.139 and
+  later; an older one keeps the lines it had). Codex's hooks stay as they are and need no new trust (#309).
+- Windows: worker 0.3.0. It follows an open log without starting a program each second, and it can run the agent's hooks
+  and status line instead of Python: a prompt then waits about 16 ms instead of 84. That is off until you ask for it with
+  `install --native-hooks`; the program is not signed, so try it against your virus scanner first (#313, #317).
+
+Changed:
+
+- The working icons are Herdr's own again, a still icon and a turning circle; the Terminator is gone (#301, #303).
+
+Fixed:
+
+- Review leaves out what had changed in a repository before the session first worked in it (#297).
+- Find in files on Windows searches for the text as you typed it, also with `{2}`, `*`, `~` or quotes in it.
+- The Files panel no longer waits for the worker to end when it starts it (#293).
+- The usage window shows five sessions without a scroll bar.
+
 ## 1.12.2
 
 Speed:
