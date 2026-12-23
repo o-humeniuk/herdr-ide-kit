@@ -24,7 +24,7 @@ import shutil
 import sys
 
 COPIES = [
-    ("file-find/core.js", ["text-find", "recent-files", "claude-files"]),
+    ("file-find/core.js", ["md-view", "text-find", "recent-files", "claude-files"]),
     ("md-view/style.js", ["claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review", "agents-overview", "history", "send-output", "stack-frame"]),
     ("md-view/open.js", ["claude-files", "file-find", "text-find", "recent-files", "review", "stack-frame", "send-output", "agents-overview", "history"]),
     ("md-view/repo.js", ["claude-files", "file-find", "text-find", "recent-files", "review", "stack-frame", "agents-overview", "history"]),

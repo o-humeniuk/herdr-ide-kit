@@ -114,6 +114,16 @@ This installs or updates the kit as usual and also downloads `herdr-kit-core.exe
 builds it from [`core/`](core/) at the `worker-v…` tag; the installer checks its sha256 before it writes the file. Later
 installs keep it up to date without the flag. `status` shows it, and `uninstall` stops and removes it.
 
+The worker can also run the agent's hooks and status line instead of Python, which takes about 15 ms in place of 75:
+
+```
+python dist/herdr-ide-kit.py install --native-hooks
+```
+
+That is for Claude Code. `--native-hooks both` includes Codex, which then asks you to trust the hooks again (`/hooks`), and
+`--native-hooks off` goes back to Python. On a company computer try it on one machine first: a virus scanner may hold up or
+block a program that is not signed. When the worker does not start during an install, Python keeps running the hooks.
+
 The worker starts on demand, listens only on loopback and exits after five idle minutes. The program is not signed, so
 an antivirus or a company's rules may block it: the mods then use their own commands. Keep the `.endpoint` file beside
 it private: it contains the temporary access token.

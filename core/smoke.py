@@ -19,7 +19,7 @@ try:
             return subprocess.check_output(["git", *args], cwd=folder)
 
         def request(op, token=endpoint["token"], **args):
-            body = json.dumps(dict(op=op, dir=folder, **args)).encode()
+            body = json.dumps(dict(dict(op=op, dir=folder), **args)).encode()
             req = urllib.request.Request("http://127.0.0.1:%d/v1" % endpoint["port"], data=body,
                                          headers={"X-Herdr-Kit": token})
             with urllib.request.urlopen(req, timeout=10) as response:
@@ -68,6 +68,17 @@ try:
         time.sleep(.3)
         request("status")
         request("index")
+        log = Path(folder) / "app.log"
+        log.write_bytes("".join("line %d\n" % n for n in range(1000)).encode())
+        end = request("tail", dir=str(log), lines=3)
+        assert end["text"] == "line 997\nline 998\nline 999\n" and end["size"] == log.stat().st_size, end
+        with open(log, "ab") as f:
+            f.write("más".encode()[:2])  # a character cut in two waits for its other half
+        more = request("tail", dir=str(log), **{"from": end["size"]})
+        assert more["text"] == "m" and more["size"] == end["size"] + 1, more
+        log.write_bytes(b"new\n")
+        assert request("tail", dir=str(log), **{"from": end["size"]})["shorter"]
+        assert request("tail", dir=str(log) + ".gone", lines=3) is None
         for op in ("status", "list", "index"):
             samples = []
             for i in range(11):

@@ -6,6 +6,7 @@ import { v_flex, h_flex, Input, InputState, Scrollbar, v_virtual_list, VirtualLi
 import { exec, focused, window, shared, setShared, run, props } from "herdr";
 import { gitTools, isFrameLine, parseFrame, resolveFrame, spaceDirs } from "./frames.js";
 import { openFile, tabKey } from "./open.js";
+import { core } from "./core.js";
 
 // The machine the log is on, or null for this computer. There the system's own tail and wc read it.
 const machine = () => props()?.on ?? null;
@@ -74,6 +75,9 @@ export function loadLog(view, file, cx) {
   L.busy = true;
   cx.spawn(async cx => {
     try {
+      // The optional worker reads it without starting a program.
+      const end = await core("tail", file, { lines: FIRST }, machine());
+      if (end) { L.size = end.size; L.widest = 0; L.rest = ""; add(view, end.text, true); L.note = ""; return; }
       const t = await tools();
       if (!t) { L.note = "No tail here (Git for Windows has one): the log cannot be followed"; return; }
       const size = await sizeOf(t, file);
@@ -93,8 +97,8 @@ async function sizeOf(t, file) {
   return Number.isFinite(n) ? n : null;
 }
 
-// What was added since, or all again when the file got shorter (rotated or cleared). Each check starts a process
-// (wc), so: each second while the tab is in front and the log grows, each 3 seconds once it has been quiet for half a
+// What was added since, or all again when the file got shorter (rotated or cleared). Without the worker each check starts
+// a process (wc), so: each second while the tab is in front and the log grows, each 3 seconds once it has been quiet for half a
 // minute, each 30 while the tab is not in front (it catches up when it comes back). A folder watch cannot stand in: on Windows a file that grows behind
 // an open handle is reported late, if at all.
 export function pollLog(view, file, cx) {
@@ -106,6 +110,12 @@ export function pollLog(view, file, cx) {
   L.busy = true;
   cx.spawn(async cx => {
     try {
+      const more = await core("tail", file, { from: L.size }, machine());
+      if (more) {
+        if (more.shorter) { L.busy = false; loadLog(view, file, cx); return; }
+        if (more.text) { L.size = more.size; L.grewAt = Date.now(); add(view, more.text, false); cx.notify(); }
+        return;
+      }
       const t = await tools(), size = t ? await sizeOf(t, file) : null;
       if (size === null || size === L.size) return;
       if (size < L.size) { L.busy = false; loadLog(view, file, cx); return; }

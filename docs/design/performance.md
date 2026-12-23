@@ -266,3 +266,10 @@ that is not in an ignored folder (`--ignored=matching` names those). It works wi
 `changes` op planned for the worker in Phase 3 is not needed: it would answer what the views already know. No feature had
 to go for it. What still runs Git by itself: one `status` after a change (at most one a second, then less often), Review's
 line counts while it is in front, and the turn hook.
+
+## The worker's hooks (#313)
+
+`herdr-kit-core.exe hook` and `statusline` do the hooks' work; the snapshot of a turn stays in Python, started apart. In
+`core/compare.py` 19 events give the same files as Python. The agent waits 13 to 15 ms at a prompt in place of 73. They are
+on request (`--native-hooks`), not on by default: nobody has tried them against a company's virus scanner yet. The log viewer
+follows a log through the worker's `tail` op, without the process each second that `wc` costs.

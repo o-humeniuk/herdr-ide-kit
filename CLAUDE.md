@@ -11,7 +11,7 @@ them.
 | `mods/<name>/` | A mod as installed: `mod.json`, `main.js` (default export, a class extending `View`), helpers |
 | `hooks/` | `herdr-recent-file.py` (PostToolUse hook), `herdr-turn.py` (SessionStart, UserPromptSubmit and Stop: the work tree per turn, and Codex's limits), both run by Claude Code and Codex, and `herdr-usage-statusline.py` (Claude Code's status line) |
 | `src/kit.py` | The installer's code: install, status, uninstall, layout and settings changes |
-| `core/` | The optional Windows worker in Rust. `src/worker.json` names the published build the installer downloads |
+| `core/` | The optional Windows worker in Rust. `core/src/hook.rs` does what the hooks in `hooks/` do (`--native-hooks`): change both, and run `core/compare.py`, which checks that they save the same. `src/worker.json` names the published build the installer downloads |
 | `src/sync.py`, `pull.py`, `build.py`, `prompt.py`, `page.py` | Build scripts, see "Build and release" |
 | `src/bench.py`, `src/scenes.py` | Times the hooks, Git and the worker; counts Git runs and redraws in a test window. Run both before and after a change made for speed |
 | `dist/` | Built: `herdr-ide-kit.py`, `manifest.json`, `INSTALL-PROMPT.txt`. Never edit by hand |
@@ -43,7 +43,7 @@ by `pull.py`) makes the copies, and `build.py` refuses to build when one differs
 | `review/diff.js`, `review/notes.js` | `md-view` (the viewer's diff and its review notes); `notes.js` also `agents-overview` |
 | `md-view/frames.js`, `md-view/goto.js` | `stack-frame` (a stack frame from a terminal's selection) |
 | `file-find/main.js`, `file-find/types.js` | `text-find`, `recent-files` (the same dialog; `mode.js` says which) |
-| `file-find/core.js` | `text-find`, `recent-files`, `claude-files` (optional local Rust helper) |
+| `file-find/core.js` | `md-view`, `text-find`, `recent-files`, `claude-files` (optional local Rust helper) |
 | `claude-usage/chip.js` | `ide-tabs`, by the installer, on the user's machine |
 
 `file-find/types.js` repeats the file-type table of `claude-files/main.js`. Keep the two in step by hand.

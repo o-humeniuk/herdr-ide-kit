@@ -1,11 +1,13 @@
 //! Optional local worker. The endpoint lives beside the executable while running.
+mod hook;
+
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::{json, Value};
 use std::net::{TcpListener, TcpStream};
 use std::{
     collections::HashMap,
     env, fs,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
     process::{Command, Stdio},
     sync::{
@@ -55,7 +57,8 @@ fn keep_own_handles() {
 fn keep_own_handles() {}
 
 // Read while Git runs. A noisy grep stops at the mod's result cap.
-fn git(dir: &str, args: &[&str], grep: bool) -> Option<String> {
+// `input`: what it reads. `grep`: 1 is "nothing found", not a failure.
+fn git(dir: &str, args: &[&str], input: Option<String>, grep: bool) -> Option<String> {
     let mut child = hidden(&mut Command::new("git"))
         .current_dir(dir)
         .args([
@@ -66,22 +69,26 @@ fn git(dir: &str, args: &[&str], grep: bool) -> Option<String> {
             "core.quotepath=false",
         ])
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()
         .ok()?;
+    if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
+        thread::spawn(move || pipe.write_all(text.as_bytes()));
+    }
+    let limit = if args.contains(&"check-ignore") { usize::MAX } else { LIMIT };
     let stdout = child.stdout.take()?;
     let reader = thread::spawn(move || -> io::Result<_> {
         let mut input = BufReader::new(stdout.take(MAX as u64 + 1));
         let mut out = Vec::new();
         let mut capped = false;
         if grep {
-            for i in 1..=LIMIT {
+            for i in 1..=limit {
                 if input.read_until(b'\n', &mut out)? == 0 {
                     break;
                 }
-                capped = i == LIMIT && out.ends_with(b"\n");
+                capped = i == limit && out.ends_with(b"\n");
             }
         } else {
             input.read_to_end(&mut out)?;
@@ -201,6 +208,7 @@ impl Repo {
                         "--no-renames",
                         "--untracked-files=all",
                     ],
+                    None,
                     false,
                 )?;
                 self.status = Some((generation, Instant::now(), status));
@@ -212,7 +220,7 @@ impl Repo {
                     .as_ref()
                     .is_some_and(|(v, time, _)| valid(*v, *time, 30))
                 {
-                    let paths = git(dir, &["ls-files", "-z", "--cached"], false)?;
+                    let paths = git(dir, &["ls-files", "-z", "--cached"], None, false)?;
                     self.index = Some((generation, Instant::now(), Index::new(paths)));
                 }
                 let index = &self.index.as_ref()?.2;
@@ -232,12 +240,43 @@ impl Repo {
 
 type Repos = Mutex<HashMap<String, Arc<Mutex<Repo>>>>;
 
+// The end of a file that grows: from byte `from`, or its last `lines`. {size: where it was read to, text, all: its size}.
+// A character or, with `from`, nothing else is cut in two: what is left out is read the next time.
+fn tail(path: &str, req: &Value) -> Option<Value> {
+    let mut file = fs::File::open(path).ok()?;
+    let all = file.metadata().ok()?.len();
+    let from = match req["from"].as_u64() {
+        Some(from) if from > all => return Some(json!({"size": all, "text": "", "all": all, "shorter": true})),
+        Some(from) => from,
+        None => all.saturating_sub(MAX as u64 / 2),
+    };
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut data = Vec::new();
+    file.take(MAX as u64 / 2).read_to_end(&mut data).ok()?;
+    if let Err(e) = std::str::from_utf8(&data) {
+        if e.error_len().is_none() {
+            data.truncate(e.valid_up_to());
+        }
+    }
+    let size = from + data.len() as u64;
+    let mut text = &data[..];
+    if req["from"].is_null() {
+        let lines = req["lines"].as_u64().unwrap_or(1000) as usize;
+        let body = text.strip_suffix(b"\n").unwrap_or(text);
+        if let Some((i, _)) = body.iter().enumerate().rev().filter(|(_, b)| **b == b'\n').nth(lines.saturating_sub(1)) {
+            text = &text[i + 1..];
+        }
+    }
+    Some(json!({"size": size, "text": String::from_utf8_lossy(text), "all": all}))
+}
+
 fn execute(repos: &Repos, req: &Value) -> Option<Value> {
     let dir = req["dir"].as_str()?;
     if !Path::new(dir).is_absolute() {
         return None;
     }
     match req["op"].as_str()? {
+        "tail" => tail(dir, req),
         "list" => {
             let mut entries = Vec::new();
             let mut git = false;
@@ -287,7 +326,7 @@ fn execute(repos: &Repos, req: &Value) -> Option<Value> {
                     args.push(p.as_str()?);
                 }
             }
-            git(dir, &args, true).map(Value::String)
+            git(dir, &args, None, true).map(Value::String)
         }
         "status" | "index" | "candidates" => {
             // Fresh reads need no watcher or repository cache. In particular,
@@ -302,6 +341,7 @@ fn execute(repos: &Repos, req: &Value) -> Option<Value> {
                         "--no-renames",
                         "--untracked-files=all",
                     ],
+                    None,
                     false,
                 )
                 .map(Value::String);
@@ -403,6 +443,9 @@ fn serve(mut stream: TcpStream, token: &str, repos: &Repos, stop: &mpsc::Sender<
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match env::args().nth(1).as_deref() {
+        Some("hook") => hook::hook(env::args().nth(2)),
+        Some("statusline") => hook::statusline(&env::args().collect::<Vec<_>>()),
+        Some("version") => println!("{}", env!("CARGO_PKG_VERSION")),
         Some("start") => {
             // Pass the ephemeral endpoint to Herdr once, then close the launcher's pipes.
             keep_own_handles();
@@ -484,7 +527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 let _ = fs::remove_file(file);
             }
         }
-        _ => return Err("expected start or serve".into()),
+        _ => return Err("expected start, serve, hook, statusline or version".into()),
     }
     Ok(())
 }

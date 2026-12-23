@@ -34,6 +34,7 @@ jobs:
           cargo test --locked --manifest-path core/Cargo.toml
           cargo build --locked --release --manifest-path core/Cargo.toml
           python core/smoke.py
+          python core/compare.py
           mkdir out
           cp core/target/release/herdr-kit-core.exe out/
           if grep -aqiE '[A-Z]:[\\/]+Users[\\/]' out/herdr-kit-core.exe; then echo "the .exe carries a user's path"; exit 1; fi

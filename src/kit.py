@@ -86,6 +86,8 @@ HOOK = "herdr-recent-file.py"
 MATCHER = "Write|Edit|MultiEdit|NotebookEdit"
 # The first Claude Code whose hooks take `args`, which starts a program without a shell.
 EXEC_FORM = (2, 1, 139)
+# The first worker that runs the hooks.
+NATIVE_HOOKS = (0, 3, 0)
 # Saves the work tree before and after each turn, for Review's agent sessions.
 TURN_HOOK = "herdr-turn.py"
 TURN_EVENTS = ("UserPromptSubmit", "Stop", "SessionStart")
@@ -128,6 +130,12 @@ class Kit:
         self.made = [p for p in recorded.get("made") or [] if isinstance(p, str)]
         # The sha256 of the worker an install put here: one built by hand is not the kit's to update or remove.
         self.worker = recorded.get("worker")
+        # The agents whose hooks the worker runs instead of Python, as asked for at this install or an earlier one.
+        self.native = [a for a in recorded.get("native") or [] if a in AGENTS]
+        if self.args.native_hooks:
+            asked = {"off": [], "both": list(AGENTS)}.get(self.args.native_hooks, [self.args.native_hooks])
+            self.native = asked
+        self.native_ok = None
 
     def chosen(self):
         """The agents to set up: those named, else those whose home was given, else those found here."""
@@ -555,13 +563,35 @@ class Kit:
         costs more than the hook's own work), and does not wait for the edit hook. Codex keeps the command line it trusts."""
         script = os.path.join(self.home_of(agent), "hooks", name).replace("\\", "/")
         python, out = "python" if os.name == "nt" else "python3", {"type": "command"}
+        native = self.runs_native(agent)
         if agent == "claude" and self.claude_version() >= EXEC_FORM:
-            out.update(command=python, args=["-I", script])
+            out.update(command=self.worker_path() if native else python, args=["hook" if native else "-I", script])
             if name == HOOK:
                 out["async"] = True
         else:
-            out["command"] = '%s -I "%s"' % (python, script)
+            out["command"] = '"%s" hook "%s"' % (self.worker_path(), script) if native else '%s -I "%s"' % (python, script)
         return out
+
+    def way(self, agent):
+        return "with the worker" if self.runs_native(agent) else "with Python, without a shell" if agent == "claude" and self.claude_version() >= EXEC_FORM else "with Python"
+
+    def worker_path(self):
+        return os.path.join(self.home, WORKER_EXE).replace("\\", "/")
+
+    def runs_native(self, agent):
+        """Whether the worker runs this agent's hooks: asked for, and it is here and starts (a virus scanner may not let
+        it). Else Python does, which is always installed too."""
+        if agent not in self.native:
+            return False
+        if self.native_ok is None:
+            try:
+                r = subprocess.run([self.worker_path(), "version"], capture_output=True, text=True, timeout=20)
+                self.native_ok = r.returncode == 0 and tuple(int(n) for n in r.stdout.strip().split(".")) >= NATIVE_HOOKS
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.native_ok = False
+            if not self.native_ok:
+                self.say("note", "the worker is not here or does not start: Python runs the hooks")
+        return self.native_ok
 
     def claude_version(self):
         """The version of the claude on PATH as numbers; (0,) when there is none or it does not say."""
@@ -579,16 +609,16 @@ class Kit:
 
     def renew(self, agent, hooks, events, name):
         """Brings the kit's entries of these events to today's way of starting them; what else the person set stays.
-        Codex trusts a hook by its text: its entries are left alone. True when one changed."""
-        if agent != "claude":
-            return False
+        Codex trusts a hook by its text: its entries change only between Python and the worker. True when one changed."""
         changed, want = False, self.hook_handler(agent, name)
+        other = lambda h: (WORKER_EXE in h["command"]) != (WORKER_EXE in want["command"]) if agent == "codex" else True
         for event in events:
             for entry in hooks.get(event) or []:
                 for h in entry.get("hooks") or [] if self.runs(entry, name) else []:
-                    if isinstance(h, dict) and self.starts(h, name) and any(h.get(k) != want.get(k) for k in ("command", "args", "async")):
-                        for k in ("command", "args", "async"):
-                            h.pop(k, None)
+                    if isinstance(h, dict) and self.starts(h, name) and other(h) and any(h.get(k) != want.get(k) for k in ("command", "args", "async")):
+                        for k in ("args", "async"):
+                            if k not in want:
+                                h.pop(k, None)
                         h.update(want)
                         changed = True
         return changed
@@ -653,7 +683,7 @@ class Kit:
                 self.write_json(path, settings)
         entries = hooks.setdefault("PostToolUse", [])
         mine = [e for e in entries if self.runs(e, HOOK)]
-        if self.renew(agent, hooks, ("PostToolUse",), HOOK) and self.act("start the edit hook without a shell, in the background, in %s" % path):
+        if self.renew(agent, hooks, ("PostToolUse",), HOOK) and self.act("start the edit hook %s in %s" % (self.way(agent), path)):
             self.backup(path, home, agent)
             self.write_json(path, settings)
         if mine and all(e.get("matcher") == MATCHER for e in mine):
@@ -677,7 +707,7 @@ class Kit:
         path = os.path.join(home, file)
         settings = self.read_json(path, {}) or {}
         hooks = settings.setdefault("hooks", {})
-        if self.renew(agent, hooks, TURN_EVENTS, TURN_HOOK) and self.act("start the turn hook without a shell in %s" % path):
+        if self.renew(agent, hooks, TURN_EVENTS, TURN_HOOK) and self.act("start the turn hook %s in %s" % (self.way(agent), path)):
             self.backup(path, home, agent)
             self.write_json(path, settings)
         missing = [e for e in TURN_EVENTS if not any(self.runs(x, TURN_HOOK) for x in hooks.get(e) or [])]
@@ -721,7 +751,8 @@ class Kit:
 
     def statusline_command(self, then=None):
         script = os.path.join(self.claude, "hooks", STATUSLINE).replace("\\", "/")
-        return '%s -I "%s"%s' % ("python" if os.name == "nt" else "python3", script, ' --then "%s"' % then.replace("\\", "/") if then else "")
+        start = '"%s" statusline' % self.worker_path() if self.runs_native("claude") else "%s -I" % ("python" if os.name == "nt" else "python3")
+        return '%s "%s"%s' % (start, script, ' --then "%s"' % then.replace("\\", "/") if then else "")
 
     def install_statusline(self):
         print("Claude Code status line (%s)" % self.claude)
@@ -730,7 +761,14 @@ class Kit:
         settings = self.read_json(path, {}) or {}
         line = settings.get("statusLine")
         if isinstance(line, dict) and STATUSLINE in (line.get("command") or ""):
-            self.say("ok", "settings.json already hands the limits to the kit")
+            then = os.path.join(self.claude, "hooks", "herdr-usage-statusline.then.txt")
+            want = self.statusline_command(then if "--then" in line["command"] else None)
+            if (WORKER_EXE in line["command"]) == (WORKER_EXE in want):
+                self.say("ok", "settings.json already hands the limits to the kit")
+            elif self.act("run the status line %s in %s" % ("with the worker" if WORKER_EXE in want else "with Python", path)):
+                self.backup(path, self.claude, "claude")
+                line["command"] = want
+                self.write_json(path, settings)
         elif isinstance(line, dict) and line.get("command"):
             # Someone's own status line: it keeps showing, the kit's script runs it after taking its copy of the input.
             then = os.path.join(self.claude, "hooks", "herdr-usage-statusline.then.txt")
@@ -811,7 +849,7 @@ class Kit:
     def install_worker(self):
         sha = self.worker_sha()
         # Without the flag only a worker an install put here is kept up to date.
-        if not self.args.worker and not (self.worker and sha == self.worker):
+        if not self.args.worker and self.args.native_hooks in (None, "off") and not (self.worker and sha == self.worker):
             return
         print("Worker (%s)" % os.path.join(self.home, WORKER_EXE))
         if os.name != "nt":
@@ -898,7 +936,7 @@ class Kit:
     def install_version(self):
         path = os.path.join(self.home, VERSION_FILE)
         was = self.read_json(path) or {}
-        if was.get("version") == VERSION and (was.get("made") or []) == self.made and was.get("worker") == self.worker:
+        if was.get("version") == VERSION and (was.get("made") or []) == self.made and was.get("worker") == self.worker and (was.get("native") or []) == self.native:
             self.say("ok", "version %s recorded" % VERSION)
         elif self.act("record version %s in %s" % (VERSION, path)):
             value = {"version": VERSION, "installed": time.strftime("%Y-%m-%d")}
@@ -906,6 +944,8 @@ class Kit:
                 value["made"] = self.made
             if self.worker:
                 value["worker"] = self.worker
+            if self.native:
+                value["native"] = self.native
             self.write_json(path, value)
 
     def install(self):
@@ -919,6 +959,8 @@ class Kit:
         self.retire()
         if not self.args.no_keys:
             self.install_keys()
+        # Before the hooks, which may run in it.
+        self.install_worker()
         for agent in self.agents:
             if not self.args.no_hook:
                 self.install_hook(agent)
@@ -927,7 +969,6 @@ class Kit:
                 self.install_statusline()
             if not self.args.no_rules:
                 self.install_rule(agent)
-        self.install_worker()
         self.install_version()
         self.verify()
         print()
@@ -977,12 +1018,13 @@ class Kit:
             if os.path.isdir(folder) and self.act("remove mod %s" % mod):
                 self.backup(folder, self.home, "herdr")
                 shutil.rmtree(folder)
-        self.uninstall_worker()
         path = os.path.join(self.home, VERSION_FILE)
         if os.path.isfile(path) and self.act("delete %s" % path):
             os.remove(path)
         for agent in self.agents:
             self.uninstall_agent(agent)
+        # After the hooks that may run in it.
+        self.uninstall_worker()
         print("\n%s" % ("Dry run finished." if self.dry else "Removed. Backups are in %s."
                         % os.path.join(self.home, "herdr-ide-kit-backup", self.stamp)))
         return 0
@@ -1082,6 +1124,8 @@ class Kit:
                                                else "not set up: the chip has no data"))
             hooks = json.dumps(settings.get("hooks") or {})
             print("    hook       : %s" % ("off" if HOOK not in hooks else "on" if MATCHER in hooks else "on, for new files only (older version)"))
+            if HOOK in hooks or TURN_HOOK in hooks:
+                print("    run by     : %s" % ("the worker" if WORKER_EXE in hooks else "Python"))
             print("    turn hook  : %s" % ("on (Review's sessions%s)" % ("" if agent == "claude" else ", the usage chip's limits") if TURN_HOOK in hooks else "off"))
             waiting = self.untrusted() if agent == "codex" else []
             if waiting:
@@ -1108,6 +1152,9 @@ def main():
     parser.add_argument("--no-usage", action="store_true", help="no usage chip: leave the tab row and Claude Code's statusLine alone")
     parser.add_argument("--no-working-icon", action="store_true", help="leave Herdr's pane header alone")
     parser.add_argument("--worker", action="store_true", help="also download the optional worker, a small program that makes the Files panel and file search faster (Windows)")
+    parser.add_argument("--native-hooks", nargs="?", const="claude", choices=["claude", "codex", "both", "off"],
+                        help="let the worker run the agent's hooks and status line instead of Python, five times as fast (Windows; "
+                             "brings the worker; without a value: Claude Code; Codex asks for trust again; off: back to Python)")
     parser.add_argument("--herdr-home", help="Herdr's folder (default: $HERDR_APP_HOME or ~/.config/herdr-app)")
     parser.add_argument("--claude-home", help="Claude Code's folder (default: $CLAUDE_CONFIG_DIR or ~/.claude)")
     parser.add_argument("--codex-home", help="Codex's folder (default: $CODEX_HOME or ~/.codex)")
