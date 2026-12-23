@@ -6,7 +6,8 @@
 Opens a second Herdr window with a copy of the Herdr home (CLAUDE.md, "Testing without disturbing the user") on a space
 made for the test, on a repository made for it, and closes both. --mods lays the mods of a folder (this repository's
 mods/) over the copied ones; without it the installed mods are counted. Takes about a minute.
-The copied mods count their renders, and take the window for the active one: a window behind another one rests.
+Git runs of Herdr itself are in the counts too: its sidebar asks for ahead and behind of each space (symbolic-ref,
+rev-list). The copied mods count their renders, and take the window for the active one: a window behind another one rests.
 """
 import argparse
 import collections
@@ -163,7 +164,7 @@ def main():
         window.scene("edits every 100 ms", 10, lambda i: window.write("src/f%d.txt" % (i % 5), "x\n", "a"))
         window.scene("writes in an ignored folder", 10, lambda i: window.write("target/o%d.txt" % (i % 50), "x"))
         window.app("do", "tab.new", json.dumps({"mod": "review", "name": "Review", "space": window.space, "props": {"space": window.space}}))
-        time.sleep(3)
+        window.scene("Review opens", 4)
         window.scene("idle, Files and Review", 16)
         print("errors:", window.app("status").get("errors"))
     finally:

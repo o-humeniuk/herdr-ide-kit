@@ -154,14 +154,16 @@ const PLAN_FILE = /(^|\/)(plans|superpowers\/specs)\/([^/]+\/){0,3}[^/]+\.md$/i;
 // From one time to another, the second without its date on the same day.
 const span = (from, to) => `${when(from)}–${new Date(from).toDateString() === new Date(to).toDateString() ? clock(to) : when(to)}`;
 
-// The new (untracked) files in `git status --porcelain=v1 -z` output: "?? path". A rename or copy carries its old
-// path as one more field. git status is about twice as fast as `ls-files --others` in a large repository.
-const untrackedIn = out => {
-  const found = [], parts = String(out ?? "").split("\0");
+// `git status --porcelain=v2 --branch -z` in one: the commit HEAD is at (null before the first), the branch ("" when
+// detached) and the new files. A rename's record ("2 ") carries its old path as one more field.
+const statusOf = out => {
+  const parts = String(out ?? "").split("\0"), found = { head: null, branch: "", fresh: [] };
   for (let i = 0; i < parts.length; i++) {
     const rec = parts[i];
-    if (rec.startsWith("?? ")) found.push(rec.slice(3));
-    else if (/^[RC]|^.[RC]/.test(rec)) i++;
+    if (rec.startsWith("# branch.oid ")) found.head = /^[0-9a-f]{40,64}$/.test(rec.slice(13)) ? rec.slice(13) : null;
+    else if (rec.startsWith("# branch.head ")) found.branch = rec.slice(14) === "(detached)" ? "" : rec.slice(14);
+    else if (rec.startsWith("? ")) found.fresh.push(rec.slice(2));
+    else if (rec.startsWith("2 ")) i++;
   }
   return found;
 };
@@ -335,8 +337,11 @@ export default class Review extends View {
     this.loading = true; this.again = false;
     cx.spawn(async cx => {
       try {
-        const top = await exec("git", [...READ, "rev-parse", "--show-toplevel"], { cwd: this.where.cwd, on: this.on, timeout: 20000 })
+        // The root found for this folder holds while git answers there (below); it hardly ever changes.
+        const asked = `${this.on ?? ""}|${this.where.cwd}`, had = this.rootOf?.asked === asked && Date.now() - this.rootOf.at < 600000 ? this.rootOf : null;
+        const top = had ? { code: 0, stdout: had.root } : await exec("git", [...READ, "rev-parse", "--show-toplevel"], { cwd: this.where.cwd, on: this.on, timeout: 20000 })
           .catch(e => ({ code: -1, stderr: String(e) }));
+        if (top.code === 0 && !had) this.rootOf = { asked, root: top.stdout.trim(), at: Date.now() };
         if (top.code !== 0) { this.root = null; this.files = []; this.group(); this.error = `Not a git repository: ${this.where.cwd}`; return; }
         const root = top.stdout.trim();
         // Another repository: what was listed last no longer counts (`seen` is the request taken, not this).
@@ -376,16 +381,17 @@ export default class Review extends View {
         const ref = mode === "commit" ? arg || "HEAD" : mode === "branch" ? (arg || (this.refFor === root ? this.refName : null)) : null;
         const last = this.listed?.root === root ? this.listed : null;
         const session = mode === "session" ? this.session : null;
-        const [branchRun, headRun, refRun, status, counts] = await Promise.all([
-          this.git(["branch", "--show-current"]), this.git(["rev-parse", "HEAD"]),
+        const [refRun, status, counts] = await Promise.all([
           ref ? this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) : null,
-          this.git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 60000),
+          this.git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all"], 60000),
           last ? this.git(["diff", "-z", "--numstat", "-M", ...last.range], 60000) : null]);
-        const branch = branchRun.stdout?.trim() ?? "", head = headRun.stdout?.trim().slice(0, 9) ?? "";
+        // The repository went away: its root is asked for again.
+        if (status.code !== 0 && had) { this.rootOf = null; this.again = true; }
+        const { branch, head: commit, fresh } = statusOf(status.stdout), head = commit?.slice(0, 9) ?? "";
         this.branch = branch || (head ? `detached at ${head}` : "");
         const known = mode === "last" || mode === "local" || mode === "turn" || mode === "session" || ref !== null;
         const saved = session ? `${session[0]}|${session[1].end}|${this.turnPick}|${this.others.map(o => o.s.end).join(",")}` : null;
-        const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, branchRun.stdout, headRun.stdout, status.stdout, saved].join("\n") : null;
+        const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, status.stdout, saved].join("\n") : null;
         if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
           if (this.current && !this.stream()) this.load(this.current, cx, { keep: true });
           return;
@@ -404,7 +410,7 @@ export default class Review extends View {
           if (!pick && !s.cut) only = new Set(s.paths ?? []);
         } else if (mode === "local") {
           // The work tree against HEAD (nothing committed yet: against nothing).
-          base = headRun.code === 0 ? headRun.stdout.trim() : EMPTY_TREE;
+          base = commit ?? EMPTY_TREE;
           label = "uncommitted changes";
         } else if (mode === "last") {
           const n = Math.max(1, parseInt(arg, 10) || 1);
@@ -440,7 +446,7 @@ export default class Review extends View {
         const range = tip ? [base, tip] : [base];
         // New files come from the git status read above: no second walk of the work tree.
         const { files, num } = await this.filesBetween(range);
-        const others = tip || status.code !== 0 ? null : untrackedIn(status.stdout);
+        const others = tip || status.code !== 0 ? null : fresh;
         if (others) {
           for (const path of others) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
         }
