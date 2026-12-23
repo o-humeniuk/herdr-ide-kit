@@ -228,6 +228,7 @@ in the middle leaves every view working.
 |---|---|
 | `watchFolder` that can leave out folders on Windows and macOS | On Linux it skips ignored folders already |
 | Folder listing and file size for mods, outside the home folder | Saves the `ls`, `wc` and PowerShell runs for everyone without the worker |
+| The sidebar asks Git about a place only when its `HEAD` or refs changed, and in one run instead of four | It asks after every change inside `.git`, an object or the index included, and each minute: with the kit's own runs gone this is most of what is left |
 
 Nothing in Phases 1 to 3 waits for these.
 
