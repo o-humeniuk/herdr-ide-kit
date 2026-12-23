@@ -8,6 +8,7 @@ import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, Scrol
 import { readTextFile, exec, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared, watchFolder, home } from "herdr";
 import { theme, page, card, pill, guard } from "./style.js";
 import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo, agentPane, agentWord } from "./open.js";
+import { headOf, repoTop } from "./repo.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId, quoteOf } from "./notes.js";
 import { goToDeclaration, findUsages, wordAt } from "./goto.js";
@@ -714,13 +715,14 @@ export default class MdView extends View {
     const git = args => exec("git", ["--no-optional-locks", "-c", "core.quotepath=false", ...args], { cwd: dir, on: machine(), timeout: 20000 }).catch(() => null);
     cx.spawn(async cx => {
       let note = "", rows = null;
-      const known = await git(["ls-files", "--error-unmatch", "--", name]);
-      if (!known) note = "git did not answer";
-      else if (known.code !== 0) note = (await git(["rev-parse", "--is-inside-work-tree"]))?.code === 0
-        ? "A new file: git has no earlier version to compare with" : "This file is not in a git repository";
+      const o = this.diffOptions(), top = await repoTop(dir, machine());
+      const r = top ? await git([...diffArgs(o), "HEAD", "--", name]) : null;
+      // An empty diff is an unchanged file, or one git does not know: only then it is asked which.
+      const known = !top || !r ? null : r.stdout.trim() ? { code: 0 } : await git(["ls-files", "--error-unmatch", "--", name]);
+      if (!top) note = "This file is not in a git repository";
+      else if (!known) note = "git did not answer";
+      else if (known.code !== 0) note = "A new file: git has no earlier version to compare with";
       else {
-        const o = this.diffOptions();
-        const r = await git([...diffArgs(o), "HEAD", "--", name]);
         const lines = r && r.code === 0 ? r.stdout.replace(/\r\n/g, "\n").split("\n") : null, first = lines ? lines.findIndex(l => l.startsWith("@@")) : -1;
         if (!lines) note = "git could not compare this file";
         else if (first < 0) note = r.stdout.trim() ? "A binary file: no text to compare" : o.ignoreSpace ? "Only whitespace changed since the last commit" : "No changes since the last commit";
@@ -1077,10 +1079,9 @@ export default class MdView extends View {
     if (!lines || !text) return;
     const dir = file.slice(0, file.lastIndexOf("/"));
     cx.spawn(async cx => {
-      const git = args => exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...args], { cwd: dir, timeout: 20000 }).catch(() => null);
-      const top = await git(["rev-parse", "--show-toplevel"]);
-      if (!top || top.code !== 0) { this.say("Not in a git repository: a review note needs one", cx); return; }
-      const root = top.stdout.trim().replace(/\\/g, "/"), branch = (await git(["branch", "--show-current"]))?.stdout?.trim() ?? "";
+      const root = await repoTop(dir);
+      if (!root) { this.say("Not in a git repository: a review note needs one", cx); return; }
+      const { branch: at } = await headOf(root), branch = /^[0-9a-f]{7}$/.test(at) ? "" : at;
       const path = file.toLowerCase().startsWith(root.toLowerCase() + "/") ? file.slice(root.length + 1) : file;
       try {
         const list = await updateNotes(notesKey(root, branch), list => [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now(), quote }]);

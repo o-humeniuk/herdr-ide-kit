@@ -6,6 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { agents, panes, spaces, terminals, exec, readTextFile, home, run, props, closeOverlay, checking } from "herdr";
 import { theme, page, num, guard } from "./style.js";
 import { paneName, agentKind } from "./open.js";
+import { repoState, repoTop } from "./repo.js";
 import { notesKey, loadNotes } from "./notes.js";
 
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
@@ -24,17 +25,6 @@ async function homeOf(on) {
   return found;
 }
 
-// The new (untracked) files in `git status --porcelain=v1 -z` output: "?? path". A rename or copy carries its old
-// path as one more field. git status is about twice as fast as `ls-files --others` in a large repository.
-const untrackedIn = out => {
-  const found = [], parts = String(out ?? "").split("\0");
-  for (let i = 0; i < parts.length; i++) {
-    const rec = parts[i];
-    if (rec.startsWith("?? ")) found.push(rec.slice(3));
-    else if (/^[RC]|^.[RC]/.test(rec)) i++;
-  }
-  return found;
-};
 
 // Whether the saved turn is this agent's: the hook records the terminal (HC_TERMINAL_ID); a turn saved without it
 // is shown on every row of the repository, as before.
@@ -61,19 +51,15 @@ function runningOf(agent, background) {
 }
 
 // What one repository holds: { root, branch, base, changed, turn: { files, at } | null, notes }, or null outside git.
-async function repoFacts(cwd, on) {
+async function repoFacts(root, on, cx) {
   const git = (args, timeout = 30000) => exec("git", [...READ, ...args], { cwd, on, timeout }).catch(() => ({ code: -1, stdout: "" }));
-  const top = await git(["rev-parse", "--show-toplevel"]);
-  if (top.code !== 0) return null;
-  const root = top.stdout.trim().replace(/\\/g, "/");
-  const [branchRun, sym, others, where] = await Promise.all([git(["branch", "--show-current"]),
-    git(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]), git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], 60000), homeOf(on)]);
-  let base = sym.code === 0 ? sym.stdout.trim() : "";
-  for (const name of BASES) {
-    if (base) break;
-    if ((await git(["rev-parse", "--verify", "--quiet", `${name}^{commit}`])).code === 0) base = name;
+  const [state, sym, where] = await Promise.all([repoState(root, on, cx), readTextFile(`${root}/.git/refs/remotes/origin/HEAD`, { on }).catch(() => null), homeOf(on)]);
+  // The base and where the branch left it in one run each; a worktree keeps no refs of its own, so there git is asked.
+  let base = "", mb = null;
+  for (const name of new Set([sym?.match(/^ref: refs\/remotes\/(.+?)\s*$/)?.[1], ...BASES].filter(Boolean))) {
+    mb = await git(["merge-base", "HEAD", name]);
+    if (mb.code === 0) { base = name; break; }
   }
-  const mb = base ? await git(["merge-base", "HEAD", base]) : null;
   const diff = mb?.code === 0 ? await git(["diff", "--name-only", "-z", mb.stdout.trim()], 60000) : null;
   let turn = null;
   try {
@@ -84,9 +70,9 @@ async function repoFacts(cwd, on) {
       if (d.code === 0) turn = { files: count(d.stdout, "\0"), at: last.at, by: last.terminal ?? null };
     }
   } catch { /* no turn saved */ }
-  const branch = branchRun.stdout.trim();
+  const branch = state?.branch ?? "";
   const notes = on ? null : (await loadNotes(notesKey(root, branch)).catch(() => [])).length;
-  return { root, branch, base, changed: diff?.code === 0 ? count(diff.stdout, "\0") + (others.code === 0 ? untrackedIn(others.stdout).length : 0) : null, turn, notes };
+  return { root, branch, base, changed: diff?.code === 0 ? count(diff.stdout, "\0") + (state?.fresh.length ?? 0) : null, turn, notes };
 }
 
 export default class AgentsOverview extends View {
@@ -110,11 +96,15 @@ export default class AgentsOverview extends View {
     });
     // One read per repository folder; each row fills in as its repository is read.
     const byFolder = new Map();
-    for (const r of this.rows) if (r.cwd) { const k = `${r.on ?? ""}|${r.cwd}`; if (!byFolder.has(k)) byFolder.set(k, []); byFolder.get(k).push(r); }
+    for (const r of this.rows) if (r.cwd) { const k = `${r.on ?? ""}|${r.cwd}`.toLowerCase(); if (!byFolder.has(k)) byFolder.set(k, []); byFolder.get(k).push(r); }
     for (const r of this.rows) if (!r.cwd) r.facts = null;
+    // Agents in different folders of one repository share its read.
+    const byRepo = new Map();
     for (const group of byFolder.values()) {
       cx.spawn(async cx => {
-        const facts = await repoFacts(group[0].cwd, group[0].on).catch(() => null);
+        const { cwd, on } = group[0], root = await repoTop(cwd, on), k = `${on ?? ""}|${root}`;
+        if (root && !byRepo.has(k)) byRepo.set(k, repoFacts(root, on, cx).catch(() => null));
+        const facts = root ? await byRepo.get(k) : null;
         for (const r of group) r.facts = facts;
         cx.notify();
       });

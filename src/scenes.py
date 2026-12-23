@@ -41,6 +41,18 @@ def awake(text):
     return text.replace("window()?.active === false", "false").replace("window()?.active !== false", "true")
 
 
+def named(argv):
+    """The Git command of a run. What only Herdr's own sidebar asks carries its name."""
+    skip, words = False, []
+    for word in argv[1:]:
+        if skip or word == "-c":
+            skip = not skip
+        elif words or not word.startswith("-"):
+            words.append(word)
+    own = "--path-format=absolute" in words or words[:2] == ["symbolic-ref", "-q"] or "--left-right" in words
+    return "Herdr's sidebar" if own else words[0] if words else argv[-1]
+
+
 class Window:
     def __init__(self, folder, mods):
         self.home, self.repo = os.path.join(folder, "home").replace("\\", "/"), os.path.join(folder, "repo").replace("\\", "/")
@@ -114,10 +126,10 @@ class Window:
         try:
             with open(self.home + "/trace.txt", encoding="utf-8", errors="replace") as f:
                 for line in f:
-                    if '"cmd_name"' in line:
+                    if '"event":"start"' in line:
                         e = json.loads(line)
                         if "/" not in e["sid"]:  # not Git's own children
-                            runs[e["name"]] += 1
+                            runs[named(e["argv"])] += 1
             with open(self.home + "/renders.json", encoding="utf-8") as f:
                 renders = json.load(f)
         except (OSError, ValueError):
@@ -135,7 +147,7 @@ class Window:
         time.sleep(3 if work else 1.2)  # what the last change started, and the counts' own second
         now = self.counts()
         runs, renders = now[0] - runs, now[1] - renders
-        print("%-26s %3d s   git %4d %-44s renders %4d %s" % (name, seconds, sum(runs.values()), dict(runs), sum(renders.values()), dict(renders)), flush=True)
+        print("%-26s %3d s   git %4d %-52s renders %4d %s" % (name, seconds, sum(runs.values()), dict(runs), sum(renders.values()), dict(renders)), flush=True)
 
 
 def remove(folder):
@@ -160,12 +172,12 @@ def main():
         window = Window(folder, args.mods)
         window.open()
         time.sleep(5)
-        window.scene("idle, Files", 10)
+        window.scene("idle, Files", 5)
         window.scene("edits every 100 ms", 10, lambda i: window.write("src/f%d.txt" % (i % 5), "x\n", "a"))
         window.scene("writes in an ignored folder", 10, lambda i: window.write("target/o%d.txt" % (i % 50), "x"))
         window.app("do", "tab.new", json.dumps({"mod": "review", "name": "Review", "space": window.space, "props": {"space": window.space}}))
         window.scene("Review opens", 4)
-        window.scene("idle, Files and Review", 16)
+        window.scene("idle, Files and Review", 35)
         print("errors:", window.app("status").get("errors"))
     finally:
         if window:

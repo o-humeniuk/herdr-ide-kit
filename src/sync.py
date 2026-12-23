@@ -9,6 +9,7 @@ are developed (src/pull.py passes that one).
 A mod cannot import from another mod, so shared code lives in one mod and is copied to the others:
   md-view/open.js      -> every other mod of the kit
   md-view/style.js     -> every other mod of the kit (the look: colours, fonts, cards, pills)
+  md-view/repo.js      -> the mods that ask git (one answer for all of them)
   review/diff.js       -> md-view (the viewer's Diff button draws the same diff)
   review/notes.js      -> md-view (the viewer adds review notes), agents-overview (counts them)
   md-view/frames.js, md-view/goto.js -> stack-frame (a stack frame from a terminal's selection)
@@ -26,6 +27,7 @@ COPIES = [
     ("file-find/core.js", ["text-find", "recent-files", "claude-files"]),
     ("md-view/style.js", ["claude-files", "file-find", "text-find", "recent-files", "claude-usage", "review", "agents-overview", "history", "send-output", "stack-frame"]),
     ("md-view/open.js", ["claude-files", "file-find", "text-find", "recent-files", "review", "stack-frame", "send-output", "agents-overview", "history"]),
+    ("md-view/repo.js", ["claude-files", "file-find", "text-find", "recent-files", "review", "stack-frame", "agents-overview", "history"]),
     ("md-view/frames.js", ["stack-frame"]),
     ("md-view/goto.js", ["stack-frame"]),
     ("review/diff.js", ["md-view"]),

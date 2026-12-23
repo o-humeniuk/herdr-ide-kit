@@ -7,57 +7,8 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, se
 import { theme, page, guard } from "./style.js";
 import { openFile, reference, sendToAgent, paneName, agentPane, agentWord } from "./open.js";
 import { core } from "./core.js";
+import { headOf, repoTop, repoState, watching, gitBin } from "./repo.js";
 import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
-
-// The panels share data in one VM, but their host tasks belong to separate copies.
-const scans = globalThis[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
-
-async function scanStatus(root, on) {
-  const stdout = await core("status", root, { fresh: true }, on);
-  if (typeof stdout === "string") return { code: 0, stdout };
-  return exec("git", STATUS, { cwd: root, on, timeout: 30000 });
-}
-
-async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, cx, current) {
-  const repo = JSON.stringify([on, root]), now = Date.now();
-  for (const [key, scan] of scans) {
-    if (scan.pollAt <= now || (!scan.pollAt && scan.task.is_done())) scans.delete(key);
-  }
-  while (current()) {
-    let scan = scans.get(repo);
-    const pending = scan && !scan.pollAt && !scan.task.is_done();
-    const reusable = scan?.status?.code === 0 && Date.now() < scan.pollAt
-      && (scan.started >= after || (!urgent && Date.now() < scan.watchAt));
-    if (!reusable && (!pending || (visiting && scan.started !== undefined && scan.started < after))) {
-      if (!allowInactive && window()?.active === false) return null;
-      const next = {};
-      next.task = cx.spawn(async cx => {
-        await cx.sleep(25); // Let both listeners for a watch batch join before starting Git.
-        if (!allowInactive && window()?.active === false) return;
-        next.started = Date.now();
-        try {
-          next.status = await scanStatus(root, on);
-        } catch (error) {
-          next.error = error;
-        } finally {
-          const finished = Date.now(), duration = finished - next.started;
-          const delay = duration < 500 ? 0 : Math.min(60000, 5 * duration);
-          next.watchAt = finished + delay;
-          next.pollAt = finished + Math.max(10000, delay);
-          if (next.status?.code !== 0 && scans.get(repo) === next) scans.delete(repo);
-        }
-      });
-      scans.set(repo, next);
-      scan = next;
-    }
-    // Resume through our own host task, so another copy's close cannot cancel our follow-up work.
-    while (current() && !scan.pollAt && !scan.task.is_done()) await cx.sleep(15);
-    if (!current()) return null;
-    if (!scan.pollAt) continue; // The scanning copy closed or reloaded.
-    return scan;
-  }
-  return null;
-}
 
 // Whether a Files panel is on screen: a hidden panel keeps its copy and its timers, which need not read anything until
 // it shows again. From the layout with the person's clicks (a hidden column, the other child of a stack); a panel
@@ -163,39 +114,6 @@ const norm = path => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 const slashes = path => { const p = path.replace(/\\/g, "/").replace(/\/+$/, ""); return !p || /^[a-z]:$/i.test(p) ? `${p}/` : p; };
 const stored = name => { try { return JSON.parse(localStorage.getItem(name) ?? "null"); } catch { return null; } };
 const message = e => String(e?.message ?? e);
-const STATUS = ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"];
-// The repository a shown folder is in, for its root row: { top, branch }. The branch is read from HEAD, which costs no
-// process: in .git, or for a worktree or a submodule (.git is a file then) in the folder its "gitdir:" names. A
-// detached HEAD shows its commit.
-async function repoOf(top, on) {
-  const read = path => readTextFile(path, on ? { on } : undefined).catch(() => null);
-  let head = await read(`${top}/.git/HEAD`);
-  if (head === null) {
-    const dir = (await read(`${top}/.git`))?.match(/^gitdir:\s*(.+?)\s*$/m)?.[1];
-    if (dir) head = await read(`${/^([a-z]:)?[\\/]/i.test(dir) ? dir : `${top}/${dir}`}/HEAD`);
-  }
-  const m = head?.trim().match(/^ref: refs\/heads\/(.+)$/);
-  return { top, head: head !== null, branch: m ? m[1] : /^[0-9a-f]{40}/.test(head?.trim() ?? "") ? head.trim().slice(0, 7) : "" };
-}
-// The top of the repository a folder is in, as `git rev-parse` tells it. Kept: it hardly ever changes, and each run costs
-// 35 ms. Asked again after ten minutes, when a .git comes or goes under a watched folder, and when the top's is gone.
-const tops = new Map();
-async function topOf(cwd, on) {
-  const key = JSON.stringify([on ?? null, cwd]), had = tops.get(key);
-  if (had && Date.now() - had.at < 600000) {
-    const there = await repoOf(had.top, on);
-    if (there.head) return { top: had.top, repo: there };
-    tops.delete(key);
-  }
-  const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on, timeout: 15000 }).catch(() => null);
-  if (r?.code !== 0) return null;
-  const top = r.stdout.trim();
-  if (tops.size > 200) tops.clear();
-  tops.set(key, { top, at: Date.now() });
-  return { top, repo: await repoOf(top, on) };
-}
-const gitMoved = paths => paths.some(p => /[\\/]\.git$/.test(p));
-
 // How long after a refresh the next one waits while changes keep coming: 1 s, doubling to 8 s. A change after a rest is
 // read at once, and what came last is read when it has been quiet for a moment.
 const FLOOR = 1000, QUIET = 300, REST = 3000;
@@ -277,9 +195,9 @@ async function findLs() {
   if (lsPath !== undefined) return lsPath;
   let found = null;
   try {
-    const r = await exec("git", ["--exec-path"], { timeout: 5000 });
-    const at = r.code === 0 ? r.stdout.trim().replace(/\\/g, "/").match(/^(.*)\/[^/]+\/libexec\/git-core\/?$/) : null;
-    const ls = at ? `${at[1]}/usr/bin/ls.exe` : null;
+    const bin = await gitBin();
+    if (bin === null) return null;
+    const ls = bin ? `${bin}/ls.exe` : null;
     if (ls && (await exec(ls, ["--version"], { timeout: 5000 })).code === 0) found = ls;
   } catch { return null; } // not kept: a dropped lookup is tried again
   return lsPath = found;
@@ -345,7 +263,7 @@ async function readAhead(paths) {
     // Only a closed folder's repository shows before the folder is opened.
     let shown = false;
     for (const [path, entries] of got ?? []) {
-      const key = norm(path), repo = entries.git ? await repoOf(path, null) : null;
+      const key = norm(path), repo = entries.git ? await headOf(path, null) : null;
       if (JSON.stringify(repo) !== JSON.stringify(ahead.get(key)?.repo ?? null)) shown = true;
       ahead.set(key, { entries, repo, at: Date.now() });
     }
@@ -552,7 +470,7 @@ export default class Files extends View {
   // A whole drive is not watched: every file written on it would wake the panel.
   watchExtra(tree, cx) {
     if (tree.watch || /^([a-z]:)?\/$/i.test(tree.root) || this.extras.filter(x => x.watch).length >= WATCHED) return;
-    const watch = tree.watch = {};
+    const watch = tree.watch = { eye: watching(tree.root) };
     cx.spawn(async cx => {
       try {
         while (tree.watch === watch) {
@@ -561,16 +479,16 @@ export default class Files extends View {
           if (tree.watch !== watch) return;
           // Nothing changed: the watch was taken back. Not asked again at once.
           if (!paths.length) { await cx.sleep(1000); continue; }
-          if (gitMoved(paths)) tops.clear();
+          if (!watch.eye.changed(paths) && !this.showsIn(tree, paths)) continue;
           if (!tree.changes) tree.changedAt = Date.now();
           tree.changes += 1;
           this.refreshIfDue(cx);
         }
-      } catch { if (tree.watch === watch) tree.watch = null; }
+      } catch { watch.eye.end(); if (tree.watch === watch) tree.watch = null; }
     });
   }
   unwatch(tree) {
-    tree.watch?.pending?.cancel();
+    tree.watch?.pending?.cancel(); tree.watch?.eye.end();
     tree.watch = null; tree.changes = 0;
   }
 
@@ -602,14 +520,14 @@ export default class Files extends View {
           if (localWindows(null)) { const paths = this.closed(tree); cx.spawn(async cx => { await readAhead(paths); cx.notify(); }); }
           const marks = {};
           const read = async at => {
-            const asked = Date.now(), status = await scanStatus(at, null).catch(() => null);
-            spent = Math.max(spent, Date.now() - asked);
-            if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) marks[norm(under(at, entry.slice(3)))] = markOf(entry.slice(0, 2));
+            const state = await repoState(at, null, cx);
+            if (state?.behind) spent = 1000;
+            for (const [xy, path] of state?.files.slice(0, TOTAL) ?? []) marks[norm(under(at, path))] = markOf(xy);
           };
-          const found = await topOf(tree.root, null).catch(() => null);
-          tree.inRepo = Boolean(found);
-          tree.repo = found?.repo ?? null;
-          if (found) await read(found.top);
+          const top = await repoTop(tree.root);
+          tree.inRepo = Boolean(top);
+          tree.repo = top ? await headOf(top, null) : null;
+          if (top) await read(top);
           // No repository around the folder: the open folders that are one are asked, each for itself.
           else await Promise.all(this.reposIn(tree).map(path => read(under(tree.root, path))));
           tree.marks = marks; tree.error = null;
@@ -684,6 +602,8 @@ export default class Files extends View {
     const refocused = active && this.windowActive === false;
     this.windowActive = active;
     if (!context) return;
+    context.watch?.eye.beat();
+    for (const x of this.extras) x.watch?.eye?.beat();
     if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
     if (!active) return;
     const now = Date.now();
@@ -694,8 +614,8 @@ export default class Files extends View {
 
   watch(root, context, cx) {
     if (context.on || context.watch?.root === root) return;
-    context.watch?.pending?.cancel();
-    const watch = { root };
+    context.watch?.pending?.cancel(); context.watch?.eye.end();
+    const watch = { root, eye: watching(root) }, cwd = context.cwd;
     context.watch = watch;
     cx.spawn(async cx => {
       try {
@@ -704,7 +624,8 @@ export default class Files extends View {
           const paths = await watch.pending;
           if (paths.length && context.watch === watch && this.current(context)) {
             const now = Date.now();
-            if (gitMoved(paths)) tops.clear();
+            // A change in an ignored folder that is not open here is nothing to this panel.
+            if (!watch.eye.changed(paths) && !this.shows(paths, cwd)) continue;
             context.dirtyAt = now + 1; context.changedAt = now;
             this.refreshIfDue(cx);
             // Looked at again right when it may be read, not at the timer's next half second.
@@ -716,8 +637,21 @@ export default class Files extends View {
           }
         }
       } catch {
+        watch.eye.end();
         if (context.watch === watch) context.watch = null;
       }
+    });
+  }
+
+  // Whether a changed path is in a folder that is open in a tree.
+  shows(paths, cwd) { return this.showsIn({ root: cwd, folders: this.folders }, paths); }
+  showsIn(tree, paths) {
+    const base = norm(tree.root), open = new Set([...tree.folders].map(p => p.toLowerCase()));
+    return paths.some(p => {
+      const at = norm(p.replace(/^[\\/]{2}\?[\\/]/, ""));
+      if (!at.startsWith(base + "/")) return false;
+      const rel = at.slice(base.length + 1), cut = rel.lastIndexOf("/");
+      return cut < 0 ? rel !== ".git" : open.has(rel.slice(0, cut));
     });
   }
 
@@ -757,21 +691,15 @@ export default class Files extends View {
       context.catchUp = false;
       context.dirtyAt = 0;
       context.pollAt = now + 10000;
-      if (context.watch) { context.watch.pending?.cancel(); context.watch = null; }
+      if (context.watch) { context.watch.pending?.cancel(); context.watch.eye.end(); context.watch = null; }
       this.limited = false;
       return;
     }
     if (this.loading) return;
     if (context.catchUp && !context.dirtyAt) context.dirtyAt = now + 1;
-    const request = {
-      after: visiting ? now + 1 : context.dirtyAt || (context.lastStatus ?? -1) + 1,
-      visiting,
-      urgent: visiting || context.catchUp,
-      allowInactive: visiting,
-    };
     context.catchUp = false;
     // With a live watch the timer is only a safety check.
-    context.watchAt = now + 10000; context.pollAt = now + (context.watch ? 60000 : 10000);
+    context.watchAt = now + 10000; context.pollAt = now + (context.watch ? 60000 : 30000);
     // Changes that follow one another are answered at a growing distance.
     context.hurry = context.dirtyAt && now - (context.readAt ?? 0) < REST << (context.hurry ?? 0) ? Math.min((context.hurry ?? -1) + 1, 3) : 0;
     context.readAt = now;
@@ -780,9 +708,11 @@ export default class Files extends View {
     this.limited = false;
     cx.spawn(async cx => {
       try {
-        this.watch(cwd, context, cx);
+        // The whole repository is watched, not only the folder shown: a commit changes the marks too.
+        const top = await repoTop(cwd, on);
+        if (!this.current(context)) return;
+        this.watch(top ?? cwd, context, cx);
         const dirtyAtListing = context.dirtyAt;
-        const resolving = topOf(cwd, on).catch(() => null);
         if (localWindows(on)) await listAhead(["", ...this.folders].map(path => path ? under(cwd, path) : cwd));
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
@@ -790,31 +720,15 @@ export default class Files extends View {
         }
         if (visiting) cx.notify();
         if (localWindows(on)) { const paths = this.closed(this.main()); cx.spawn(async cx => { if (await readAhead(paths)) cx.notify(); }); }
-        const found = await resolving;
+        const repo = top ? await headOf(top, on) : null;
         if (!this.current(context)) return;
         const marks = {};
-        let covered = dirtyAtListing;
-        this.repo = found?.repo ?? null;
-        if (found) {
-          const root = found.top;
-          const scan = await repoStatus(root, on, request, cx, () => this.context === context);
-          if (!scan || !this.current(context)) return;
-          const { status, started, pollAt, watchAt } = scan;
-          context.lastStatus = started;
-          // The shared scan is good for 10 seconds; with a live watch this panel's own safety check is a minute.
-          context.pollAt = context.watch ? Math.max(pollAt, started + 60000) : pollAt;
-          context.watchAt = watchAt;
-          covered = Math.min(dirtyAtListing, started);
-          if (request.urgent && request.after > started) context.catchUp = true;
-          if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
-            const xy = entry.slice(0, 2);
-            marks[norm(under(root, entry.slice(3)))] = markOf(xy);
-          }
-        } else {
-          context.watchAt = Date.now();
-        }
+        this.repo = repo;
+        const state = top ? await repoState(top, on, cx) : null;
         if (!this.current(context)) return;
-        if (context.dirtyAt <= covered) context.dirtyAt = 0;
+        for (const [xy, path] of state?.files.slice(0, TOTAL) ?? []) marks[norm(under(top, path))] = markOf(xy);
+        context.watchAt = Date.now() + (state?.behind ? 5000 : 0);
+        if (context.dirtyAt <= dirtyAtListing && !state?.behind) context.dirtyAt = 0;
         this.marks = marks; this.error = null;
       } catch (e) { if (this.current(context)) this.error = message(e); }
       finally {

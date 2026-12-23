@@ -110,17 +110,68 @@ def tree_of(root, index_file):
     added = git(["add", "-A", "--ignore-errors"], root, env)
     if ".lock" in (added.stderr or ""):
         return None
+    # Nothing changed since the last snapshot: git left the index as it was, and its tree is known.
+    told, mark = index_file + ".tree", index_mark(index_file)
+    try:
+        with open(told, encoding="utf-8") as f:
+            was, tree = f.read().split()
+        # Not after a week: git gc may have dropped a tree nothing refers to.
+        if mark and was == mark and time.time() - os.path.getmtime(told) < 7 * 86400:
+            return tree
+    except (OSError, ValueError):
+        pass
     tree = git(["write-tree"], root, env)
-    return tree.stdout.strip() if tree.returncode == 0 and tree.stdout.strip() else None
+    tree = tree.stdout.strip() if tree.returncode == 0 else ""
+    mark = index_mark(index_file)
+    if tree and mark:
+        try:
+            with open(told, "w", encoding="utf-8") as f:
+                f.write("%s %s" % (mark, tree))
+        except OSError:
+            pass
+    return tree or None
+
+
+def index_mark(path):
+    """The checksum git ends an index with; None when there is none (index.skipHash writes zeros)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(-20, os.SEEK_END)
+            mark = f.read()
+        return mark.hex() if any(mark) else None
+    except OSError:
+        return None
+
+
+def place(cwd):
+    """(top, index) of the repository around a folder, from its .git (a file in a worktree or a submodule), or None;
+    asked of git when the environment says where the repository is."""
+    if not any(os.environ.get(k) for k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES")):
+        top = repo_root(os.path.realpath(cwd))
+        if not top:
+            return None
+        if os.path.isfile(top + "/.git/HEAD"):
+            return top, top + "/.git/index"
+        try:
+            with open(top + "/.git", encoding="utf-8") as f:
+                inside = os.path.join(top, f.read().partition("gitdir:")[2].strip())
+            if os.path.isfile(os.path.join(inside, "HEAD")):
+                return top, os.path.join(inside, "index")
+        except OSError:
+            pass
+    where = git(["rev-parse", "--show-toplevel", "--git-path", "index"], cwd)
+    if where.returncode != 0:
+        return None
+    top, index = where.stdout.splitlines()[:2]
+    return top, os.path.join(cwd, index)
 
 
 def snapshot(cwd, folder=None):
     """(repository root, tree id) of the work tree as it is now, or None outside a repository."""
-    where = git(["rev-parse", "--show-toplevel", "--git-path", "index"], cwd)
-    if where.returncode != 0:
+    where = place(cwd)
+    if not where:
         return None
-    root, index = where.stdout.splitlines()[:2]
-    index = os.path.join(cwd, index)
+    root, index = where
     name = root.replace("\\", "/")
     if folder:
         kept_dir = os.path.join(folder, "index")
@@ -150,7 +201,7 @@ def snapshot(cwd, folder=None):
         tree = tree_of(root, tmp)
         return (name, tree) if tree else None
     finally:
-        for path in (tmp, tmp + ".lock"):
+        for path in (tmp, tmp + ".lock", tmp + ".tree"):
             try:
                 os.remove(path)
             except OSError:
@@ -163,6 +214,8 @@ def prune(kept_dir):
         files = [os.path.join(kept_dir, f) for f in os.listdir(kept_dir) if "." not in f]
         for path in sorted(files, key=os.path.getmtime)[:-INDEXES]:
             os.remove(path)
+            if os.path.exists(path + ".tree"):
+                os.remove(path + ".tree")
     except OSError:
         pass
 

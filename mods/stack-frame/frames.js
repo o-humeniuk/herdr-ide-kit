@@ -3,6 +3,7 @@
 // those repositories without a process per folder. The same file is in stack-frame (the kit's src/sync.py copies it
 // from mods/md-view): a mod cannot import from another mod. Change it here and run the sync.
 import { exec, readTextFile, panes, spaces, focused, window, settings, home } from "herdr";
+import { gitBin, repoTop } from "./repo.js";
 
 // A frame, and a bare "C.java:123" (no package: found by file name alone).
 // A module or class loader may come first: "at java.base/java.util.List.of(...)", "at app//a.b.C.m(...)".
@@ -32,19 +33,15 @@ export async function gitTools() {
   if (tools !== undefined) return tools;
   if (!(window()?.platform === "windows" && !settings()?.wsl)) return tools = { tail: "tail", head: "head", wc: "wc", ls: "ls" };
   try {
-    const r = await exec("git", ["--exec-path"], { timeout: 5000 });
-    const at = r.code === 0 ? r.stdout.trim().replace(/\\/g, "/").match(/^(.*)\/[^/]+\/libexec\/git-core\/?$/) : null;
-    const bin = at ? `${at[1]}/usr/bin` : null;
+    const bin = await gitBin();
+    if (bin === null) return null;
     if (bin && (await exec(`${bin}/tail.exe`, ["--version"], { timeout: 5000 })).code === 0)
       return tools = { tail: `${bin}/tail.exe`, head: `${bin}/head.exe`, wc: `${bin}/wc.exe`, ls: `${bin}/ls.exe` };
   } catch { return null; } // not kept: tried again next time
   return tools = null;
 }
 
-async function gitTop(dir) {
-  const r = await exec("git", [...READ, "rev-parse", "--show-toplevel"], { cwd: dir, timeout: 10000 }).catch(() => null);
-  return r && r.code === 0 ? slash(r.stdout.trim()) : null;
-}
+const gitTop = dir => repoTop(dir);
 
 // The folders to look from: the given ones, then the terminals' of the shown space.
 export function spaceDirs(extra = []) {

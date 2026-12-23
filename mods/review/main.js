@@ -3,9 +3,10 @@
 // space's Review tab and points it at the agent's folder, then closes.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle, Editor, EditorState, TextView } from "gpui-base";
-import { exec, readTextFile, writeTextFile, appHome, home, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window, knownAgents } from "herdr";
+import { exec, readTextFile, writeTextFile, appHome, home, settings, props, openOverlay, closeOverlay, focused, panes, spaces, agents, run, shared, setShared, checking, window, watchFolder, knownAgents } from "herdr";
 import { theme, page as pageOf, card as cardOf, pill, num, guard } from "./style.js";
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo, agentKind, agentWord, AGENT } from "./open.js";
+import { repoState, repoTop, watching } from "./repo.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
 import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
 
@@ -154,19 +155,6 @@ const PLAN_FILE = /(^|\/)(plans|superpowers\/specs)\/([^/]+\/){0,3}[^/]+\.md$/i;
 // From one time to another, the second without its date on the same day.
 const span = (from, to) => `${when(from)}–${new Date(from).toDateString() === new Date(to).toDateString() ? clock(to) : when(to)}`;
 
-// `git status --porcelain=v2 --branch -z` in one: the commit HEAD is at (null before the first), the branch ("" when
-// detached) and the new files. A rename's record ("2 ") carries its old path as one more field.
-const statusOf = out => {
-  const parts = String(out ?? "").split("\0"), found = { head: null, branch: "", fresh: [] };
-  for (let i = 0; i < parts.length; i++) {
-    const rec = parts[i];
-    if (rec.startsWith("# branch.oid ")) found.head = /^[0-9a-f]{40,64}$/.test(rec.slice(13)) ? rec.slice(13) : null;
-    else if (rec.startsWith("# branch.head ")) found.branch = rec.slice(14) === "(detached)" ? "" : rec.slice(14);
-    else if (rec.startsWith("? ")) found.fresh.push(rec.slice(2));
-    else if (rec.startsWith("2 ")) i++;
-  }
-  return found;
-};
 
 export default class Review extends View {
   init(_props, cx) {
@@ -230,6 +218,7 @@ export default class Review extends View {
     let seen = this.shown() && window()?.active !== false, working = new Set();
     cx.timer.every(1000, cx => {
       this.answer(cx);
+      this.eye?.beat();
       const now = this.shown() && window()?.active !== false;
       const busy = new Set(agents().filter(a => a.space === this.space && a.status === "working").map(a => a.pane));
       const stopped = [...working].some(pane => !busy.has(pane));
@@ -329,21 +318,30 @@ export default class Review extends View {
     return list.find(([, s]) => s.terminal && here.some(at => at === s.terminal || at.endsWith(`/${s.terminal}`))) ?? list[0] ?? null;
   }
 
+  // Watches the repository, so that git runs only when something in it changed (repo.js).
+  watchRepo(root, cx) {
+    if (this.on || this.eye?.root === root) return;
+    this.eye?.pending?.cancel(); this.eye?.end();
+    const eye = this.eye = { root, ...watching(root) };
+    cx.spawn(async cx => {
+      try {
+        while (this.eye === eye) { eye.pending = watchFolder(root); eye.changed(await eye.pending); }
+      } catch { eye.end(); await cx.sleep(15000); if (this.eye === eye) this.eye = null; }
+    });
+  }
+
   // The changed files against the base: committed on the branch, staged, unstaged and untracked.
-  refresh(cx) {
+  // `force`: asked for by the person, so git is asked too.
+  refresh(cx, force = false) {
     if (!this.where?.cwd) { this.error = "No folder: open a terminal in a repository first"; return; }
     // Asked for while a read runs (a new base, another folder): read again when it ends.
     if (this.loading) { this.again = true; return; }
     this.loading = true; this.again = false;
     cx.spawn(async cx => {
       try {
-        // The root found for this folder holds while git answers there (below); it hardly ever changes.
-        const asked = `${this.on ?? ""}|${this.where.cwd}`, had = this.rootOf?.asked === asked && Date.now() - this.rootOf.at < 600000 ? this.rootOf : null;
-        const top = had ? { code: 0, stdout: had.root } : await exec("git", [...READ, "rev-parse", "--show-toplevel"], { cwd: this.where.cwd, on: this.on, timeout: 20000 })
-          .catch(e => ({ code: -1, stderr: String(e) }));
-        if (top.code === 0 && !had) this.rootOf = { asked, root: top.stdout.trim(), at: Date.now() };
-        if (top.code !== 0) { this.root = null; this.files = []; this.group(); this.error = `Not a git repository: ${this.where.cwd}`; return; }
-        const root = top.stdout.trim();
+        const root = await repoTop(this.where.cwd, this.on);
+        if (!root) { this.root = null; this.files = []; this.group(); this.error = `Not a git repository: ${this.where.cwd}`; return; }
+        this.watchRepo(root, cx);
         // Another repository: what was listed last no longer counts (`seen` is the request taken, not this).
         if (root !== this.root) { this.root = root; this.baseInputs[this.mode()].set_value(this.pref().arg); this.listed = null; }
         if (this.wantBase) {
@@ -381,19 +379,22 @@ export default class Review extends View {
         const ref = mode === "commit" ? arg || "HEAD" : mode === "branch" ? (arg || (this.refFor === root ? this.refName : null)) : null;
         const last = this.listed?.root === root ? this.listed : null;
         const session = mode === "session" ? this.session : null;
-        const [refRun, status, counts] = await Promise.all([
+        const state = await repoState(root, this.on, cx, { force });
+        if (!state) throw new Error("git status failed");
+        // The state read last time still stands: nothing changed, so the base and the counts did not either.
+        const rested = last && last.started === state.started && last.ref === ref && !this.error;
+        const [refRun, counts] = rested ? [last.refRun, { code: 0, stdout: last.counts }] : await Promise.all([
           ref ? this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]) : null,
-          this.git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all"], 60000),
-          last ? this.git(["diff", "-z", "--numstat", "-M", ...last.range], 60000) : null]);
-        // The repository went away: its root is asked for again.
-        if (status.code !== 0 && had) { this.rootOf = null; this.again = true; }
-        const { branch, head: commit, fresh } = statusOf(status.stdout), head = commit?.slice(0, 9) ?? "";
+          // Between two saved trees nothing can change.
+          last?.range.length === 2 ? { code: 0, stdout: last.counts } : last ? this.git(["diff", "-z", "--numstat", "-M", ...last.range], 60000) : null]);
+        const { branch, head: commit, fresh } = state, head = commit?.slice(0, 9) ?? "";
         this.branch = branch || (head ? `detached at ${head}` : "");
         const known = mode === "last" || mode === "local" || mode === "turn" || mode === "session" || ref !== null;
         const saved = session ? `${session[0]}|${session[1].end}|${this.turnPick}|${this.others.map(o => o.s.end).join(",")}` : null;
-        const seen = known && status.code === 0 ? [mode, arg, ref, refRun?.stdout, status.stdout, saved].join("\n") : null;
+        const seen = known ? [mode, arg, ref, refRun?.stdout, state.print, saved].join("\n") : null;
         if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
-          if (this.current && !this.stream()) this.load(this.current, cx, { keep: true });
+          if (!rested && last.range.length === 1 && this.current && !this.stream()) this.load(this.current, cx, { keep: true });
+          last.started = state.started; last.ref = ref; last.refRun = refRun;
           return;
         }
         // `only`: the paths a session's turns changed; what only others changed between its turns is left out.
@@ -446,7 +447,7 @@ export default class Review extends View {
         const range = tip ? [base, tip] : [base];
         // New files come from the git status read above: no second walk of the work tree.
         const { files, num } = await this.filesBetween(range);
-        const others = tip || status.code !== 0 ? null : fresh;
+        const others = tip ? null : fresh;
         if (others) {
           for (const path of others) files.push({ path, old: null, status: "?", sig: "0", add: 0, del: 0, fresh: true });
         }
@@ -474,7 +475,7 @@ export default class Review extends View {
         await this.checkViewed(files);
         this.files = files; this.range = range; this.base = base; this.label = label; this.error = null;
         this.scope = scope; this.stats = statsOf(files); this.streamTag++; this.streamVer++;
-        this.listed = seen && num.code === 0 ? { root, range, seen, counts: num.stdout } : null;
+        this.listed = seen && num.code === 0 ? { root, range, seen, counts: num.stdout, started: state.started, ref, refRun } : null;
         this.group();
         // The diff on show follows the file; a file that is gone from the list closes.
         const still = this.current && files.find(f => f.path === this.current.path);
@@ -791,7 +792,7 @@ export default class Review extends View {
     else if (k === "e" && ctrl && !m.shift && !m.alt) run("mod.open", { name: "recent-files" });
     else if ((k === "left" || k === "right") && ctrl && m.alt) { if (!navGo(k === "left" ? -1 : 1)) this.note(k === "left" ? "No place to go back to" : "No place to go forward to", cx); }
     else if (k === "escape" && this.sel) { this.sel = null; cx.notify(); }
-    else if (k === "f5" || (k === "r" && ctrl)) this.refresh(cx);
+    else if (k === "f5" || (k === "r" && ctrl)) this.refresh(cx, true);
     else return;
     cx.stop_propagation();
   }
@@ -941,7 +942,7 @@ export default class Review extends View {
         .when(Boolean(this.root), el => el.child(this.dropdown("review-session", this.session ? this.nameOf(this.session[1]) : "No agent session", t, cx => this.openMenu("session", cx), "The agent session the pages are about")))
         .child(div().flex_1())
         .when(Boolean(this.say), el => el.child(div().flex_none().max_w(380).truncate().text_size(12).text_color(t.accent).child(this.say)))
-        .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx), false, "Read the changes again (F5)")))
+        .child(this.button("review-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.refresh(cx, true), false, "Read the changes again (F5)")))
       .when(Boolean(this.error && this.files.length === 0 && this.root), el => el.child(div().px(12).py(6).text_size(12).text_color(t.ansi1).border_b(1).border_color(t.border).child(this.error)))
       // Three pages, as the Claude app shows a session: what it did, the changes (compared as the toolbar says), its plan.
       .when(Boolean(this.root), el => el.child(this.tabs(t, page)))

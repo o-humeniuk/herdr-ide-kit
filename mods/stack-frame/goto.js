@@ -5,6 +5,7 @@
 //   an xtype ('mainpanel') the file with alias 'widget.mainpanel'.
 // - Nothing found in the repository: Find file or Find in files opens on all repositories around it.
 import { exec, run, setShared } from "herdr";
+import { repoTop } from "./repo.js";
 import { openFile } from "./open.js";
 import { parseFrame, resolveFrame, spaceDirs } from "./frames.js";
 
@@ -71,7 +72,7 @@ export async function goToDeclaration(file, text, offset) {
   // A method, field, function, variable or nested type declared in this file: there first.
   const local = word && !quoted ? declaredHere(text, word, offset) : 0;
   if (local) { openFile(path, null, local, undefined, { find: word }); return `${word}: line ${local} of this file`; }
-  const found = (await git(["rev-parse", "--show-toplevel"], dir))?.trim();
+  const found = await repoTop(dir);
   if (!found) { findDialog("text", word, dir, "one", true); return `Not in a git repository: finding ${word}`; }
   const top = found.replace(/\\/g, "/"), here = path.toLowerCase().startsWith(top.toLowerCase() + "/") ? path.slice(top.length + 1) : path;
   const name = (quoted || word || "").split(".").pop();

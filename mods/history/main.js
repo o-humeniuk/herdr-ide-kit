@@ -11,6 +11,7 @@ import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualLi
 import { exec, props, closeOverlay, focused, panes, spaces, run, shared, setShared, checking, window, watchFolder } from "herdr";
 import { theme, page, pill, num, guard } from "./style.js";
 import { agentPane, sendToAgent, paneName, navGo, agentWord } from "./open.js";
+import { headOf, repoTop } from "./repo.js";
 
 // --literal-pathspecs: a folder or file shown alone is a path as it is, never a pattern ("[id].tsx").
 const READ = ["--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
@@ -96,10 +97,9 @@ export default class History extends View {
     // While in front: the refs read again when the tab comes back, the next page near the end of the list.
     cx.timer.every(1000, cx => {
       const now = this.inFront() && window()?.active !== false;
-      if (now && !this.front) this.check(cx);
+      if (now && !this.front && (this.missed || this.on)) { this.missed = false; this.check(cx); }
       // The layout follows the width the list had at its last layout: draw again when that moved it across the line.
       const side = this.side; this.listWidth(); if (side !== this.side) cx.notify();
-      if (!now && this.front) { this.watch?.cancel(); this.watch = null; }
       this.front = now;
       if (now && !this.done && !this.loading && this.root) {
         const top = Math.abs(this.list.offset?.().y ?? 0) / ROW;
@@ -174,9 +174,9 @@ export default class History extends View {
     this.branch = ""; this.resolving = true; this.start = null; this.search = null;
     cx.spawn(async cx => {
       if (!where?.cwd) { this.resolving = false; this.error = "No folder: open a terminal in a repository first"; cx.notify(); return; }
-      const top = await this.git(["rev-parse", "--show-toplevel"], 15000, where.cwd);
+      const root = await repoTop(where.cwd, this.on);
       if (this.where !== where) return; // another folder was asked for meanwhile
-      if (top.code !== 0) {
+      if (!root) {
         // Not a repository: the first of the space's (the agent's folder, the space's, then the Files panel's).
         await this.findRepos(cx);
         if (this.where !== where) return;
@@ -186,7 +186,7 @@ export default class History extends View {
         cx.notify(); return;
       }
       this.resolving = false;
-      const root = slash(top.stdout.trim()), rel = where.path ? below(where.path, root) : null;
+      const rel = where.path ? below(where.path, root) : null;
       await this.open(root, cx, rel || null, Boolean(rel && where.file));
       this.findRepos(cx);
     });
@@ -203,8 +203,7 @@ export default class History extends View {
     const folders = [...new Set([this.here(this.space).cwd, this.where?.cwd, space?.folder, ...added].filter(Boolean).map(slash))];
     const tops = await Promise.all(folders.map(async f => {
       if (f === this.root) return f;
-      const r = await this.git(["rev-parse", "--show-toplevel"], 15000, f);
-      return r.code === 0 ? slash(r.stdout.trim()) : null;
+      return repoTop(f, this.on);
     }));
     this.repos = [...new Set([this.root, ...tops].filter(Boolean))];
     cx.notify();
@@ -217,7 +216,8 @@ export default class History extends View {
     this.root = root; this.start = null; this.search = null; this.details = new Map();
     this.path = path; this.pathFile = file;
     const [dir, fp] = await Promise.all([
-      this.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]), this.fingerprint(),
+      // Only a worktree or a submodule has its git folder elsewhere.
+      headOf(root, this.on).then(h => h.linked ? this.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]) : { code: 0, stdout: `${root}/.git` }), this.fingerprint(),
     ]);
     if (token !== this.opening) return;
     this.gitDir = dir.code === 0 ? slash(dir.stdout.trim()) : null;
@@ -227,8 +227,8 @@ export default class History extends View {
 
   // The refs as they are now: when they change, the first page is read again (the picked commit stays picked).
   async fingerprint() {
-    const [refs, branch] = await Promise.all([this.git(["show-ref", "--head"]), this.git(["branch", "--show-current"])]);
-    return { print: refs.code === 0 ? refs.stdout : null, branch: branch.stdout?.trim() ?? "" };
+    const [refs, head] = await Promise.all([this.git(["show-ref", "--head"]), headOf(this.root, this.on)]);
+    return { print: refs.code === 0 ? refs.stdout : null, branch: /^[0-9a-f]{7}$/.test(head.branch) ? "" : head.branch };
   }
 
   // A change seen while a page or a reload is being read is checked again when that read ends.
@@ -430,7 +430,7 @@ export default class History extends View {
   watchLoop(cx) {
     cx.spawn(async cx => {
       for (;;) {
-        if (!this.front || !this.gitDir) { await cx.sleep(1000); continue; }
+        if (!this.gitDir || (this.on && !this.front)) { await cx.sleep(1000); continue; }
         if (this.on) { await cx.sleep(15000); if (this.front) await this.check(cx); continue; }
         // The next watch is armed before the work, so a second change during it (a commit, then a push) is seen.
         const watch = this.watch ?? watchFolder(this.gitDir);
@@ -438,11 +438,11 @@ export default class History extends View {
         let paths = [];
         try { paths = await watch; } catch { this.watch = null; await cx.sleep(15000); if (this.front) await this.check(cx); continue; }
         this.watch = null;
-        if (!this.front || !this.gitDir) continue;
+        if (!this.gitDir) continue;
         try { this.watch = watchFolder(this.gitDir); } catch { this.watch = null; }
         if (paths.some(p => /(^|[\\/])(HEAD|packed-refs)$|[\\/]refs([\\/]|$)/.test(p) || slash(p).replace(/^\/\/\?\//, "").toLowerCase() === this.gitDir.toLowerCase())) {
           await cx.sleep(500);
-          await this.check(cx);
+          if (this.front) await this.check(cx); else this.missed = true;
         }
       }
     });

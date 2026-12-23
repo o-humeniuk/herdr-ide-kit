@@ -83,6 +83,15 @@ Counted in a second Herdr window (`src/scenes.py`, 300 files, before Phase 1):
 | 10 s of writes in an ignored folder | 132 | 136 |
 | 16 s, Files and Review in front (Review's first reading included) | 18 | 5 |
 
+After #307, #311 and #314 (the kit's own Git runs; Herdr's sidebar asks on its own, about four runs a minute for each place):
+
+| Scene | Git runs before | after |
+|---|---|---|
+| 10 s of edits, one every 100 ms | 129 | 5 |
+| 10 s of writes in an ignored folder | 132 | 0 |
+| Files and Review in front, nothing changes | 4 to 5 every 15 s | 0, and one safety read every 5 minutes |
+| A turn's snapshot (start, and again at the end) | 3 each | 1 when nothing changed, else 2 |
+
 Herdr used 10 to 20 % of one core during two samples of a minute, with agents open. How much of that is the kit is **not
 known**: it includes the terminals and Herdr's own views. Phase 0 answers it.
 
@@ -249,3 +258,11 @@ Taken by the maintainer on 2026-12-23:
 - Hooks and status line: the Claude Code documentation, `code.claude.com/docs/en/hooks` and `/statusline`, read 2026-12-23.
 - Herdr: `github.com/herdrdev/herdr-app`, tag `v0.1.21` and commit `3178841` (`materialize.rs` for loops, `files.rs` for
   watching, `sandbox.rs` for the time limits), and the `AGENTS.md` it installs.
+
+## Changed while building (#314)
+
+`md-view/repo.js` keeps a repository's root, branch and status for all views of the kit, and Git runs only after a change
+that is not in an ignored folder (`--ignored=matching` names those). It works without the worker, on every system, so the
+`changes` op planned for the worker in Phase 3 is not needed: it would answer what the views already know. No feature had
+to go for it. What still runs Git by itself: one `status` after a change (at most one a second, then less often), Review's
+line counts while it is in front, and the turn hook.

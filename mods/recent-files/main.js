@@ -16,6 +16,7 @@ import { theme, page, pill, num, guard } from "./style.js";
 import { openFile } from "./open.js";
 import { fileType } from "./types.js";
 import { core } from "./core.js";
+import { gitBin, repoState, repoTop } from "./repo.js";
 import { MODE } from "./mode.js";
 
 const ROW = 28, SHOWN = 60, PAGE = 14, PANEL = 270;
@@ -74,10 +75,9 @@ let gitSh;
 async function shell(on) {
   if (on || window()?.platform !== "windows" || settings()?.wsl) return "sh";
   if (gitSh !== undefined) return gitSh;
-  const r = await exec("git", ["--exec-path"], { timeout: 5000 }).catch(() => null);
-  if (!r) return null; // not kept: tried again next time
-  const at = r.code === 0 ? slash(r.stdout.trim()).match(/^(.*)\/[^/]+\/libexec\/git-core$/) : null;
-  return gitSh = at ? `${at[1]}/usr/bin/sh.exe` : null;
+  const bin = await gitBin();
+  if (bin === null) return null; // not kept: tried again next time
+  return gitSh = bin ? `${bin}/sh.exe` : null;
 }
 
 // Runs a script with its arguments as they are. Git's sh on Windows expands {2}, *, ~ and quotes in the arguments it is
@@ -194,8 +194,9 @@ async function walkGrep(source, q, flags) {
 // two) and a walk of the rest. `prefix` goes before the paths shown ("" or a name and "/").
 async function folderSources(folder, on, here, prefix) {
   // In a repository git lists and searches the folder itself: run in a folder below the top, it keeps to that folder.
-  const found = (await git(["rev-parse", "--show-toplevel"], folder, on))?.trim();
-  if (found) return [{ top: folder, prefix, here, on }];
+  const found = await repoTop(folder, on);
+  // `whole`: the folder is the repository itself, whose state the views share.
+  if (found) return [{ top: folder, prefix, here, on, whole: found.toLowerCase() === folder.toLowerCase() }];
   const repos = await reposUnder(folder, on);
   return [...repos.map(r => ({ top: r, prefix: prefix + r.slice(folder.length + 1) + "/", here: false, on })), walkSource(folder, on, repos, prefix, here)];
 }
@@ -206,7 +207,7 @@ const walkSource = (folder, on, repos, prefix, here) =>
 // Files panel that are not inside it.
 async function workspaceFolders(where, lookup) {
   if (!where.cwd) return [];
-  const found = (await (lookup ?? git(["rev-parse", "--show-toplevel"], where.cwd, where.on)))?.trim(), main = found ? slash(found) : where.cwd;
+  const found = await (lookup ?? repoTop(where.cwd, where.on)), main = found ? slash(found) : where.cwd;
   const inside = (a, b) => (a + "/").toLowerCase().startsWith(b.toLowerCase() + "/");
   const out = [main];
   out.inRepo = Boolean(found);
@@ -265,6 +266,8 @@ const untrackedIn = out => {
 // One repository's file names as git prints them. `more`: the files .git/info/exclude keeps out (notes, plans,
 // drafts) instead of the tracked and new ones: slower, so it comes second.
 async function repoStatus(repo) {
+  // What the Files panel or Review read last, when nothing changed since; `whole`: the paths are from this folder.
+  if (repo.whole) return (await repoState(repo.top, repo.on))?.files.map(([xy, path]) => `${xy} ${path}\0`).join("") ?? "";
   const data = await core("status", repo.top, {}, repo.on);
   return data ?? git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], repo.top, repo.on);
 }
@@ -496,7 +499,7 @@ export default class FileFind extends View {
 
   lookupRoot() {
     if (!this.where.cwd) return null;
-    return this.rootLookup ??= git(["rev-parse", "--show-toplevel"], this.where.cwd, this.where.on);
+    return this.rootLookup ??= repoTop(this.where.cwd, this.where.on);
   }
 
   // Lists the files of the scope: at once from the last listing, then again from disk.
@@ -519,7 +522,7 @@ export default class FileFind extends View {
     if (scope.kind === "repo") { repos = [{ top: scope.path, prefix: "", here: false, on }]; top = scope.path; }
     else if (scope.kind === "folder" || scope.kind === "one") {
       // "one" (handed over by go to declaration) is the terminal's repository as a whole.
-      top = scope.kind === "folder" ? scope.path : slash((await git(["rev-parse", "--show-toplevel"], cwd, on))?.trim() || cwd);
+      top = scope.kind === "folder" ? scope.path : slash(await repoTop(cwd, on) || cwd);
       repos = await folderSources(top, on, true, "");
     } else {
       // All folders: what the Files panel shows, the terminal's folder (its repository) and the folders added there.
@@ -765,7 +768,7 @@ export default class FileFind extends View {
       const { on } = this.where, list = await workspaceFolders(this.where), rows = [];
       for (const folder of list) {
         // A folder that is a repository is marked so; one that is not lists the repositories in it.
-        const top = slash((await git(["rev-parse", "--show-toplevel"], folder, on))?.trim() ?? "");
+        const top = await repoTop(folder, on) ?? "";
         rows.push({ top: folder, folder: true, repo: top.toLowerCase() === folder.toLowerCase(), label: folder });
         if (!top) for (const r of await reposUnder(folder, on)) rows.push({ top: r, folder: false, label: `${lastPart(folder)}/${r.slice(folder.length + 1)}` });
       }
