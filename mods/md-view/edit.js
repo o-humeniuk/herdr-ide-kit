@@ -2,6 +2,7 @@
 // on disk is still the text that was read (writeTextFile's `expected`): when Claude or another program changed it in
 // between, nothing is overwritten and the bar offers to save anyway or to reload. The file's own line ends are kept.
 import { readTextFile, writeTextFile, props } from "herdr";
+import { tabKey } from "./open.js";
 
 // Why this file cannot be edited here, or null when it can.
 export function cannotEdit(view) {
@@ -11,6 +12,47 @@ export function cannotEdit(view) {
   if (view.text === null || view.raw == null) return "Nothing to edit";
   if (view.cut) return "This file is too large to edit here (it is shown cut)";
   return null;
+}
+
+// Unsaved text is kept as a draft while it is typed, so no way of closing the tab (Herdr's own key and menu, the window,
+// a crash) loses it: the next viewer of the file offers it back. { text, base: the file as it was read, at }.
+const draftKey = () => `draft:${tabKey(props()?.file ?? "", props()?.on ?? null)}`;
+function keepDraft(view, cx) {
+  if (view.drafting) return;
+  view.drafting = true;
+  cx.spawn(async cx => {
+    await cx.sleep(600);
+    view.drafting = false;
+    try {
+      if (view.editing && view.dirty && view.code) localStorage.setItem(draftKey(), JSON.stringify({ text: view.code.value(), base: view.raw, at: Date.now() }));
+    } catch { /* full: the text stays in the editor */ }
+  });
+}
+export function dropDraft(view) { view.draft = null; try { localStorage.removeItem(draftKey()); } catch { /* none */ } }
+
+// The draft left for this file, unless the file holds that text by now.
+export function findDraft(view) {
+  if (view.editing || view.raw == null) return;
+  view.draft = null;
+  try {
+    const d = JSON.parse(localStorage.getItem(draftKey()) || "null");
+    if (typeof d?.text !== "string") return;
+    if (d.text === view.text) dropDraft(view); else view.draft = d;
+  } catch { /* none */ }
+}
+
+// Puts the draft into the editor. A file that changed since is not overwritten: the save finds another text on disk
+// than the one the draft was made from, and asks.
+export function restoreDraft(view, cx) {
+  const d = view.draft;
+  if (!d) return;
+  view.draft = null;
+  startEdit(view, cx);
+  if (!view.editing) { view.draft = d; return; }
+  if (typeof d.base === "string") view.raw = d.base;
+  view.code.set_value(d.text);
+  view.text = d.text; view.dirty = d.text !== view.saved;
+  view.flagEditing();
 }
 
 // The editor's text as the file stores it.
@@ -29,7 +71,8 @@ export function startEdit(view, cx) {
   view.code.on("change", (_e, cx) => {
     const text = view.code.value(), dirty = text !== view.saved;
     view.text = text;
-    if (dirty !== view.dirty) { view.dirty = dirty; cx.notify(); }
+    if (dirty !== view.dirty) { view.dirty = dirty; view.flagEditing(); if (!dirty) dropDraft(view); cx.notify(); }
+    if (dirty) keepDraft(view, cx);
   });
   if (range) view.code.set_selected_range(range);
   view.code.focus();
@@ -38,7 +81,7 @@ export function startEdit(view, cx) {
 // Back to reading: the file is read again, so the preview, the outline and search see what was saved.
 export function stopEdit(view, cx) {
   view.editing = false; view.dirty = false; view.conflict = false; view.asking = false;
-  view.flagEditing();
+  view.flagEditing(); dropDraft(view);
   view.load(cx, { force: true });
   view.handle.focus();
 }
@@ -60,6 +103,7 @@ export function save(view, cx, anyway = false, then = null) {
       const expected = anyway ? await readTextFile(file) : view.raw;
       await writeTextFile(file, out, expected);
       view.raw = out; view.saved = text; view.dirty = view.code?.value() !== text; view.conflict = false;
+      view.flagEditing(); if (!view.dirty) dropDraft(view);
       view.say(`Saved ${file.split(/[\\/]/).pop()}`, cx);
       then?.();
     } catch (e) {

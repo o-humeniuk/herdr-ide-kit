@@ -44,6 +44,9 @@ TABS_PATCHES = [
     ('        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files",',
      '        .when(usageW > 0, el => el.child(usageChip(usageW, t, stop)))\n'
      '        .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files",'),
+    # The ✕ of a viewer with unsaved edits: the viewer asks.
+    ('cx.stop_propagation(); run("tab.close", { id: c.id }); }',
+     'cx.stop_propagation(); if (shared("md-view.unsaved")?.[c.id]) setShared("md-view.close", { tab: c.id, at: Date.now() }); else run("tab.close", { id: c.id }); }'),
 ]
 # Right under the tab, which shows the agent's icon and title: an agent alone in its tab gets its folder and branch only.
 # In a split tab each pane keeps its icon and name, and a still dot says which one works.
