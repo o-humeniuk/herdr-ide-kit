@@ -15,7 +15,8 @@ export function diffArgs({ ignoreSpace, context }) {
 }
 
 // A tab is drawn as nothing: pad each to the next 4-column stop.
-const untab = text => text.replace(/[^\t]*\t/g, s => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
+// By splitting: a search for "anything, then a tab" goes over a long line without one again from each of its letters.
+const untab = text => !text.includes("\t") ? text : text.split("\t").map((s, i, all) => i < all.length - 1 ? s.padEnd(s.length - s.length % 4 + 4) : s).join("");
 
 // ---- Syntax colours: a small line tokenizer, good enough for reading a diff. --------------------------------------
 
@@ -53,6 +54,8 @@ export function languageOf(path) {
   return EXT[low.includes(".") ? low.split(".").pop() : ""] ?? "";
 }
 
+// A line longer than LONG gets no colours; of any line at most DRAWN characters are drawn.
+const LONG = 2000, DRAWN = 20000;
 const IDENT = /[A-Za-z_$]/, WORD = /[\w$]/, DIGIT = /[0-9]/;
 
 function quoted(line, i, q) {
@@ -66,6 +69,8 @@ function tokenize(line, lang, st) {
   const out = [], n = line.length;
   let i = 0;
   if (!lang) return out;
+  // Minified or generated: no colours, and only the end of a comment from the lines above is looked for.
+  if (n > LONG) { if (st.block && line.includes(lang === "xml" ? "-->" : "*/")) st.block = false; st.tag = false; return out; }
   if (lang === "xml") {
     if (st.block) { const e = line.indexOf("-->"); if (e < 0) return [[0, n, "comment"]]; out.push([0, e + 3, "comment"]); i = e + 3; st.block = false; }
     let inTag = st.tag ?? false;
@@ -155,13 +160,14 @@ function changedPart(a, b) {
 // { kind, n, text, tokens, mark } numbered in its own file; `unified` lists them, `split` pairs them up.
 // `hunks` holds the index of each "@@" row in either list, for moving from change to change.
 // Built in parts: a background step that runs past some 700 ms is stopped by Herdr, and a diff costs about 90 ms per
-// 1,000 lines. `pause(done, total)` is awaited between parts (a cx.sleep, and a progress note).
-const PART = 1000;
+// 1,000 lines, or 1.5 ms per 1,000 characters. `pause(done, total)` is awaited between parts (a cx.sleep, and a progress note).
+const PART = 1000, PART_CHARS = 100000;
 export async function build(lines, path, pause = async () => {}) {
   const lang = languageOf(path), stOld = {}, stNew = {}, unified = [], total = lines.length * 2;
-  let old = 0, next = 0, done = 0;
+  let old = 0, next = 0, done = 0, chars = 0;
   for (const raw of lines) {
-    if (++done % PART === 0) await pause(done, total);
+    chars += raw.length;
+    if (++done % PART === 0 || chars > PART_CHARS) { chars = 0; await pause(done, total); }
     const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(raw);
     if (hunk) {
       old = +hunk[1]; next = +hunk[2]; stOld.block = stNew.block = false; stOld.tag = stNew.tag = false;
@@ -184,12 +190,13 @@ export async function build(lines, path, pause = async () => {}) {
     while (i < unified.length && unified[i].kind === "+") added.push(unified[i++]);
     for (let k = 0; k < Math.max(gone.length, added.length); k++) {
       const a = gone[k] ?? null, b = added[k] ?? null;
-      if (a && b) [a.mark, b.mark] = changedPart(a.text, b.text);
+      if (a && b) { [a.mark, b.mark] = changedPart(a.text, b.text); chars += a.text.length + b.text.length; }
+      if ((k + 1) % PART === 0 || chars > PART_CHARS) { chars = 0; await pause(lines.length + i, total); }
       split.push({ left: a, right: b, kind: "~" });
     }
   }
   const at = (list) => list.map((r, i) => r.kind === "@" ? i : -1).filter(i => i >= 0);
-  const wide = unified.reduce((w, r) => Math.max(w, r.text.length), 0);
+  const wide = Math.min(DRAWN, unified.reduce((w, r) => Math.max(w, r.text.length), 0));
   const last = unified.reduce((n, r) => Math.max(n, r.old ?? 0, r.n ?? 0), 0);
   return { unified, split, hunks: { unified: at(unified), split: at(split) }, wide, digits: Math.max(3, String(last).length) };
 }
@@ -224,7 +231,7 @@ export function palette(t, dark) {
 
 // The line cut into pieces at token and mark edges, each drawn in its colour; the changed words get a stronger ground.
 function pieces(side, colors, markBg) {
-  const { text, tokens = [], mark } = side, n = text.length;
+  const { text, tokens = [], mark } = side, n = Math.min(DRAWN, text.length);
   if (!n) return [div().child(" ")];
   const cuts = new Set([0, n]);
   for (const [a, b] of tokens) { cuts.add(a); cuts.add(Math.min(b, n)); }
@@ -237,8 +244,6 @@ function pieces(side, colors, markBg) {
     const tok = ti < tokens.length && tokens[ti][0] <= a ? tokens[ti][2] : null;
     const marked = mark && a >= mark[0] && b <= mark[1] && mark[1] > mark[0];
     out.push(div().flex_none().text_color(colors[tok] ?? colors.text).when(Boolean(marked), el => el.bg(markBg)).child(text.slice(a, b)));
-    // A very long line is cut: its rest is off screen anyway.
-    if (b > 2000) break;
   }
   return out;
 }
