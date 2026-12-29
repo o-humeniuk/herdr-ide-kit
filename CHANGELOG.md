@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.13.2
+
+New:
+
+- The viewer's keys do the same in the file, on its tab and on the file selected in the Files panel: Alt+H history, Alt+B
+  blame, Ctrl+D diff, Ctrl+F find, Ctrl+G go to line, Ctrl+F12 outline, Ctrl+Enter to the agent. On a folder Alt+H and
+  Alt+B open its History tab (#356).
+- Files: git in the right-click menu: diff with the last commit, history, blame, and what is not committed in Review (#356).
+- Viewer: the caret is in the text after opening a file and after closing Find, a note, the diff or the history. The diff,
+  the preview and logs scroll by key. Blame opens at the caret's line and moves by key (#364).
+- Review: V goes on to the next file not viewed; Ctrl+F filters the paths, Ctrl+F4 closes the tab. History has Ctrl+E and
+  Ctrl+F4 (#360, #362).
+- Lists: the selected row has a colour of its own, apart from the row under the mouse (#365).
+- Find in files: when nothing is found, it names the options that are on and their keys (#366).
+
+Fixed:
+
+- Alt+H did nothing: Herdr takes it for the pane to the left. The installer binds it in the viewer and the Files panel only,
+  and Ctrl+- (close all folders) in the Files panel (#356).
+- Review: Viewed marks were erased by a look at another comparison, and V after F7 marked another file (#360).
+- Review: a note on a commit, a pull request or an earlier turn quotes the lines on show, and tells the agent which commit
+  they are in (#361).
+- A typed note is no longer lost with Esc or when it cannot be saved, nor edits with Reload after a conflict (#362, #363).
+- Find usages no longer changes the options of the next search (#366).
+- Turn hook: a turn that changed `yarn.lock` or another `*.lock` file was not recorded where git changes line ends; nor one
+  that ended in another repository than it began in. Two agents ending a turn at once no longer make a repository rest for
+  an hour (#357).
+- File history: two versions compared stay in order after a commit, and a commit elsewhere no longer makes it flash (#356).
+
 ## 1.13.1
 
 New:

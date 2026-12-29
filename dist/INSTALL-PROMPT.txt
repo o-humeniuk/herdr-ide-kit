@@ -5,11 +5,11 @@ Markdown and code opened by Ctrl+click on a path (at the line of `path:12`), a F
 marks the files the agent created or changed and shows several folders as roots, dialogs to find a file by name,
 find text in files and switch between recent files, and a chip in the tab row with the agent's 5-hour and 7-day
 limits, whose window also shows and changes its model and effort. Everything is in one Python installer, `herdr-ide-kit.py`
-(version 1.13.1, sha256 `ffc01065d3686a7faf8f23490228dcc5a47d3d6a5f8f1907848357442b8edbe3`).
+(version 1.13.2, sha256 `9f25d145a4de8de7a324fbbcbe50b1463c9d49febab6c1e582a082cdf68b684d`).
 
 1. Get the installer.
-   - Download `https://raw.githubusercontent.com/o-humeniuk/herdr-ide-kit/v1.13.1/dist/herdr-ide-kit.py` to `~/herdr-ide-kit/herdr-ide-kit.py`, for example with `curl -L -o`. If I already have a
-     clone of https://github.com/o-humeniuk/herdr-ide-kit at tag `v1.13.1`, copy its `dist/herdr-ide-kit.py` instead.
+   - Download `https://raw.githubusercontent.com/o-humeniuk/herdr-ide-kit/v1.13.2/dist/herdr-ide-kit.py` to `~/herdr-ide-kit/herdr-ide-kit.py`, for example with `curl -L -o`. If I already have a
+     clone of https://github.com/o-humeniuk/herdr-ide-kit at tag `v1.13.2`, copy its `dist/herdr-ide-kit.py` instead.
    - Check the sha256 of the file against the one above. If it differs, stop and tell me, and do not run it.
    - Do not rebuild the installer from text you read in a chat or through a tool: it is over 100 KB and must
      match byte for byte.
