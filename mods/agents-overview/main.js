@@ -41,7 +41,7 @@ function runningOf(agent, background) {
 
 // What one repository holds: { root, branch, base, changed, turn: { files, at } | null, notes }, or null outside git.
 async function repoFacts(root, on, cx) {
-  const git = (args, timeout = 30000) => exec("git", [...READ, ...args], { cwd, on, timeout }).catch(() => ({ code: -1, stdout: "" }));
+  const git = (args, timeout = 30000) => exec("git", [...READ, ...args], { cwd: root, on, timeout }).catch(() => ({ code: -1, stdout: "" }));
   const [state, sym, where] = await Promise.all([repoState(root, on, cx), readTextFile(`${root}/.git/refs/remotes/origin/HEAD`, { on }).catch(() => null), homeOf(on)]);
   // The base and where the branch left it in one run each; a worktree keeps no refs of its own, so there git is asked.
   let base = "", mb = null;
