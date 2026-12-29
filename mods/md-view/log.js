@@ -13,6 +13,9 @@ const machine = () => props()?.on ?? null;
 const tools = async () => machine() ? { tail: "tail", wc: "wc" } : gitTools();
 
 export const isLogFile = path => /\.(log|out)$|\.log\.[\w.-]+$/i.test((path ?? "").split(/[\\/]/).pop());
+// PART, PART_CHARS: how much is classified in one step (Herdr stops a long one). BEHIND: with more bytes than this waiting,
+// the end is read again instead: `exec` returns 8 MiB at most, the worker's tail 4.
+const PART = 5000, PART_CHARS = 200000, BEHIND = 4 << 20;
 const FIRST = 5000, KEEP = 50000, ROW = 20, CHAR = 7.55, WIDEST = 3000;
 
 const kindOf = text => isFrameLine(text) ? "frame"
@@ -58,18 +61,28 @@ function nextError(view, cx) {
   cx.spawn(async cx => { await cx.sleep(80); if (L.stepped === mark) mark.top = Math.round(view.logScroll.offset().y / ROW); });
 }
 
-function add(view, text, fresh) {
-  const L = view.log, parts = (fresh ? text : L.rest + text).replace(/\r/g, "").split("\n");
-  L.rest = parts.pop() ?? "";
-  if (fresh) L.lines = [];
-  for (const p of parts) { L.lines.push({ text: p, kind: kindOf(p) }); if (p.length > L.widest) L.widest = Math.min(WIDEST, p.length); }
+// Takes in what was read, up to `size` of the file. The lines are made in parts beside the log and put in at once, with the
+// new size: a step that is stopped leaves the log as it was, to be read again. The caller holds L.busy.
+async function add(view, text, size, fresh, cx) {
+  const L = view.log, parts = (fresh ? text : L.rest + text).replace(/\r/g, "").split("\n"), rest = parts.pop() ?? "";
+  const from = Math.max(0, parts.length - KEEP), made = [];
+  let widest = fresh ? 0 : L.widest, chars = 0;
+  for (let i = from; i < parts.length; i++) {
+    const p = parts[i];
+    made.push({ text: p, kind: kindOf(p) });
+    if (p.length > widest) widest = Math.min(WIDEST, p.length);
+    chars += p.length;
+    if (made.length % PART === 0 || chars > PART_CHARS) { chars = 0; await cx.sleep(1); }
+  }
+  L.lines = fresh ? made : L.lines.concat(made);
+  L.rest = rest; L.widest = widest; L.size = size;
   if (L.lines.length > KEEP) L.lines.splice(0, L.lines.length - KEEP);
   filter(view);
   if (L.follow) view.logScroll.scroll_to_bottom();
 }
 
-// Reads the last lines again, from the start of what is shown.
-export function loadLog(view, file, cx) {
+// Reads the last lines again, from the start of what is shown. `skipped`: how many bytes were waiting, when too many.
+export function loadLog(view, file, cx, skipped = 0) {
   const L = view.log;
   if (L.busy) return;
   L.busy = true;
@@ -77,17 +90,20 @@ export function loadLog(view, file, cx) {
     try {
       // The optional worker reads it without starting a program.
       const end = await core("tail", file, { lines: FIRST }, machine());
-      if (end) { L.size = end.size; L.widest = 0; L.rest = ""; add(view, end.text, true); L.note = ""; return; }
+      if (end) { await add(view, end.text, end.size, true, cx); L.note = ""; return; }
       const t = await tools();
       if (!t) { L.note = "No tail here (Git for Windows has one): the log cannot be followed"; return; }
       const size = await sizeOf(t, file);
       if (size === null) { L.note = "This log is no longer available"; L.lines = []; filter(view); return; }
       const r = await exec(t.tail, ["-n", String(FIRST), "--", file], { on: machine(), timeout: 30000 });
       if (r.code !== 0) throw new Error(r.stderr || "tail failed");
-      L.size = size; L.widest = 0; L.rest = ""; add(view, r.stdout, true);
+      await add(view, r.stdout, size, true, cx);
       L.note = "";
     } catch (e) { L.note = `Cannot read this log: ${e?.message ?? e}`; }
-    finally { L.busy = false; cx.notify(); }
+    finally {
+      L.busy = false; cx.notify();
+      if (skipped && !L.note) view.say(`The log grew by ${Math.round(skipped / (1 << 20))} MB at once: these are its last lines`, cx);
+    }
   });
 }
 
@@ -109,20 +125,27 @@ export function pollLog(view, file, cx) {
   if (++L.tick % every) return;
   L.busy = true;
   cx.spawn(async cx => {
+    // Read from the end again: only once this check has let go of L.busy, which loadLog takes.
+    let again = false, skipped = 0;
     try {
       const more = await core("tail", file, { from: L.size }, machine());
       if (more) {
-        if (more.shorter) { L.busy = false; loadLog(view, file, cx); return; }
-        if (more.text) { L.size = more.size; L.grewAt = Date.now(); add(view, more.text, false); cx.notify(); }
+        if (more.shorter) again = true;
+        else if (more.all - L.size > BEHIND) { again = true; skipped = more.all - L.size; }
+        else if (more.text) { L.grewAt = Date.now(); await add(view, more.text, more.size, false, cx); cx.notify(); }
         return;
       }
       const t = await tools(), size = t ? await sizeOf(t, file) : null;
       if (size === null || size === L.size) return;
-      if (size < L.size) { L.busy = false; loadLog(view, file, cx); return; }
+      if (size < L.size) { again = true; return; }
+      if (size - L.size > BEHIND) { again = true; skipped = size - L.size; return; }
       const r = await exec(t.tail, ["-c", `+${L.size + 1}`, "--", file], { on: machine(), timeout: 30000 });
-      if (r.code === 0) { L.size = size; L.grewAt = Date.now(); add(view, r.stdout, false); cx.notify(); }
+      if (r.code === 0) { L.grewAt = Date.now(); await add(view, r.stdout, size, false, cx); cx.notify(); }
     } catch { /* tried again next tick */ }
-    finally { L.busy = false; }
+    finally {
+      L.busy = false;
+      if (again) { L.grewAt = Date.now(); loadLog(view, file, cx, skipped); }
+    }
   });
 }
 
