@@ -57,7 +57,7 @@ const CODE_LINE = 21, CODE_MAX_LINES = 400;
 // A table over BIG_TABLE rows or BIG_CELLS cells (each a text view of its own) scrolls in a box of its own, one line a row, drawn only where it is seen: drawn
 // whole, 5,000 rows of cells took longer than Herdr gives a render. Code block editors are made EDITORS_AT_ONCE a
 // step, so a file with thousands of them still loads.
-const BIG_TABLE = 150, BIG_CELLS = 600, TABLE_ROW = 30, TABLE_BOX = 600, EDITORS_AT_ONCE = 200;
+const BIG_TABLE = 150, BIG_CELLS = 600, TABLE_ROW = 30, TABLE_BOX = 600, TABLE_TIGHT = 180, EDITORS_AT_ONCE = 200;
 const OUTLINE = 250;
 const TAB_CAP_SHOWN = 10; // open.js TAB_CAP
 // Grammars the editor has no own of borrow the closest one it has.
@@ -75,6 +75,23 @@ function fileLanguage(file) {
 
 // What a cell shows, for a width estimate.
 const plain = cell => cell.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "");
+// The width of a cell's longest word, estimated: its column wraps no narrower. Capitals and digits are wider, and
+// inline code has its padding.
+const longest = cell => cell.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").split(/\s+/).reduce((n, w) => {
+  const s = w.replace(/[*_`~]/g, "");
+  return Math.max(n, s.length * 6.8 + (s.match(/[A-Z0-9]/g)?.length ?? 0) * 2.4 + (w.includes("`") ? 10 : 0));
+}, 0);
+// The widths of a table's columns in `room`, and whether it is still wider and scrolls sideways. A table that fits is as
+// wide as its text. A wider one wraps its long cells: down to TABLE_TIGHT, and never under a column's `mins`.
+function fit(cols, mins, room) {
+  const sum = list => list.reduce((a, w) => a + w, 0);
+  if (sum(cols) <= room) return { widths: cols.slice(), over: false };
+  const wide = cols.map((w, i) => Math.max(w, mins[i])), tight = wide.map((w, i) => Math.max(mins[i], Math.min(w, TABLE_TIGHT))), least = sum(tight);
+  if (least >= room) return { widths: tight, over: least > room };
+  // The room left goes to the columns cut, by how much each was cut.
+  const share = (room - least) / (sum(wide) - least);
+  return { widths: tight.map((w, i) => w + (wide[i] - w) * share), over: false };
+}
 
 const size = n => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 
@@ -432,6 +449,8 @@ export default class MdView extends View {
             // Columns as wide as their longest cell, worked out once.
             b.cols = b.head.map((h, i) => Math.max(48, 26 + b.rows.reduce((w, r) => Math.max(w, plain(r[i] ?? "").length * 6.8), plain(h).length * 7.6)));
             if (b.rows.length > BIG_TABLE || b.rows.length * b.head.length > BIG_CELLS) b.scroll = VirtualListScrollHandle.new();
+            // The least a column gets: its heading, and where cells wrap (not in a long table) their longest word.
+            b.mins = b.head.map((h, i) => Math.max(48, 26 + plain(h).length * 7.6, b.scroll ? 0 : 26 + b.rows.reduce((w, r) => Math.max(w, longest(r[i] ?? "")), 0)));
           }
           if (b.kind !== "code") continue;
           const shown = b.code.slice(0, CODE_MAX_LINES);
@@ -1011,19 +1030,25 @@ export default class MdView extends View {
   }
 
   table(b, index, c) {
-    // A table wider than the view shrinks and wraps.
-    const cols = b.cols;
+    // A table wider than the view wraps its long cells. One that still does not fit scrolls sideways: its bar is under
+    // it and always shown, for the cut columns are not seen otherwise.
+    const cols = b.cols, side = `md-tx${index}`;
     const room = Math.max(240, this.width - 60 - (this.outline && this.heads.length ? OUTLINE : 0)), total = cols.reduce((a, w) => a + w, 0);
-    const widths = total > room ? cols.map(w => Math.max(48, w * room / total)) : cols.slice();
+    const { widths, over } = fit(cols, b.mins, room);
+    const frame = (box, note) => over
+      ? v_flex().my(8).child(div().id(side).w_full().pb(12).overflow_x_scrollbar().mode("always").child(box)).when(Boolean(note), el => el.child(note))
+      : h_flex().my(8).child(box).when(Boolean(note), el => el.child(note));
+    // The text of a cut column wraps: in a column of its own, for as the child of a row it stays one line.
+    const wraps = (view, i, head) => head || widths[i] >= cols[i] ? view : v_flex().flex_1().min_w(0).child(view);
     const row = (cellsOf, r, head) => h_flex().items_stretch().when(r >= 0 || head, el => el.border_b(1).border_color(c.border))
       .children(cellsOf.map((cell, i) => h_flex().w(widths[i]).flex_none().px(12).py(6).items_center()
         .when(head, el => el.justify_center()).when(i < cellsOf.length - 1, el => el.border_r(1).border_color(c.border))
-        .child(cell ? this.marked(TextView.markdown(`md-t${index}-${r}-${i}`, head ? `**${cell}**` : cell).text_color(c.text).selectable(true)
+        .child(cell ? wraps(this.marked(TextView.markdown(`md-t${index}-${r}-${i}`, head ? `**${cell}**` : cell).text_color(c.text).selectable(true)
           .on_link_click((url, cx) => this.follow(url, cx))
           // A selection in a cell stands for the table: "Copy as rich text" copies all of it.
           .on_selection_change(s => { if (s) this.sel = { block: index }; else if (this.sel?.block === index) this.sel = null; }),
-          `t${index}:${r}:${i}`) : div())));
-    if (!b.scroll) return h_flex().my(8).child(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
+          `t${index}:${r}:${i}`), i, head) : div())));
+    if (!b.scroll) return frame(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
       .child(row(b.head, -1, true)).children(b.rows.map((r, n) => row(r, n, false))));
     // A long table: its rows as plain text, one line each, in a box that scrolls; the heading row stays above. A line
     // does not wrap, so the columns get a little more than the estimate.
@@ -1034,13 +1059,13 @@ export default class MdView extends View {
       .children(cellsOf.map((cell, i) => h_flex().w(widths[i]).flex_none().px(12).items_center().min_w(0)
         .when(i < cellsOf.length - 1, el => el.border_r(1).border_color(c.border))
         .child(div().min_w(0).truncate().child(plain(cell ?? "")))));
-    return h_flex().my(8).child(v_flex().flex_none().w(width).border_t(1).border_l(1).border_r(1).border_color(c.border)
+    return frame(v_flex().flex_none().w(width).border_t(1).border_l(1).border_r(1).border_color(c.border)
       .child(row(b.head, -1, true))
       .child(div().relative().w_full().h(Math.min(TABLE_BOX, b.rows.length * TABLE_ROW))
         .child(v_virtual_list(id, b.rows.length, TABLE_ROW, n => String(n), range => b.rows.slice(range.start, range.end).map((r, k) => line(r, range.start + k)))
           .track_scroll(b.scroll).size_full())
-        .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0())))
-      .child(div().pl(10).self_end().text_size(11.5).text_color(theme().dim).child(`${b.rows.length} rows`));
+        .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0())),
+      div().pl(10).self_end().text_size(11.5).text_color(theme().dim).child(`${b.rows.length} rows`));
   }
 
   block(b, index, c) {
