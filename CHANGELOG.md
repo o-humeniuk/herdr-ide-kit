@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.13.1
+
+New:
+
+- Viewer: File history (Alt+H) shows the commits that changed the file, across renames, and what each one changed. Blame
+  (Alt+B) shows who changed each line and when. Either opens the commit in Review (#32).
+- Review: Pull request in the compare menu. Type `branch` or `target...branch`, or pick a branch; both are fetched and
+  compared without a checkout (#33).
+- Files on another machine can be edited, have go to declaration, usages and review notes, and show the marks of the agents
+  that run there. `install --hooks-only` puts only the hooks on a machine without Herdr (#47).
+- Viewer: unsaved edits are kept as a draft, and the tab's ✕ asks before it closes them (#197).
+
+Speed:
+
+- Diffs with very long lines, such as minified files, are built in time. Before, Herdr could stop them and they never
+  showed (#340).
+- A build or an install that changes thousands of files no longer holds up Files and Review (#337).
+- Review reads the diffs again after a change, but makes only those anew whose text is different (#338).
+- Files: added folders draw again only when something in them changed (#341). The sidebar asks Git only when a branch or its
+  commits moved (#324).
+- Log viewer: several MB at once are taken in parts; more than 4 MB, and the end of the log is shown (#342).
+- File history is read again for a commit, not for every save (#344).
+- Markdown preview: the outline draws only what is in sight. A table over 600 cells scrolls as plain text, one line a row,
+  without links; before, only one over 150 rows did (#343).
+- Turn hook: outside a repository the transcript is no longer read again at every turn end, and a repository whose new files
+  take Git over a minute is left alone for an hour (#345).
+
+Fixed:
+
+- Agents overview: a repository's branch and changes show again (#336).
+- Files and Review: marks no longer stay old after a very large burst of changes (#337).
+- Review: a changed line that is changed again shows in the one scroll (#338).
+- Viewer: a file that changed while the Herdr window was not the active one is read when it is again (#339).
+
 ## 1.13.0
 
 Speed:
