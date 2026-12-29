@@ -441,7 +441,9 @@ export default class FileFind extends View {
     this.input.on("submit", () => { const row = this.rows()[this.at]; if (row) this.open(row); });
     // Find in files' options (Alt+C, Alt+W, Alt+X) and text: the last search's, kept for the next opening.
     const last = MODE === "text" && !checking() ? shared("file-find.last") ?? {} : {};
-    this.cased = Boolean(last.cased); this.word = Boolean(last.word); this.regex = Boolean(last.regex);
+    // `own` is what is kept: the person's options, without the ones a search handed over is run with.
+    this.own = { cased: Boolean(last.cased), word: Boolean(last.word), regex: Boolean(last.regex) };
+    Object.assign(this, this.own);
     // A search handed over by the viewer (go to declaration, find usages): { mode, query, from, scope, word, at },
     // taken once while fresh. `word`: whole words only.
     const start = shared("file-find.start");
@@ -451,9 +453,10 @@ export default class FileFind extends View {
       if (start.scope) this.scope = { kind: start.scope };
       // A folder from the Files panel's menu: searched alone.
       if (start.folder) this.scope = { kind: "folder", path: slash(start.folder), on: this.where.on };
-      this.query = start.query ?? ""; this.word = Boolean(start.word);
-      // A name handed over matches its case when it has capitals, and as plain text.
-      if (MODE === "text") { this.cased = this.query !== this.query.toLowerCase(); this.regex = false; }
+      this.query = start.query ?? "";
+      // A name handed over matches its case when it has capitals, and as plain text. With no name ("Find in files here")
+      // the person types it, and their own options hold.
+      if (this.query) { this.word = Boolean(start.word); this.cased = this.query !== this.query.toLowerCase(); this.regex = false; }
       this.input.set_value(this.query);
     } else if (MODE === "text" && !checking()) {
       // The last search, selected, so that typing replaces it; the viewer in front may hand over its selection instead.
@@ -720,7 +723,7 @@ export default class FileFind extends View {
         }
       }
       this.searching = false; this.searched = key; this.took = Date.now() - began;
-      setShared("file-find.last", { query: q, cased: this.cased, word: this.word, regex: this.regex });
+      setShared("file-find.last", { query: q, ...this.own });
       show();
     });
   }
@@ -807,7 +810,7 @@ export default class FileFind extends View {
   }
 
   toggle(name, cx) {
-    this[name] = !this[name];
+    this.own[name] = this[name] = !this[name];
     this.input.focus();
     this.search(cx);
   }
@@ -823,7 +826,7 @@ export default class FileFind extends View {
       if (!got || got.at < asked) continue;
       if (got.text && this.input.value() === offered) {
         this.offer(got.text);
-        if (this.regex) this.regex = false; // a selection is meant as it is written
+        if (this.regex) this.regex = this.own.regex = false; // a selection is meant as it is written
         this.search(cx);
       }
       return;
@@ -876,26 +879,28 @@ export default class FileFind extends View {
   textRow(r, i, t) {
     const q = this.query.trim().toLowerCase(), at = q ? r.text.toLowerCase().indexOf(q) : -1;
     const parts = at < 0 ? [[r.text, false]] : [[r.text.slice(0, at), false], [r.text.slice(at, at + q.length), true], [r.text.slice(at + q.length), false]];
+    const dim = i === this.at ? t.muted : t.dim; // readable on the selected row too
     // A space at the edge of a piece would be dropped: keep it as a no-break space.
     const piece = ([text, on]) => { const el = div().flex_none().child(text.replace(/ /g, "\u00a0")); return on ? el.font_bold().text_color(t.accent) : el; };
     return h_flex().id(`ff-${i}`).h(ROW).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
-      .when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).on_click(() => this.open(r))
+      .when(i === this.at, el => el.bg(t.selected)).when(i !== this.at, el => el.hover(s => s.bg(t.hover))).on_click(() => this.open(r))
       .child(this.icon(r.e.name, t))
-      .child(h_flex().flex_none().max_w(260).overflow_hidden().child(div().flex_none().text_color(t.foreground).child(r.e.name)).child(div().flex_none().text_color(t.dim).child(`:${r.line}`)))
+      .child(h_flex().flex_none().max_w(260).overflow_hidden().child(div().flex_none().text_color(t.foreground).child(r.e.name)).child(div().flex_none().text_color(dim).child(`:${r.line}`)))
       .child(h_flex().flex_1().min_w(0).overflow_hidden().text_size(12).text_color(t.muted).children(parts.filter(p => p[0]).map(piece)))
-      .child(div().flex_none().max_w(210).truncate().text_size(11).text_color(t.dim).child(r.e.dir));
+      .child(div().flex_none().max_w(210).truncate().text_size(11).text_color(dim).child(r.e.dir));
   }
 
   row(r, i, t) {
     if (MODE === "text") return this.textRow(r, i, t);
+    const dim = i === this.at ? t.muted : t.dim;
     return h_flex().id(`ff-${i}`).h(ROW).flex_none().px(8).gap(8).items_center().rounded(7).cursor_pointer()
-      .when(i === this.at, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).on_click(() => this.open(r))
+      .when(i === this.at, el => el.bg(t.selected)).when(i !== this.at, el => el.hover(s => s.bg(t.hover))).on_click(() => this.open(r))
       // The first file from outside this space's folders: a line above it.
       .when(Boolean(r.first) && !this.query.trim(), el => el.border_t(1).border_color(t.border))
       .child(this.icon(r.e.name, t))
       .child(this.name(r, t))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(r.e.dir))
-      .when(!!r.note, el => el.child(div().flex_none().text_size(10.5).text_color(r.note === "new" ? t.accent : r.note === "edited" ? t.ansi4 : t.dim).child(r.note)));
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(dim).child(r.e.dir))
+      .when(!!r.note, el => el.child(div().flex_none().text_size(10.5).text_color(r.note === "new" ? t.accent : r.note === "edited" ? t.ansi4 : dim).child(r.note)));
   }
 
   // The panel that slides in from the right: a filter box and the folders, the searched one marked. A folder shows
@@ -903,14 +908,14 @@ export default class FileFind extends View {
   repoPanel(t) {
     const rows = this.repoRows(), now = this.scope.path?.toLowerCase() ?? null;
     const line = (r, i) => {
-      const name = lastPart(r.top), on = now ? r.top.toLowerCase() === now : false;
+      const dim = i === this.repoAt ? t.muted : t.dim, name = lastPart(r.top), on = now ? r.top.toLowerCase() === now : false;
       const folder = r.folder ? r.top.slice(0, -name.length - 1) : r.label.slice(0, -name.length).replace(/\/$/, "");
       return h_flex().id(`ff-repo-${i}`).h(ROW).flex_none().px(8).gap(7).items_center().rounded(7).cursor_pointer()
-        .when(i === this.repoAt, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).on_click((_e, cx) => this.choose(r, cx))
+        .when(i === this.repoAt, el => el.bg(t.selected)).when(i !== this.repoAt, el => el.hover(s => s.bg(t.hover))).on_click((_e, cx) => this.choose(r, cx))
         .child(svg("mods/claude-files/folder.svg").size(14).flex_none().text_color(on ? t.accent : t.muted))
         .child(div().flex_none().max_w(170).truncate().text_color(on ? t.accent : t.foreground).child(name))
-        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(folder))
-        .when(!r.folder || r.repo, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child("repo")));
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(dim).child(folder))
+        .when(!r.folder || r.repo, el => el.child(div().flex_none().text_size(10.5).text_color(dim).child("repo")));
     };
     // The width moves natively between 0 and PANEL; what is inside keeps its width and is cut off meanwhile.
     return div().id("ff-repos").h_full().flex_none().overflow_hidden().w(this.picking ? PANEL : 0).transition("width", { duration: 170, easing: "ease-out" })
@@ -923,6 +928,14 @@ export default class FileFind extends View {
         .child(div().flex_none().px(8).text_size(11).text_color(t.dim).child(`${rows.length} folder${rows.length === 1 ? "" : "s"} · Enter chooses · Esc back`)));
   }
 
+  // Nothing found with an option on: which ones, and the keys that turn them off. It stays while the next text is looked for.
+  narrowed() {
+    if (MODE !== "text" || !this.searched || this.hits.length) return "";
+    const on = [this.cased && "Match case (Alt+C)", this.word && "Words (Alt+W)", this.regex && "Regex (Alt+X)"].filter(Boolean);
+    if (!on.length) return "";
+    return on.length === 1 ? `${on[0]} is on: turn it off to find more` : `${on.slice(0, -1).join(", ")} and ${on[on.length - 1]} are on: turn them off to find more`;
+  }
+
   render() {
     const t = theme(), rows = this.rows(), typed = !!this.query.trim(), kind = this.picking ? "pick" : this.scope.kind;
     const more = (this.folders ?? 1) - 1;
@@ -933,7 +946,7 @@ export default class FileFind extends View {
       : `Nothing in ${lastPart(top)} · Tab: all folders${parent && !/^[a-z]:$/i.test(parent) ? ` · Alt+↑: ${lastPart(parent) || "/"}` : ""}`;
     const count = rows.length ? (this.total > rows.length ? `first ${rows.length} of ${this.total}${this.more ? "+" : ""}` : `${this.total} found`) : nothing;
     const note = this.state || (MODE === "text"
-      ? this.query.trim().length < 3 ? (typed ? "Type 3 letters or more" : `Text in ${place}`) : (this.bad ? "Not a valid regular expression" : [this.cased && "Match case", this.word && "Words", this.regex && "Regex", ""].filter(s => s !== false).join(" · ") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`)))
+      ? this.query.trim().length < 3 ? (typed ? "Type 3 letters or more" : `Text in ${place}`) : (this.bad ? "Not a valid regular expression · Alt+X: plain text" : [this.cased && "Match case", this.word && "Words", this.regex && "Regex", ""].filter(s => s !== false).join(" · ") + (this.searching ? (rows.length ? `${count} · still searching…` : "Searching…") : count + (this.took === null ? "" : ` · ${this.took} ms`)))
       : typed
         ? this.searching ? "Searching…" : count + (this.took === null ? "" : ` · ${this.took} ms`)
         : MODE === "recent" ? `${this.recent.length} recent files${this.others ? ` · ${this.others} from other folders, under the line` : ""}`
@@ -978,7 +991,7 @@ export default class FileFind extends View {
           .when(MODE === "file" && !typed && rows.length > 0, el => el.child(div().flex_none().px(4).text_size(11).text_color(t.dim).child("Recently opened and written files")))
           .when(rows.length > 0, el => el.child(v_flex().id("ff-list").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll)
             .children(rows.map((r, i) => this.row(r, i, t)))))
-          .when(rows.length === 0, el => el.child(div().flex_1())))
+          .when(rows.length === 0, el => el.child(h_flex().flex_1().min_w(0).items_center().justify_center().text_size(12.5).text_color(t.muted).child(this.narrowed()))))
         .child(this.repoPanel(t)))
       .child(h_flex().flex_none().px(4).gap(10).items_center().text_size(11).text_color(t.dim)
         .child(div().flex_1().min_w(0).truncate().child(note))

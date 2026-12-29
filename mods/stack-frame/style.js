@@ -7,9 +7,10 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme as herdr, settings, fonts, checking } from "herdr";
 
 // The text is a step quieter than Pulse's own (f2f3f5), which was too bright for whole pages of it.
-const DARK = { bg: "#111214", panel: "#191b1e", hover: "#2b2e33", edge: "#303337", fg: "#d5d8dd", sub: "#a8adb6", dim: "#7f858f",
+// `selected` is the accent at a fifth over the panel: the row Enter acts on, told from `hover`, the row under the mouse.
+const DARK = { bg: "#111214", panel: "#191b1e", hover: "#2b2e33", selected: "#2a4039", edge: "#303337", fg: "#d5d8dd", sub: "#a8adb6", dim: "#7f858f",
   green: "#70d5a3", orange: "#ffb66b", red: "#ff8386", soft: "#202327", ink: "#111214" };
-const LIGHT = { bg: "#f5f6f8", panel: "#ffffff", hover: "#e5e9ed", edge: "#dce0e5", fg: "#1c2026", sub: "#5e6672", dim: "#717985",
+const LIGHT = { bg: "#f5f6f8", panel: "#ffffff", hover: "#e5e9ed", selected: "#cfe3da", edge: "#dce0e5", fg: "#1c2026", sub: "#5e6672", dim: "#717985",
   green: "#117448", orange: "#995400", red: "#c02f3c", soft: "#f1f3f5", ink: "#ffffff" };
 
 // The fonts where the machine has them, else the app's own.
@@ -24,7 +25,7 @@ function family(name) {
 export function theme() {
   const c = settings()?.dark === false ? LIGHT : DARK;
   return { ...herdr(), background: c.bg, surface: c.panel, canvas: c.bg, popover: c.bg, raised: c.panel, panel: c.panel, soft: c.soft,
-    hover: c.hover, selected: c.hover, border: c.edge, input: c.edge, foreground: c.fg, muted: c.sub, dim: c.dim,
+    hover: c.hover, selected: c.selected, border: c.edge, input: c.edge, foreground: c.fg, muted: c.sub, dim: c.dim,
     accent: c.green, accent_foreground: c.ink, working: c.orange, blocked: c.red, done: c.green, idle: c.sub,
     ui: family("Segoe UI"), num: family("Consolas") };
 }

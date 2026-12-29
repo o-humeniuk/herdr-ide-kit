@@ -930,7 +930,7 @@ export default class Files extends View {
     if (item.show) {
       const picked = this.picked === item.key, cursor = picked && this.handle.is_focused(), name = slashes(this.root ?? "").split("/").pop() || this.root;
       return div().h(28).px(6).child(h_flex().id("show-main").size_full().pl(8).pr(8).items_center().rounded(7).cursor_pointer().text_size(12).text_color(t.dim)
-        .hover(s => s.bg(t.hover).text_color(t.foreground)).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
+        .when(!picked, el => el.hover(s => s.bg(t.hover).text_color(t.foreground))).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
         .child(div().flex_1().min_w(0).truncate().child(`Show ${name} again`)));
     }
     if (item.note) return h_flex().h(28).pl(40).pr(12).items_center().text_size(12).text_color(t.dim).child(div().min_w(0).truncate().child(item.note));
@@ -942,16 +942,16 @@ export default class Files extends View {
       const root = tree.root, base = norm(root), name = slashes(root).split("/").pop() || root, repo = tree.repo;
       const inside = item.shut ? [...this.recent].filter(([k]) => k.startsWith(base + "/")).map(([, v]) => v) : [];
       const dot = inside.some(v => !v.edit) ? t.accent : inside.length ? t.ansi4 : null;
-      return div().h(repo === undefined ? 40 : ROOT_H).px(6).child(h_flex().id(`root-${root}`).size_full().pl(8).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
+      return div().h(repo === undefined ? 40 : ROOT_H).px(6).child(h_flex().id(`root-${root}`).size_full().pl(8).pr(8).gap(7).items_center().rounded(7).cursor_pointer().when(!picked, el => el.hover(s => s.bg(t.hover))).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
         .child(svg(`mods/claude-files/chevron-${item.shut ? "right" : "down"}.svg`).size(12).flex_none().text_color(t.dim))
         .child(svg("mods/claude-files/folder.svg").size(15).flex_none().text_color(repo ? t.accent : t.muted))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().font_semibold().child(name))
-          .child(div().truncate().text_size(10.5).text_color(t.dim).child(`${tree.main && this.on ? `${this.on}: ` : ""}${slashes(root)}`))
+          .child(div().truncate().text_size(10.5).text_color(picked ? t.muted : t.dim).child(`${tree.main && this.on ? `${this.on}: ` : ""}${slashes(root)}`))
           .when(Boolean(repo), el => el.child(h_flex().min_w(0).gap(3).items_center().text_size(10.5).text_color(t.ansi2)
             .child(svg("mods/workspace-chrome/git-branch.svg").size(11).flex_none().text_color(t.ansi2))
             .child(div().flex_1().min_w(0).truncate().child(rootChanges(repo, tree, base)))))
-          .when(repo === null, el => el.child(div().truncate().text_size(10.5).text_color(t.dim).child("no git"))))
+          .when(repo === null, el => el.child(div().truncate().text_size(10.5).text_color(picked ? t.muted : t.dim).child("no git"))))
         .when(Boolean(dot), el => el.child(div().flex_none().text_size(9).text_color(dot).child("●"))));
     }
     // Claude Code's work: a new file stands out, a changed one gets a quieter mark, a closed folder shows what it holds.
@@ -963,7 +963,7 @@ export default class Files extends View {
     const dot = fresh || inside.some(v => !v.edit) ? t.accent : edited || inside.length ? t.ansi4 : null;
     // A folder holding git changes is named in the changed colour; a closed one also says how many files.
     const changed = entry.dir ? changedIn(tree.marks).get(abs) ?? 0 : 0;
-    return div().h(28).px(6).child(h_flex().id(`file-${item.key}`).size_full().pl(8 + item.depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
+    return div().h(28).px(6).child(h_flex().id(`file-${item.key}`).size_full().pl(8 + item.depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().when(!picked, el => el.hover(s => s.bg(t.hover))).when(picked, el => el.bg(t.selected)).when(cursor, el => el.border_1().border_color(t.accent))
       .child(entry.dir ? svg(`mods/claude-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(this.icon(entry, path, t))
       .child(div().flex_1().min_w(0).truncate().when(changed > 0, el => el.text_color(t.blocked)).when(fresh, el => el.text_color(t.accent).font_semibold()).when(edited, el => el.text_color(t.ansi4)).child(entry.name))
