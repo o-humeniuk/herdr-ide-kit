@@ -447,6 +447,10 @@ export default class History extends View {
     const k = (e.key ?? "").toLowerCase(), m = e.modifiers ?? {}, ctrl = m.control || m.platform;
     const c = this.shown()[this.at];
     if (k === "f" && ctrl) { this.filter.focus(); return; }
+    if ((k === "e" || k === "f4") && ctrl && !m.shift && !m.alt) {
+      if (k === "e") run("mod.open", { name: "recent-files" }); else this.closeTab();
+      cx.stop_propagation(); return;
+    }
     if (k === "escape") {
       if (this.choosing) { this.choosing = false; cx.notify(); return; }
       if (this.filter.value()) this.filter.set_value("");
@@ -464,6 +468,12 @@ export default class History extends View {
     else if (k === "end") this.move(this.shown().length - 1, cx);
     else if (k === "enter" || k === "f4") this.review(c);
     else if (k === "c" && ctrl) this.copy(c, cx);
+  }
+
+  // Ctrl+F4, as in the viewer: only when the tab holds nothing but this.
+  closeTab() {
+    const tab = focused()?.tab, inTab = panes().filter(p => p.tab === tab);
+    if (tab && inTab.length && inTab.every(p => p.mod === "history" && !p.terminal)) run("tab.close", { id: tab });
   }
 
   button(id, label, t, onClick, on = false, title = null) {
@@ -487,9 +497,9 @@ export default class History extends View {
       .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(c.by ? "✦" : ""))
       .child(div().w(58).flex_none().text_size(11.5).text_color(picked ? t.foreground : t.dim).child(short(c.hash)))
       .children(refs.map(r => this.pill(r, t)))
-      .when(c.refs.length > many, el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`+${c.refs.length - many}`)))
+      .when(c.refs.length > many, el => el.child(div().flex_none().text_size(10.5).text_color(picked ? t.muted : t.dim).child(`+${c.refs.length - many}`)))
       .child(div().flex_1().min_w(0).truncate().text_color(merge ? t.muted : t.foreground).child(c.subject))
-      .when(!listW || listW >= AUTHOR_W, el => el.child(div().w(110).flex_none().truncate().text_size(11.5).text_color(t.dim).child(c.author)))
+      .when(!listW || listW >= AUTHOR_W, el => el.child(div().w(110).flex_none().truncate().text_size(11.5).text_color(picked ? t.muted : t.dim).child(c.author)))
       .child(div().w(80).flex_none().truncate().text_size(11.5).text_color(picked ? t.foreground : t.dim).text_right().child(ago(c.at)));
   }
 
@@ -524,7 +534,7 @@ export default class History extends View {
     const c = this.shown()[this.at], d = c ? this.details.get(c.hash) : null;
     const panel = side ? v_flex().w(DETAILS).flex_none().min_h(0).border_l(1).border_color(t.border)
       : v_flex().h(260).flex_none().min_h(0).border_t(1).border_color(t.border);
-    if (!c) return panel.child(div().p(12).text_size(12.5).text_color(t.dim).child(this.rows.length ? "Pick a commit · ↑↓ move · Enter Review · Ctrl+C copy hash · Ctrl+F filter" : ""));
+    if (!c) return panel.child(div().p(12).text_size(12.5).text_color(t.dim).child(this.rows.length ? "Pick a commit · ↑↓ move · Enter Review · Ctrl+C copy hash · Ctrl+F filter · Ctrl+E recent files · Ctrl+F4 close" : ""));
     const letter = { A: t.ansi2, D: t.ansi1, R: t.ansi4, C: t.ansi4 };
     const body = (d?.body ?? "").split(/\n\s*\n/).slice(1).join("\n\n").trim();
     const files = d?.files ?? [];
@@ -570,7 +580,7 @@ export default class History extends View {
     const header = h_flex().min_h(40).flex_none().flex_wrap().px(12).py(4).gap(6).items_center().border_b(1).border_color(t.border)
       .child(choice
         ? h_flex().id("history-repos").flex_none().px(6).h(26).rounded(6).gap(4).items_center().cursor_pointer().font_semibold()
-          .when(this.choosing, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
+          .when(this.choosing, el => el.bg(t.selected)).when(!this.choosing, el => el.hover(s => s.bg(t.hover)))
           .tooltip("Another repository of this space: its folder, the agent's, or one added in the Files panel")
           .on_click((_e, cx) => { this.choosing = !this.choosing; if (this.choosing) this.findRepos(cx); cx.notify(); })
           .child(repo ? `History · ${repo}` : "History").child(div().text_color(t.dim).child("▾"))
@@ -590,7 +600,7 @@ export default class History extends View {
       .child(div().flex_none().text_size(11.5).text_color(t.dim).child(!count ? "" : filtering ? `${this.shown().length} of ${count}` : `${count} commits`))
       .child(this.button("history-refresh", this.loading ? "Reading…" : "Refresh", t, (_e, cx) => this.reload(cx), false, "Read the history again (F5)"));
     const chooser = v_flex().flex_none().px(12).py(4).gap(2).border_b(1).border_color(t.border)
-      .children(this.repos.map((r, i) => h_flex().id(`history-repo-${i}`).h(24).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover(s => s.bg(t.hover))
+      .children(this.repos.map((r, i) => h_flex().id(`history-repo-${i}`).h(24).px(8).gap(8).items_center().rounded(6).cursor_pointer().when(r !== this.root, el => el.hover(s => s.bg(t.hover)))
         .when(r === this.root, el => el.bg(t.selected))
         .on_click((_e, cx) => { this.choosing = false; if (r !== this.root || this.path) this.open(r, cx); cx.notify(); })
         .child(div().flex_none().text_size(12.5).child(r.split("/").pop())).child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(r))));

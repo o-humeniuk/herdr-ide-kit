@@ -8,7 +8,7 @@ import { theme, page as pageOf, card as cardOf, pill, num, guard } from "./style
 import { agentPane, sendToAgent, reference, openFile, paneName, navGo, agentKind, agentWord, AGENT } from "./open.js";
 import { homeOf, repoState, repoTop, watching } from "./repo.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, addedFile, newLine, palette, row } from "./diff.js";
-import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes } from "./notes.js";
+import { notesKey, loadNotes, updateNotes, noteChanged, newId, notesBlock, quoteOf, followNotes, tipName } from "./notes.js";
 
 // Reads that write nothing under .git and start no fsmonitor daemon.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false"];
@@ -48,6 +48,8 @@ const CODE = /\.(java|kt|kts|scala|groovy|js|mjs|cjs|jsx|ts|tsx|py|go|rb|php|cs|
 // What an empty base field means, shown in it.
 const EMPTY = { branch: "empty: origin/HEAD", last: "how many? empty: 1", commit: "empty: HEAD", pr: "branch, or target...branch", local: "", turn: "", session: "" };
 const STATUS = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "copied", T: "type changed", "?": "new, not in git" };
+// Viewed marks kept over all branches, the oldest given up first, and contents kept per file.
+const MARKS = 3000, CONTENTS = 5;
 const zero = sha => /^0+$/.test(sha ?? "");
 const clock = ms => new Date(ms).toTimeString().slice(0, 5);
 // A time today as 14:02, on another day with its date.
@@ -175,7 +177,8 @@ export default class Review extends View {
     this.current = null; this.view = null; this.diffNote = ""; this.sel = null; this.shift = false;
     this.notes = []; this.notesAt = 0; this.editing = null; this.noting = false; this.typing = false;
     this.listScroll = VirtualListScrollHandle.new(); this.diffScroll = VirtualListScrollHandle.new();
-    this.filter = InputState.new({ placeholder: "Filter paths" });
+    this.drafts = new Map(); // notes typed and left with Esc, by what they are on
+    this.filter = InputState.new({ placeholder: "Filter paths (Ctrl+F)" });
     this.filter.on("change", (_e, cx) => { this.group(); cx.notify(); });
     // One field per mode, so that each can say what it takes: a field's placeholder is fixed when it is made.
     this.baseInputs = {};
@@ -447,6 +450,7 @@ export default class Review extends View {
           if (!rested && last.range.length === 1) {
             // A changed line changed again leaves the status and the counts as they were: the diffs are asked again.
             this.streamTag++;
+            await this.checkViewed(this.files); this.streamVer++;
             if (this.current && !this.stream()) this.load(this.current, cx, { keep: true });
           }
           last.started = state.started; last.ref = ref; last.refRun = refRun;
@@ -565,31 +569,51 @@ export default class Review extends View {
     return out;
   }
 
+  // Every comparison of the branch shares the marks: one for another comparison's content stays, and does not show.
   async checkViewed(files) {
-    const key = this.key(), viewed = this.store.viewed[key];
+    const viewed = this.store.viewed[this.key()];
     if (!viewed) return;
     const marked = files.filter(f => viewed[f.path]), now = await this.sigs(marked);
-    for (const path of Object.keys(viewed)) if (!files.some(f => f.path === path) || viewed[path] !== now[path]) delete viewed[path];
-    for (const f of files) f.viewed = Boolean(viewed[f.path]);
+    for (const f of files) f.viewed = Boolean(viewed[f.path] && now[f.path] && viewed[f.path].split(" ").includes(now[f.path]));
+  }
+
+  // The contents of a file looked at, newest last, under its path: "sha sha". Kept bounded, see MARKS.
+  keepMark(key, path, sig, on) {
+    const all = this.store.viewed, marks = all[key] ?? {}, had = (marks[path] ?? "").split(" ").filter(x => x && x !== sig);
+    // Set anew, so that the branch and the file marked last come last.
+    delete all[key]; delete marks[path];
+    if (on && sig) had.push(sig);
+    if (had.length) marks[path] = had.slice(-CONTENTS).join(" ");
+    if (Object.keys(marks).length) all[key] = marks;
+    let over = Object.values(all).reduce((n, m) => n + Object.keys(m).length, 0) - MARKS;
+    for (const k of Object.keys(all)) {
+      for (const p of Object.keys(all[k])) { if (over <= 0) break; delete all[k][p]; over--; }
+      if (!Object.keys(all[k]).length) delete all[k];
+    }
     this.save();
   }
 
-  toggleViewed(file, cx) {
+  // `goOn` (the V key): a file marked viewed gives way to the next one that is not.
+  toggleViewed(file, cx, goOn = false) {
     if (!file) return;
-    const key = this.key();
+    const key = this.key(), on = file.viewed = !file.viewed;
     cx.spawn(async cx => {
-      const viewed = (this.store.viewed[key] ??= {});
-      if (file.viewed) delete viewed[file.path];
-      else viewed[file.path] = (await this.sigs([file]))[file.path];
-      file.viewed = !file.viewed;
-      this.save();
-      if (this.stream()) {
-        this.folded.delete(file.path); this.streamVer++;
-        const at = this.streamItems().starts.get(file.path);
-        if (file.viewed && at !== undefined) this.streamScrollTo(at);
-      }
-      cx.notify();
+      this.keepMark(key, file.path, (await this.sigs([file]))[file.path], on);
+      // The list was read meanwhile, without this mark.
+      const now = this.files.find(f => f.path === file.path);
+      if (now && Boolean(now.viewed) !== on) { now.viewed = on; this.streamVer++; cx.notify(); }
     });
+    if (this.stream()) { this.folded.delete(file.path); this.streamVer++; }
+    const shown = this.rows.filter(r => r.file).map(r => r.file), at = shown.indexOf(file);
+    const next = goOn && on ? [...shown.slice(at + 1), ...shown.slice(0, Math.max(0, at))].find(f => !f.viewed) : null;
+    if (this.stream()) {
+      const to = this.streamItems().starts.get((next ?? file).path);
+      if (on && to !== undefined) { if (next) this.streamLand(to, cx); else this.streamScrollTo(to); }
+    } else if (next) {
+      this.load(next, cx);
+      this.listScroll.scroll_to_item(this.rows.findIndex(r => r.file === next));
+    }
+    cx.notify();
   }
 
   // The list: a heading per folder, then its files, filtered by path.
@@ -615,7 +639,7 @@ export default class Review extends View {
     if (!keep) { this.sel = null; this.view = null; }
     const before = this.diffNote;
     this.current = file; this.diffNote = "Loading…";
-    const range = this.range, root = this.root, on = this.on, o = this.opts();
+    const range = this.range, root = this.root, on = this.on, o = this.opts(), tip = this.tipOf(file);
     // What the diff on show was built from: when a refresh reads the same again, the built view stands.
     const sig = [file.path, file.old, file.fresh, range?.join(".."), JSON.stringify(o)].join("|");
     let got = null;
@@ -646,6 +670,7 @@ export default class Review extends View {
         }
       } catch (e) { note = String(e?.message ?? e); }
       if (this.current !== file) return;
+      if (view) view.tip = tip;
       this.view = view; this.diffNote = note;
       this.built = view ? { sig, out: got, view } : null;
       const rows = this.diffRows();
@@ -665,6 +690,13 @@ export default class Review extends View {
     const mark = this.stepped = { view: this.view, split: this.opts().split, row, top: null };
     await cx.sleep(80);
     if (this.stepped === mark) mark.top = Math.round(this.diffScroll.offset().y / ROW);
+  }
+
+  // Whose lines a file's diff shows on its new side: a commit or a session's saved work tree, with the file's content
+  // there; null for the file on disk. Kept on the built diff, for the list may move on while it is still on show.
+  tipOf(file) {
+    const tip = (file.range ?? this.range)?.[1];
+    return tip ? { sha: tip, tree: this.scope?.mode === "session", sig: file.sig } : null;
   }
 
   diffRows() { return this.view ? (this.opts().split ? this.view.split : this.view.unified) : []; }
@@ -704,17 +736,19 @@ export default class Review extends View {
     this.handle.focus();
     if (this.shift && this.sel) this.sel = { a: this.sel.a, b: index };
     else this.sel = { a: index, b: index };
-    cx.notify();
+    this.aimNote(); cx.notify();
   }
 
   moveSel(dir, extend, cx) {
+    // A file F7 or V went to before its diff was read.
+    if (this.stream() && this.current && !this.view) this.view = this.streamDiffs.get(this.current.path)?.view ?? null;
     const rows = this.diffRows();
     if (!rows.length) return;
     if (this.stream()) return this.streamMove(rows, dir, extend, cx);
     const at = Math.max(0, Math.min(rows.length - 1, (this.sel?.b ?? -1) + dir));
     this.sel = extend && this.sel ? { a: this.sel.a, b: at } : { a: at, b: at };
     this.diffScroll.scroll_to_item(at);
-    cx.notify();
+    this.aimNote(); cx.notify();
   }
 
   // ---- Notes ----
@@ -739,33 +773,70 @@ export default class Review extends View {
     this.notesFor = key; this.notesAt = noteChanged() || Date.now();
   }
 
-  startNote(cx, note = null) {
-    if (note) { this.editing = note.id; this.noteInput.set_value(note.text); }
-    else {
-      if (!this.current || !this.selectedLines()) { this.note("Select lines in the diff first: click a line, Shift+click the last", cx); return; }
-      this.editing = null; this.noteInput.set_value("");
-    }
-    this.noting = true; this.noteInput.focus(); cx.notify();
+  // What a note on the selected lines is about, taken when it is begun: the list can be read again while it is typed.
+  // Null with no lines selected in the diff on show.
+  noteTarget() {
+    const lines = this.selectedLines(), f = this.current;
+    if (!f || !lines || (this.stream() && this.streamDiffs.get(f.path)?.view !== this.view)) return null;
+    const tip = this.view.tip ?? null, key = this.key();
+    return { key, path: f.path, ...lines, tip, cwd: f.root ?? this.root, rel: f.rel ?? f.path, quote: tip ? this.quoteShown() : undefined,
+      id: [key, f.path, lines.from, lines.to, tip?.sha].join("|") };
   }
 
-  stopNote(cx) { this.noting = false; this.editing = null; this.handle.focus(); cx.notify(); }
+  // The selected lines as the diff shows them: those of its new side, or the removed ones when it has none there.
+  quoteShown() {
+    const rows = this.diffRows().slice(Math.min(this.sel.a, this.sel.b), Math.max(this.sel.a, this.sel.b) + 1);
+    const lines = rows.flatMap(r => r.kind === "@" ? ["…"] : (r.right ?? r).n != null ? [(r.right ?? r).text] : []);
+    const text = lines.some(l => l !== "…") ? lines : rows.map(r => r.left ?? r).filter(s => s.kind === "-").map(s => `-${s.text}`);
+    return quoteOf(text.join("\n"), 1, text.length);
+  }
+
+  // Another selection while the bar is open: the note goes on it.
+  aimNote() { if (this.noting && !this.editing) this.noting = this.noteTarget() ?? this.noting; }
+
+  startNote(cx, note = null) {
+    const to = note ? { key: this.key(), id: note.id } : this.noteTarget();
+    if (!to) { this.note("Select lines in the diff first: click a line, Shift+click the last", cx); return; }
+    this.keepDraft();
+    this.noting = to; this.editing = note?.id ?? null;
+    this.noteInput.set_value(this.drafts.get(to.id) ?? note?.text ?? "");
+    this.noteInput.focus(); cx.notify();
+  }
+
+  // What is typed in the bar, for the next note on the same lines (or the next edit of the same note).
+  keepDraft() {
+    if (!this.noting) return;
+    const text = this.noteInput.value();
+    if (text.trim()) this.drafts.set(this.noting.id, text); else this.drafts.delete(this.noting.id);
+  }
+
+  // Esc keeps what was typed; Cancel drops it.
+  stopNote(cx, drop = false) {
+    this.keepDraft();
+    if (drop && this.noting) this.drafts.delete(this.noting.id);
+    this.noting = null; this.editing = null; this.handle.focus(); cx.notify();
+  }
 
   saveNote(cx) {
-    const text = this.noteInput.value().trim(), key = this.key();
-    if (!key) return;
-    const editing = this.editing, lines = editing ? null : this.selectedLines(), path = this.current?.path;
-    if (!text) { this.stopNote(cx); return; }
-    if (!editing && (!lines || !path)) return;
+    const text = this.noteInput.value().trim(), to = this.noting, editing = this.editing, on = this.on;
+    if (!to?.key) return;
+    const { key, path, from, to: last } = to;
     this.stopNote(cx);
-    const root = this.root, on = this.on;
+    if (!text) return;
     cx.spawn(async cx => {
-      const quote = editing ? undefined : quoteOf(await readTextFile(this.absOfPath(path), { on }).catch(() => null), lines.from, lines.to);
+      let tip = to.tip, quote = to.quote;
+      // A session's last saved work tree is mostly the files as they still are: then the note is on the file, and moves with it.
+      if (tip?.tree) {
+        const r = await this.gitIn(to.cwd, ["hash-object", "--", to.rel]);
+        if (r.code === 0 && r.stdout.trim() === tip.sig) tip = null;
+      }
+      if (!editing && !tip) quote = quoteOf(await readTextFile(`${to.cwd}/${to.rel}`, { on }).catch(() => null), from, last);
       try {
         this.notes = await updateNotes(key, list => editing
           ? list.map(n => n.id === editing ? { ...n, text } : n)
-          : [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now(), quote }]);
-        this.notesAt = noteChanged();
-        this.note(editing ? "Note changed" : `Note added on ${path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}`, cx);
+          : [...list, { id: newId(), path, from, to: last, text, at: Date.now(), quote, ...(tip ? { tip: tip.sha, tree: tip.tree || undefined } : {}) }]);
+        this.notesAt = noteChanged(); this.drafts.delete(to.id);
+        this.note(editing ? "Note changed" : `Note added on ${path.split("/").pop()}:${from}${last > from ? `-${last}` : ""}`, cx);
       } catch (e) { this.note(String(e?.message ?? e), cx); }
       cx.notify();
     });
@@ -786,6 +857,11 @@ export default class Review extends View {
 
   showNote(n, cx) {
     const file = this.files.find(f => f.path === n.path);
+    // A note on a commit's lines, and another comparison on show: its line numbers say nothing here.
+    if (n.tip && !(file && this.tipOf(file)?.sha === n.tip)) {
+      if (file) this.pick(file.path, cx);
+      this.note(`This note is on ${tipName(n)}, not on show here`, cx); return;
+    }
     if (!file) { openFile(this.absOfPath(n.path), null, n.from); return; }
     if (this.stream()) return this.streamNote(file, n, cx);
     const show = () => {
@@ -842,20 +918,33 @@ export default class Review extends View {
 
   key_(e, cx) {
     const k = (e.key ?? "").toLowerCase(), m = e.modifiers ?? {}, ctrl = m.control || m.platform;
+    if (ctrl && !m.shift && !m.alt && (k === "f" || k === "e" || k === "f4")) {
+      if (k === "f") { if (this.root) { if (this.page() !== "changes") this.setPage("changes", cx); this.filter.focus(); cx.notify(); } }
+      else if (k === "e") run("mod.open", { name: "recent-files" });
+      else if (this.noting && this.noteInput.value().trim()) this.note("A note is not saved: Enter saves it, Esc puts it aside", cx);
+      else this.closeTab();
+      cx.stop_propagation(); return;
+    }
     if (this.typing) { if (k === "escape") { if (this.noting) this.stopNote(cx); else this.handle.focus(); cx.stop_propagation(); } return; }
     if (k === "f7") this.step(m.shift ? -1 : 1, cx);
     else if (k === "down" || k === "up") this.moveSel(k === "down" ? 1 : -1, m.shift, cx);
     else if (k === "n" && !ctrl) this.startNote(cx);
-    else if (k === "v" && !ctrl) this.toggleViewed(this.stream() ? this.streamFile() : this.current, cx);
+    else if (k === "v" && !ctrl) this.toggleViewed(this.stream() ? this.streamFile() : this.current, cx, true);
     else if (k === "s" && !ctrl) this.toggleSplit(cx);
     else if (k === "w" && !ctrl) this.toggleSpace(cx);
     else if ((k === "enter" || k === "f4") && !ctrl) this.openInViewer();
-    else if (k === "e" && ctrl && !m.shift && !m.alt) run("mod.open", { name: "recent-files" });
     else if ((k === "left" || k === "right") && ctrl && m.alt) { if (!navGo(k === "left" ? -1 : 1)) this.note(k === "left" ? "No place to go back to" : "No place to go forward to", cx); }
+    else if (k === "escape" && this.noting) this.stopNote(cx);
     else if (k === "escape" && this.sel) { this.sel = null; cx.notify(); }
     else if (k === "f5" || (k === "r" && ctrl)) this.refresh(cx, true);
     else return;
     cx.stop_propagation();
+  }
+
+  // Ctrl+F4, as in the viewer: only when the tab holds nothing but this.
+  closeTab() {
+    const tab = focused()?.tab, inTab = panes().filter(p => p.tab === tab);
+    if (tab && inTab.length && inTab.every(p => p.mod === "review" && !p.terminal)) run("tab.close", { id: tab });
   }
 
   toggleSplit(cx) {
@@ -939,6 +1028,7 @@ export default class Review extends View {
               .on_click((_e, cx) => this.goNote(n, cx))
               .child(div().flex_none().text_color(n.lost ? t.blocked : t.accent).child(`${n.path.split("/").pop()}:${n.from}${n.to > n.from ? `-${n.to}` : ""}`))
               .when(Boolean(n.lost), el => el.child(div().flex_none().text_size(10.5).text_color(t.blocked).child("lines changed")))
+              .when(Boolean(n.tip), el => el.child(div().flex_none().text_size(10.5).text_color(t.dim).child(tipName(n))))
               .when(n.path.includes("/"), el => el.child(div().flex_1().min_w(0).truncate().text_size(10.5).text_color(t.dim)
                 .child(n.path.slice(0, n.path.lastIndexOf("/"))))))
             .child(this.button(`review-edit-${n.id}`, "Edit", t, (_e, cx) => this.startNote(cx, n), false, "Edit this note"))
@@ -952,7 +1042,7 @@ export default class Review extends View {
     const f = this.current, o = this.opts(), rows = this.diffRows(), colors = palette(t, dark);
     const lines = this.selectedLines(), lo = this.sel ? Math.min(this.sel.a, this.sel.b) : -1, hi = this.sel ? Math.max(this.sel.a, this.sel.b) : -1;
     const noted = f ? this.notes.filter(n => n.path === f.path) : [];
-    const isNoted = r => { const s = r.right ?? r; return s.n != null && s.kind !== "@" && noted.some(n => s.n >= n.from && s.n <= n.to); };
+    const isNoted = r => { const s = r.right ?? r; return s.n != null && s.kind !== "@" && noted.some(n => (!n.tip || n.tip === this.view?.tip?.sha) && s.n >= n.from && s.n <= n.to); };
     const digits = this.view?.digits ?? 3, gw = Math.ceil(digits * CHAR) + 10;
     const minW = o.split ? 300 : Math.max(300, (this.view?.wide ?? 0) * CHAR + gw * 2 + 40);
     // In a narrow window the buttons go to a second line rather than squeezing the file's name away.
@@ -964,9 +1054,8 @@ export default class Review extends View {
       .when(Boolean(f), el => el
         .child(this.button("review-prev", "↑", t, (_e, cx) => this.step(-1, cx), false, "Previous change (Shift+F7)"))
         .child(this.button("review-next", "↓", t, (_e, cx) => this.step(1, cx), false, "Next change (F7)"))
-        .child(this.button("review-viewed", f?.viewed ? "Viewed ✓" : "Viewed", t, (_e, cx) => this.toggleViewed(this.current, cx), Boolean(f?.viewed), "Mark the file as looked at, until it changes again (V)"))
+        .child(this.button("review-viewed", f?.viewed ? "Viewed ✓" : "Viewed", t, (_e, cx) => this.toggleViewed(this.current, cx), Boolean(f?.viewed), "Mark the file as looked at, until it changes again (V, which goes on to the next one not viewed)"))
         .child(this.button("review-open", "Open", t, () => this.openInViewer(), false, "Open the file in the viewer (Enter or F4)")));
-    const noteBar = this.noteBarOf(t, f, lines);
     const body = !this.view
       ? div().p(16).text_size(12.5).text_color(t.dim).child(f ? this.diffNote : this.files.length ? "Select a file on the left. F7 goes from change to change." : "")
       : div().flex_1().min_h(0).relative().font_family(settings()?.font_family ?? "JetBrains Mono").text_size(FONT)
@@ -979,8 +1068,10 @@ export default class Review extends View {
                 .track_scroll(this.diffScroll).size_full()
                 .on_item_click((key, cx) => this.clickRow(Number(key.slice(1)), cx)))))
           .child(Scrollbar.vertical("review-diff").viewport_from_layout().absolute().inset_0());
-    return v_flex().flex_1().min_w(0).min_h(0).child(header).when(this.noting, el => el.child(noteBar)).child(body);
+    return v_flex().flex_1().min_w(0).min_h(0).child(header).when(Boolean(this.noting), el => el.child(this.noteBarOf(t))).child(body);
   }
+
+  page() { return !this.root ? "changes" : this.store.page ?? (this.session ? "overview" : "changes"); }
 
   render(cx) {
     if (this.asMenu) return this.menuView(theme());
@@ -992,7 +1083,7 @@ export default class Review extends View {
     this.answer(cx);
     const t = theme(), dark = settings()?.dark !== false, pref = this.pref();
     const repo = this.root ? this.root.split("/").pop() : "";
-    const page = !this.root ? "changes" : this.store.page ?? (this.session ? "overview" : "changes");
+    const page = this.page();
     return pageOf(v_flex(), t).id("review").size_full().min_h(0).overflow_hidden().text_size(13)
       .track_focus(this.handle).on_key_down((e, cx) => this.key_(e, cx))
       .on_modifiers_changed((e, _cx) => { this.shift = Boolean(e.modifiers?.shift); })
@@ -1038,7 +1129,7 @@ export default class Review extends View {
       const f = meta.slice(1).split(" "), status = f[4][0];
       let old = null, path = parts[i++];
       if (status === "R" || status === "C") { old = path; path = parts[i++]; }
-      files.push({ path, old, status, sig: status === "D" ? "D" : f[3], ...(stats[path] ?? { add: 0, del: 0 }) });
+      files.push({ path, old, status, sig: status === "D" ? `D${f[2]}` : f[3], ...(stats[path] ?? { add: 0, del: 0 }) });
     }
     return { files, num };
   }
@@ -1276,7 +1367,7 @@ export default class Review extends View {
     while (lo < hi) { const mid = (lo + hi) >> 1; if (s.tops[mid] + s.heights[mid] > y) hi = mid; else lo = mid + 1; }
     return Math.max(0, lo);
   }
-  // The file clicked in last, else the one at the top.
+  // The file clicked in or gone to last, else the one at the top.
   streamFile() {
     if (this.current && this.rows.some(r => r.file === this.current)) return this.current;
     return this.streamItems().items[this.streamTop()]?.f ?? null;
@@ -1347,7 +1438,7 @@ export default class Review extends View {
   // One file's diff as the one-file view builds it: { view, fresh, text } with the text it was built from, { note }, or
   // { same } when the text is that of the diff kept already.
   async diffOf(file, cx, patch) {
-    const range = this.range, root = this.root, on = this.on, o = this.opts(), tag = this.streamTag;
+    const range = this.range, root = this.root, on = this.on, o = this.opts(), tag = this.streamTag, tip = this.tipOf(file);
     const had = this.streamDiffs.get(file.path), fresh = Boolean(file.fresh);
     const same = text => had?.view && had.fresh === fresh && had.text === text;
     const pause = async () => { if (this.streamTag !== tag) throw new Error("stale"); await cx.sleep(1); };
@@ -1369,8 +1460,10 @@ export default class Review extends View {
       if (all[all.length - 1] === "") all.pop();
       // From the first change on: the header differs between one file asked alone and several at once.
       const text = all.join("\n");
-      if (same(text)) return { same: had };
-      return { view: await build(all, file.path, pause), fresh, text };
+      if (same(text)) { had.view.tip = tip; return { same: had }; }
+      const view = await build(all, file.path, pause);
+      view.tip = tip;
+      return { view, fresh, text };
     } catch (e) { return { note: String(e?.message ?? e) }; }
   }
 
@@ -1394,7 +1487,7 @@ export default class Review extends View {
     const same = this.current === f && this.view === got.view;
     this.current = f; this.view = got.view;
     this.sel = this.shift && this.sel && same ? { a: this.sel.a, b: i } : { a: i, b: i };
-    cx.notify();
+    this.aimNote(); cx.notify();
   }
 
   fileMenu(f, cx) {
@@ -1411,33 +1504,51 @@ export default class Review extends View {
     const f = this.files.find(x => x.path === path);
     if (!f) return;
     if (!this.isOpen(f)) { this.folded.set(path, true); this.streamVer++; }
-    if (this.current !== f) { this.current = f; this.sel = null; }
     const at = this.streamItems().starts.get(path);
-    if (at !== undefined) this.streamScrollTo(at);
+    if (at !== undefined) this.streamLand(at, cx); else this.streamOn(f);
     this.handle.focus(); cx.notify();
+  }
+
+  // The file V, Enter and the arrows act on.
+  streamOn(f) {
+    if (this.current !== f) { this.current = f; this.sel = null; this.view = this.streamDiffs.get(f.path)?.view ?? null; }
+  }
+
+  // Goes to a row of the scroll and into its file. The row is kept by file and line (diffs read meanwhile move the
+  // rows), with where the scroll ended up: near the end it cannot bring a row to the top.
+  streamLand(to, cx) {
+    const it = this.streamItems().items[to];
+    this.streamOn(it.f); this.streamScrollTo(to);
+    const mark = this.stepped = { path: it.f.path, i: it.k === "r" ? it.i : -1, split: this.opts().split, y: null };
+    cx.spawn(async cx => { await cx.sleep(80); mark.y = this.streamScroll.offset().y; });
+    cx.notify();
+  }
+  // The row gone to last, while the scroll is still there; -1 when it is not.
+  streamLanded() {
+    const m = this.stepped, s = this.streamItems(), at = m?.path ? s.starts.get(m.path) : undefined;
+    if (at === undefined || m.split !== this.opts().split || (m.y !== null && Math.abs(m.y - this.streamScroll.offset().y) > ROW)) return -1;
+    return s.items[at + 1 + m.i]?.f?.path === m.path ? at + 1 + m.i : at;
   }
 
   // F7 / Shift+F7 across the files: the next change of a read file, else the next open file's bar (which reads it).
   streamStep(dir, cx) {
-    // On from the change gone to last while the scroll is still there (a landing can be a line off), else from the top.
-    const s = this.streamItems(), top = this.streamTop(), m = this.stepped;
-    const from = m?.stream && m.ver === s.key && Math.abs(top - m.item) <= 3 ? m.item : top;
+    // On from the change gone to last while the scroll is still there, else from the top.
+    const s = this.streamItems(), last = this.streamLanded(), from = last >= 0 ? last : this.streamTop();
     // A read file's changes; the bar of an open one not read yet, which reads it.
     const bars = [...s.starts].filter(([p]) => { const f = this.files.find(x => x.path === p); return f && this.isOpen(f) && !this.streamDiffs.get(p)?.view; }).map(([, i]) => i);
     const marks = [...s.hunks, ...bars].sort((a, b) => a - b);
     const to = dir > 0 ? marks.find(i => i > from) : [...marks].reverse().find(i => i < from);
-    if (to === undefined) return;
-    this.streamScrollTo(to);
-    this.stepped = { stream: true, ver: s.key, item: to };
-    cx.notify();
+    if (to !== undefined) this.streamLand(to, cx);
   }
 
   streamMove(rows, dir, extend, cx) {
-    const at = Math.max(0, Math.min(rows.length - 1, (this.sel?.b ?? -1) + dir));
+    // With no line selected: from the change F7 went to.
+    const from = this.stepped?.path === this.current?.path ? this.stepped?.i ?? -1 : -1;
+    const at = Math.max(0, Math.min(rows.length - 1, (this.sel?.b ?? from) + dir));
     this.sel = extend && this.sel ? { a: this.sel.a, b: at } : { a: at, b: at };
     const start = this.current ? this.streamItems().starts.get(this.current.path) : undefined;
     if (start !== undefined) this.streamScroll.scroll_to_item(start + 1 + at);
-    cx.notify();
+    this.aimNote(); cx.notify();
   }
 
   // A note's lines in the scroll, once its file's diff is read.
@@ -1530,7 +1641,7 @@ export default class Review extends View {
     if (it.k === "w") return h_flex().h(ROW + 14).flex_none().px(16).items_center().text_size(12).text_color(t.dim).child(it.text);
     const got = this.streamDiffs.get(it.f.path), o = this.opts(), lines = got?.view ? (o.split ? got.view.split : got.view.unified) : null, r = lines?.[it.i];
     if (!r) return div().h(ROW).flex_none();
-    const noted = (this.notesBy?.get(it.f.path) ?? []).some(n => { const x = r.right ?? r; return x.n != null && x.kind !== "@" && x.n >= n.from && x.n <= n.to; });
+    const noted = (this.notesBy?.get(it.f.path) ?? []).some(n => { const x = r.right ?? r; return (!n.tip || n.tip === got.view.tip?.sha) && x.n != null && x.kind !== "@" && x.n >= n.from && x.n <= n.to; });
     const selected = this.current === it.f && this.view === got.view && it.i >= lo && it.i <= hi;
     return row(r, { t, colors, digits: got.view.digits, split: o.split, selected, noted }).font_family(settings()?.font_family ?? "JetBrains Mono");
   }
@@ -1552,16 +1663,17 @@ export default class Review extends View {
           return items.slice(range.start, range.end).map(it => this.streamRow(it, t, colors, lo, hi));
         }).track_scroll(this.streamScroll).size_full().on_item_click((key, cx) => this.streamClick(key, cx)))
         .child(Scrollbar.vertical("review-stream").viewport_from_layout().absolute().inset_0());
-    return v_flex().flex_1().min_w(0).min_h(0).when(this.noting, el => el.child(this.noteBarOf(t, this.current, this.selectedLines()))).child(body);
+    return v_flex().flex_1().min_w(0).min_h(0).when(Boolean(this.noting), el => el.child(this.noteBarOf(t))).child(body);
   }
 
   // The bar a note is typed in, over the diff.
-  noteBarOf(t, f, lines) {
+  noteBarOf(t) {
+    const n = this.noting;
     return h_flex().h(38).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_none().text_size(12).text_color(t.dim).child(this.editing ? "Edit note" : lines ? `Note on ${f?.path.split("/").pop()}:${lines.from}${lines.to > lines.from ? `-${lines.to}` : ""}` : "Note"))
+      .child(div().flex_none().text_size(12).text_color(t.dim).child(this.editing ? "Edit note" : `Note on ${n.path.split("/").pop()}:${n.from}${n.to > n.from ? `-${n.to}` : ""}`))
       .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(7).border_1().border_color(t.accent).bg(t.soft).text_size(12.5).text_color(t.foreground))
-      .child(this.button("review-note-save", "Save", t, (_e, cx) => this.saveNote(cx), true))
-      .child(this.button("review-note-cancel", "Cancel", t, (_e, cx) => this.stopNote(cx)));
+      .child(this.button("review-note-save", "Save", t, (_e, cx) => this.saveNote(cx), true, "Save the note (Enter)"))
+      .child(this.button("review-note-cancel", "Cancel", t, (_e, cx) => this.stopNote(cx, true), false, "Drop what is typed; Esc keeps it for the next note on these lines"));
   }
 
   // ---- Session pages ----

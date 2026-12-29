@@ -2,7 +2,9 @@
 // viewer can add to the Review tab's list. The same file is in md-view (the kit's src/sync.py copies it from
 // mods/review): a mod cannot import from another mod. Change it here and run the sync.
 // A note: { id, path (from the repository's root, forward slashes), from, to (new-side lines), text, at, quote (the
-// noted lines as they were, so the note can find them again when an agent's edits move them), lost (they are gone) }.
+// noted lines as they were, so the note can find them again when an agent's edits move them), lost (they are gone),
+// tip (the commit whose lines these are, when they are not those of the file on disk; such a note is never moved),
+// tree (the tip is a session's saved work tree, no commit) }.
 import { readTextFile, writeTextFile, appHome, setShared, shared } from "herdr";
 
 const FILE = "herdr-ide-kit-notes.json";
@@ -73,7 +75,7 @@ export async function followNotes(notes, read) {
   let changed = false;
   const out = [];
   for (const n of notes) {
-    if (!n.quote) { out.push(n); continue; }
+    if (!n.quote || n.tip) { out.push(n); continue; }
     if (!texts.has(n.path)) texts.set(n.path, await read(n.path).catch(() => null));
     const text = texts.get(n.path), where = text === null ? { from: n.from, to: n.to, lost: true } : relocate(n, text);
     const next = { ...n, from: where.from, to: where.to, lost: where.lost || undefined };
@@ -82,6 +84,9 @@ export async function followNotes(notes, read) {
   }
   return { notes: out, changed };
 }
+
+// What a note with a tip is about, in words git knows it by; "" for one on the file as it is.
+export const tipName = n => n.tip ? `${n.tree ? "saved work tree" : "commit"} ${n.tip.slice(0, 9)}` : "";
 
 // The block for the agent's prompt: each note with the lines it is on, quoted (at most SENT_LINES of them). `what`
 // says what was reviewed, as Review's header line does: "changes against origin/main", "uncommitted changes".
@@ -95,6 +100,6 @@ export function notesBlock(notes, branch, what) {
     return shown;
   };
   return [head, ...sorted.flatMap(n => [
-    `- ${n.path}:${n.from}${n.to > n.from ? `-${n.to}` : ""}${n.lost ? " (these lines have changed since the note)" : ""} — ${n.text.replace(/\s*\n\s*/g, " ")}`,
+    `- ${n.path}:${n.from}${n.to > n.from ? `-${n.to}` : ""}${n.tip ? ` (in ${tipName(n)})` : n.lost ? " (these lines have changed since the note)" : ""} — ${n.text.replace(/\s*\n\s*/g, " ")}`,
     ...quote(n)])].join("\n") + "\n";
 }
