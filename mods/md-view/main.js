@@ -243,7 +243,10 @@ export default class MdView extends View {
       this.flagEditing();
       // A file here is followed by the watch below; read every 1.5 seconds only when it cannot watch, every 4.5 on
       // another machine (Herdr watches this computer's folders only).
-      if (machine() ? ++tick % 3 === 0 : !this.watching) this.followFile(file, cx);
+      // A change met while the window was not the active one is read when it is again: the watch tells it only once.
+      const missed = this.missed && window()?.active !== false;
+      if (missed) this.missed = false;
+      if (missed || (machine() ? ++tick % 3 === 0 : !this.watching)) this.followFile(file, cx);
     });
     // The tab in front watches its file's folder and reads the file when a change names it: one watch at a time, of
     // the 64 Herdr shares among all mods. Leaving the front cancels it (the timer above). On Windows the watch takes
@@ -466,7 +469,8 @@ export default class MdView extends View {
   async followFile(file, cx) {
     if (this.following || this.isLog || this.editing || this.dirty || this.cut || this.raw === null || this.text === null) return;
     const tab = shared("md-view")?.tabs?.[tabKey(file, machine())];
-    if (!tab || focused()?.tab !== tab || window()?.active === false) return;
+    if (!tab || focused()?.tab !== tab) return;
+    if (window()?.active === false) { this.missed = true; return; }
     this.following = true;
     try {
       const now = await readTextFile(file, { on: machine() }).catch(() => null);
