@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.14.0
+
+New:
+
+- Viewer: a table wider than the view wraps its long cells, and one still too wide scrolls sideways with a bar under it.
+  Its cells no longer run over each other (#372).
+
+Fixed:
+
+- Tab row: a click on a terminal's tab showed "md-view.tab failed" (#371).
+
 ## 1.13.2
 
 New:

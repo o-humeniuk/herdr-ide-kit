@@ -1,7 +1,7 @@
 {
-  "version": "1.13.2",
-  "sha256": "9f25d145a4de8de7a324fbbcbe50b1463c9d49febab6c1e582a082cdf68b684d",
-  "bytes": 799111,
+  "version": "1.14.0",
+  "sha256": "bf0d5b4849d967aba91f562fd682934241e5721e8750610b7b792368d5dc0843",
+  "bytes": 801567,
   "files": {
     "mods/md-view/core.js": 2074,
     "mods/md-view/diff.js": 20004,
@@ -10,7 +10,7 @@
     "mods/md-view/goto.js": 12203,
     "mods/md-view/link.js": 7957,
     "mods/md-view/log.js": 11787,
-    "mods/md-view/main.js": 85987,
+    "mods/md-view/main.js": 88101,
     "mods/md-view/mod.json": 123,
     "mods/md-view/notes.js": 5998,
     "mods/md-view/open.js": 12134,
