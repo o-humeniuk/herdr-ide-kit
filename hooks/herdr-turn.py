@@ -37,8 +37,11 @@ INDEXES = 20  # kept index copies (one per repository; a few MB each on a large 
 SESSIONS, TURNS, PATHS, PROMPT = 8, 60, 500, 160  # per repository file: about 400 KB at most
 GOAL, PLANS, EDITS, TASKS = 4000, 10, 100, 20  # kept per session from its transcript
 USAGE_SESSIONS, USAGE_AGE = 12, 2 * 86400000  # sessions in codex.json, as the status line script keeps Claude's
+# What is kept of a transcript until the session is in a repository, lists with how many of them.
+EARLY = {"goal": 0, "model": 0, "title": 0, "ai_title": 0, "inherited": 0, "plans": PLANS, "edits": EDITS, "dirs": 20}
 FIRST_READ = 32 << 20  # a transcript read the first time: at most its last 32 MB
 REPOS, REPOS_KEPT, NEW_ROOTS = "session-repos.json", 50, 8  # each session's repositories; at most 8 new ones a turn
+GIT_TIMEOUT, SLOW_REST = 60, 3600  # seconds a git run may take; how long a repository is left alone after that
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 # What a command does in turn: goes to a folder (cd X), or changes a repository through git, with git's own options (-C X).
 ARG = r'(?:"[^"]*"|\'[^\']*\'|[^\s;&|)"\'])+'
@@ -101,13 +104,25 @@ def write_json(target, data):
 
 def git(args, cwd, env=None, given=None):
     return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false"] + args, cwd=cwd, env=env, input=given,
-                          capture_output=True, encoding="utf-8", errors="replace", timeout=60, creationflags=NO_WINDOW)
+                          capture_output=True, encoding="utf-8", errors="replace", timeout=GIT_TIMEOUT, creationflags=NO_WINDOW)
 
 
 def tree_of(root, index_file):
     """Takes the work tree into index_file and writes it as a tree: its id, or None (also when the index is locked)."""
     env = dict(os.environ, GIT_INDEX_FILE=index_file)
-    added = git(["add", "-A", "--ignore-errors"], root, env)
+    try:
+        added = git(["add", "-A", "--ignore-errors"], root, env)
+    except subprocess.TimeoutExpired:
+        # The stopped git leaves its lock; on Windows it can hold it a moment longer.
+        for _ in range(20):
+            try:
+                os.remove(index_file + ".lock")
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                time.sleep(0.05)
+        raise
     if ".lock" in (added.stderr or ""):
         return None
     # Nothing changed since the last snapshot: git left the index as it was, and its tree is known.
@@ -173,9 +188,18 @@ def snapshot(cwd, folder=None):
         return None
     root, index = where
     name = root.replace("\\", "/")
-    if folder:
-        kept_dir = os.path.join(folder, "index")
-        kept = os.path.join(kept_dir, hashlib.sha1(name.lower().encode()).hexdigest()[:16])
+    if not folder:
+        return copied(name, root, index)
+    kept_dir = os.path.join(folder, "index")
+    kept = os.path.join(kept_dir, hashlib.sha1(name.lower().encode()).hexdigest()[:16])
+    slow = kept + ".slow"
+    try:
+        if time.time() - os.path.getmtime(slow) < SLOW_REST:
+            return None
+        os.remove(slow)
+    except OSError:
+        pass
+    try:
         try:
             os.makedirs(kept_dir, exist_ok=True)
             # A lock left by a snapshot that was stopped would send every later one to the slow path.
@@ -189,7 +213,20 @@ def snapshot(cwd, folder=None):
                 return name, tree
         except OSError:
             pass
-    # Another snapshot of this repository holds the kept index (two agents at once), or there is none: a fresh copy.
+        # Another snapshot of this repository holds the kept index (two agents at once), or there is none.
+        return copied(name, root, index)
+    except subprocess.TimeoutExpired:
+        # Gigabytes of new files: every prompt and turn end would try again, in vain. The other repositories go on.
+        try:
+            with open(slow, "w"):
+                pass
+        except OSError:
+            pass
+        return None
+
+
+def copied(name, root, index):
+    """snapshot with a fresh copy of the real index, which goes afterwards."""
     fd, tmp = tempfile.mkstemp(prefix="herdr-turn-", suffix=".index")
     os.close(fd)
     try:
@@ -573,9 +610,9 @@ def read_index(folder):
         return {}
 
 
-def keep_index(folder, session, roots, now, scan):
-    """session-repos.json: session -> {roots, at, scan}: its repositories (the agent's folder's first) and how far its
-    transcript was read. The REPOS_KEPT used last."""
+def keep_index(folder, session, roots, now, scan, early=None):
+    """session-repos.json: session -> {roots, at, scan, early}: its repositories (the agent's folder's first), how far its
+    transcript was read, and what that told while no repository was there to keep it. The REPOS_KEPT used last."""
     data = read_index(folder)
     e = data.get(session) if isinstance(data.get(session), dict) else {}
     have = e.get("roots") or []
@@ -583,6 +620,9 @@ def keep_index(folder, session, roots, now, scan):
     e["at"] = now
     if scan is not None:
         e["scan"] = scan
+        e.pop("early", None)  # in the repository's record now
+    if early:
+        e["early"] = early
     data[session] = e
     write_json(os.path.join(folder, REPOS), dict(sorted(data.items(), key=lambda kv: kv[1].get("at", 0) if isinstance(kv[1], dict) else 0)[-REPOS_KEPT:]))
 
@@ -779,9 +819,13 @@ def snap(job):
             trees[got[0]] = got[1]
             if r not in known:
                 new.add(got[0])
-    if not trees:
-        return
     target = os.path.join(folder, "turns.json")
+    if not trees:
+        # Else the whole transcript would be read again at every turn's end.
+        if extra and "scan" in extra:
+            early = {k: extra[k] for k in EARLY if extra.get(k)}
+            locked(target, lambda: keep_index(folder, job["session"], [], job["at"], extra["scan"], early))
+        return
     # The turn under way in the agent's folder: when it began and its prompt, for the repositories met during it.
     started = open_turn(target, found[0], job["session"]) if found and new and job["event"] == "Stop" else {}
     firsts = {r: first_tree(r, trees[r], started.get("at", job["at"]), (extra or {}).get("edits") or []) for r in new} if job["event"] == "Stop" else {}
@@ -833,6 +877,13 @@ def session_extra(folder, root, job, index):
             taken = inherited_of(path)
             if taken:
                 extra["inherited"] = taken
+        # What earlier turns told while the session was in no repository.
+        early = (index.get(job["session"]) or {}).get("early")
+        for key, value in early.items() if isinstance(early, dict) else ():
+            if key in EARLY and EARLY[key]:
+                extra[key] = merged(value, extra.get(key) or [], EARLY[key])
+            else:
+                extra.setdefault(key, value)
     except (OSError, ValueError):
         pass
     return extra
