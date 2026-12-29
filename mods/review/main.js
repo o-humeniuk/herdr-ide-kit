@@ -444,7 +444,11 @@ export default class Review extends View {
         const saved = session ? `${session[0]}|${session[1].end}|${this.turnPick}|${this.others.map(o => o.s.end).join(",")}` : null;
         const seen = known ? [mode, arg, ref, refRun?.stdout, state.print, saved].join("\n") : null;
         if (seen && last && seen === last.seen && counts?.code === 0 && counts.stdout === last.counts && !this.error) {
-          if (!rested && last.range.length === 1 && this.current && !this.stream()) this.load(this.current, cx, { keep: true });
+          if (!rested && last.range.length === 1) {
+            // A changed line changed again leaves the status and the counts as they were: the diffs are asked again.
+            this.streamTag++;
+            if (this.current && !this.stream()) this.load(this.current, cx, { keep: true });
+          }
           last.started = state.started; last.ref = ref; last.refRun = refRun;
           return;
         }
@@ -530,6 +534,8 @@ export default class Review extends View {
         await this.checkViewed(files);
         this.files = files; this.range = range; this.base = base; this.label = label; this.error = null;
         this.scope = scope; this.stats = statsOf(files); this.streamTag++; this.streamVer++;
+        const listed = new Set(files.map(f => f.path));
+        for (const path of this.streamDiffs.keys()) if (!listed.has(path)) this.streamDiffs.delete(path);
         this.listed = seen && num.code === 0 ? { root, range, seen, counts: num.stdout, started: state.started, ref, refRun } : null;
         this.group();
         // The diff on show follows the file; a file that is gone from the list closes.
@@ -1305,15 +1311,18 @@ export default class Review extends View {
           }
           if (!group.length) continue;
           const patches = group.length > 1 ? await this.batchDiff(group) : null;
+          let drawn = false;
           for (const file of group) {
             if (tag !== this.streamTag) break;
             const got = await this.diffOf(file, cx, patches?.get(file.path));
             if (tag !== this.streamTag) break;
+            // Read again and the same: its rows stand, and so do the lines selected in them.
+            if (got.same) { got.same.tag = tag; if (file.fresh) cx.notify(); continue; }
             this.streamDiffs.set(file.path, { ...got, tag });
-            this.streamVer++;
+            this.streamVer++; drawn = true;
             if (!patches) cx.notify();
           }
-          if (patches && tag === this.streamTag) cx.notify();
+          if (patches && drawn && tag === this.streamTag) cx.notify();
         }
       } finally { this.pumping = false; }
     });
@@ -1335,18 +1344,21 @@ export default class Review extends View {
     return out.size === group.length ? out : null;
   }
 
-  // One file's diff as the one-file view builds it: { view } or { note }.
+  // One file's diff as the one-file view builds it: { view, fresh, text } with the text it was built from, { note }, or
+  // { same } when the text is that of the diff kept already.
   async diffOf(file, cx, patch) {
     const range = this.range, root = this.root, on = this.on, o = this.opts(), tag = this.streamTag;
+    const had = this.streamDiffs.get(file.path), fresh = Boolean(file.fresh);
+    const same = text => had?.view && had.fresh === fresh && had.text === text;
     const pause = async () => { if (this.streamTag !== tag) throw new Error("stale"); await cx.sleep(1); };
     try {
       if (file.fresh) {
         const text = await readTextFile(`${root}/${file.path}`, { on }).catch(() => null);
         if (text === null) return { note: "Cannot read this file (too large or unreadable)" };
         if (text.includes("\0")) return { note: "A binary file: no text to compare" };
-        const view = await addedFile(text, file.path, pause);
+        const kept = same(text), view = kept ? had.view : await addedFile(text, file.path, pause);
         file.add = view.unified.length - 1;
-        return { view };
+        return kept ? { same: had } : { view, fresh, text };
       }
       const paths = file.old ? [file.oldRel ?? file.old, file.rel ?? file.path] : [file.rel ?? file.path];
       const r = patch ?? await this.gitIn(file.root ?? root, ["--literal-pathspecs", ...diffArgs(o), "-M", ...(file.range ?? range), "--", ...paths], 60000);
@@ -1355,7 +1367,10 @@ export default class Review extends View {
       if (at < 0) return { note: file.binary ? "A binary file changed" : o.ignoreSpace ? "Only whitespace changed" : file.old ? `Renamed from ${file.old}, content unchanged` : "No text changes" };
       const all = lines.slice(at);
       if (all[all.length - 1] === "") all.pop();
-      return { view: await build(all, file.path, pause) };
+      // From the first change on: the header differs between one file asked alone and several at once.
+      const text = all.join("\n");
+      if (same(text)) return { same: had };
+      return { view: await build(all, file.path, pause), fresh, text };
     } catch (e) { return { note: String(e?.message ?? e) }; }
   }
 
