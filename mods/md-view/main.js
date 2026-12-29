@@ -54,10 +54,10 @@ const FOUND = "#2d543f", FOUND_AT = "#806000";
 const LANG = { shell: "bash", sh: "bash", zsh: "bash", console: "bash", javascript: "js", typescript: "js", ts: "js", tsx: "js", jsx: "js",
   yml: "yaml", toml: "yaml", jsonc: "json", py: "python", kt: "kotlin", ps1: "powershell", htm: "html" };
 const CODE_LINE = 21, CODE_MAX_LINES = 400;
-// A table longer than BIG_TABLE rows scrolls in a box of its own, one line a row, drawn only where it is seen: drawn
+// A table over BIG_TABLE rows or BIG_CELLS cells (each a text view of its own) scrolls in a box of its own, one line a row, drawn only where it is seen: drawn
 // whole, 5,000 rows of cells took longer than Herdr gives a render. Code block editors are made EDITORS_AT_ONCE a
 // step, so a file with thousands of them still loads.
-const BIG_TABLE = 150, TABLE_ROW = 30, TABLE_BOX = 600, EDITORS_AT_ONCE = 200;
+const BIG_TABLE = 150, BIG_CELLS = 600, TABLE_ROW = 30, TABLE_BOX = 600, EDITORS_AT_ONCE = 200;
 const OUTLINE = 250;
 const TAB_CAP_SHOWN = 10; // open.js TAB_CAP
 // Grammars the editor has no own of borrow the closest one it has.
@@ -188,7 +188,7 @@ export default class MdView extends View {
     this.structureInput.on("submit", (_e, cx) => { const h = this.structureShown[this.structPick] ?? this.structureShown[0]; if (h) this.goToEntry(h); cx.notify(); });
     this.structureInput.on("focus", () => { this.inStructure = true; });
     this.structureInput.on("blur", () => { this.inStructure = false; });
-    this.structureList = VirtualListScrollHandle.new();
+    this.structureList = VirtualListScrollHandle.new(); this.outlineList = VirtualListScrollHandle.new();
     this.findInput = InputState.new({ placeholder: "Find in file" });
     // The editor draws its selection only while it has the keyboard: the counter names the line as you type, and
     // Enter hands the keyboard to the editor at the match (F3 and Shift+F3 go on from there, Esc comes back here).
@@ -387,7 +387,7 @@ export default class MdView extends View {
           if (b.kind === "table") {
             // Columns as wide as their longest cell, worked out once.
             b.cols = b.head.map((h, i) => Math.max(48, 26 + b.rows.reduce((w, r) => Math.max(w, plain(r[i] ?? "").length * 6.8), plain(h).length * 7.6)));
-            if (b.rows.length > BIG_TABLE) b.scroll = VirtualListScrollHandle.new();
+            if (b.rows.length > BIG_TABLE || b.rows.length * b.head.length > BIG_CELLS) b.scroll = VirtualListScrollHandle.new();
           }
           if (b.kind !== "code") continue;
           const shown = b.code.slice(0, CODE_MAX_LINES);
@@ -888,7 +888,7 @@ export default class MdView extends View {
     this.search(); this.go(0);
   }
 
-  async close() { this.release(); pastRelease(this); this.versionList?.release?.(); this.structureInput?.release(); this.structureList?.release?.(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
+  async close() { this.release(); pastRelease(this); this.versionList?.release?.(); this.structureInput?.release(); this.structureList?.release?.(); this.outlineList?.release?.(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
 
   // Ctrl+F4 and ✕: unsaved edits are asked about first, as Esc does.
   closeTab() {
@@ -951,7 +951,7 @@ export default class MdView extends View {
           // A selection in a cell stands for the table: "Copy as rich text" copies all of it.
           .on_selection_change(s => { if (s) this.sel = { block: index }; else if (this.sel?.block === index) this.sel = null; }),
           `t${index}:${r}:${i}`) : div())));
-    if (b.rows.length <= BIG_TABLE) return h_flex().my(8).child(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
+    if (!b.scroll) return h_flex().my(8).child(v_flex().flex_none().border_t(1).border_l(1).border_r(1).border_color(c.border)
       .child(row(b.head, -1, true)).children(b.rows.map((r, n) => row(r, n, false))));
     // A long table: its rows as plain text, one line each, in a box that scrolls; the heading row stays above. A line
     // does not wrap, so the columns get a little more than the estimate.
@@ -1028,15 +1028,18 @@ export default class MdView extends View {
           .child(Scrollbar.vertical("md-structure").absolute().inset_0()));
   }
 
-  // The headings of a Markdown file, beside the text; a click shows the section.
+  // The headings of a Markdown file, beside the text, only the rows on screen; a click shows the section.
   outlinePanel(t, c) {
     const top = this.heads.reduce((n, h) => Math.min(n, h.level), 6);
     return v_flex().w(OUTLINE).flex_none().min_h(0).border_r(1).border_color(t.border)
-      .child(v_flex().id("md-outline").flex_1().min_h(0).overflow_y_scrollbar().p(6)
-        .children(this.heads.map((h, i) => h_flex().id(`md-h${i}`).h(25).flex_none().pl(8 + (h.level - top) * 14).pr(8).items_center().rounded(6).cursor_pointer()
-          .text_size(12.5).text_color(h.level === top ? c.text : t.muted).hover(s => s.bg(t.hover))
-          .on_click((_e, cx) => { this.showDiff = false; this.jump(h.line); cx.notify(); })
-          .child(div().min_w(0).truncate().child(h.title)))));
+      .child(v_flex().flex_1().min_h(0).relative()
+        .child(v_virtual_list("md-outline", this.heads.length, 25, i => String(i),
+          range => this.heads.slice(range.start, range.end).map(h => h_flex().h(25).pl(8 + (h.level - top) * 14).pr(8).items_center().rounded(6).cursor_pointer()
+            .text_size(12.5).text_color(h.level === top ? c.text : t.muted).hover(s => s.bg(t.hover))
+            .child(div().min_w(0).truncate().child(h.title))))
+          .track_scroll(this.outlineList).size_full().p(6)
+          .on_item_click((key, cx) => { const h = this.heads[+key]; if (h) { this.showDiff = false; this.jump(h.line); } cx.notify(); }))
+        .child(Scrollbar.vertical("md-outline").absolute().inset_0()));
   }
 
   // The diff, drawn as the Review tab draws one (diff.js): only the rows on screen.
