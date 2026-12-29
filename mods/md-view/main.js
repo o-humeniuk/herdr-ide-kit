@@ -12,9 +12,9 @@ import { headOf, repoTop } from "./repo.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId, quoteOf } from "./notes.js";
 import { goToDeclaration, findUsages, wordAt } from "./goto.js";
-import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
+import { LOG_ROW, isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 import { gitTools } from "./frames.js";
-import { cannotEdit, startEdit, stopEdit, escapeEdit, save, dropDraft, findDraft, restoreDraft } from "./edit.js";
+import { cannotEdit, startEdit, stopEdit, escapeEdit, save, dropDraft, findDraft, restoreDraft, reloadKeeping } from "./edit.js";
 import { cells, isSeparator, copyRich } from "./rich.js";
 import { pastInit, pastRelease, togglePast, closePast, loadPast, pastMoved, showVersion, pastKey, pastPanel } from "./versions.js";
 import { structureOf, codeStructure } from "./structure.js";
@@ -170,7 +170,8 @@ export default class MdView extends View {
     this.diffOpts = {};
     try { this.outline = localStorage.getItem("outline") === "1"; this.diffOpts = JSON.parse(localStorage.getItem("diff") || "{}"); } catch { /* defaults */ }
     // A review note on the selected lines: the bar is open while `noting`.
-    this.noting = null;
+    // `noteKept`: the text of a cancelled note, by its lines.
+    this.noting = null; this.noteKept = {}; this.noteSaving = false;
     this.noteInput = InputState.new({ placeholder: "Review note, Enter saves (the Review tab lists it)" });
     this.noteInput.on("submit", (_e, cx) => { this.saveNote(cx); cx.notify(); });
     // Go to line (Ctrl+G): "120" or "120:5".
@@ -201,7 +202,7 @@ export default class MdView extends View {
     this.editing = false; this.dirty = false; this.conflict = false; this.asking = false;
     this.draft = null; this.madeAt = Date.now();
     // The file's history and blame (versions.js).
-    pastInit(this); this.versionList = VirtualListScrollHandle.new();
+    pastInit(this); this.versionList = VirtualListScrollHandle.new(); this.pastScroll = VirtualListScrollHandle.new(); this.diffScroll = VirtualListScrollHandle.new();
     this.raw = null; this.saved = null; this.crlf = false; this.cut = false;
     // A log reads its end with tail and follows it (log.js).
     this.isLog = isLogFile(props()?.file);
@@ -209,13 +210,16 @@ export default class MdView extends View {
       logInit(this);
       if (!checking()) cx.timer.every(1000, cx => pollLog(this, props()?.file, cx));
     }
+    // The code editor keeps Ctrl+F for a search of its own that shows nothing here: bound again for what is inside a
+    // viewer, by each copy, so that a keymap read anew gets it back.
+    cx.bind_keys([{ keystroke: "ctrl-f", action: "md_view_find", context: "MdView > Input" }]);
     this.load(cx);
     this.handle.focus();
     // A theme change: the editors are made again in its colours (an overlay here; a tab in its own timer, below).
     let colours = JSON.stringify(this.syntax());
     const restyled = cx => {
       const now = JSON.stringify(this.syntax());
-      if (now === colours || this.editing) return;
+      if (now === colours || this.editing || window()?.active === false) return;
       colours = now; this.restyle(); cx.notify();
     };
     if (!checking() && props()?.overlay) {
@@ -305,27 +309,31 @@ export default class MdView extends View {
         // Its tab was clicked (the tab row): not in a tab split with a terminal, which may have the keyboard.
         if (command === "tab" && viewerOnly(focused()?.tab)) this.takeKeyboard();
         // Alt+H, from keys.json: every viewer gets it, the one with the keyboard answers.
-        if (command === "history" && (this.handle.is_focused() || panes().some(p => p.mod === "md-view" && p.pane === focused()?.pane && p.tab === shared("md-view")?.tabs?.[tabKey(file ?? "", machine())]))) this.key({ key: "h", modifiers: { alt: true } }, cx);
+        if (command === "history" && (this.handle.is_focused() || this.inText || panes().some(p => p.mod === "md-view" && p.pane === focused()?.pane && p.tab === shared("md-view")?.tabs?.[tabKey(file ?? "", machine())]))) this.key({ key: "h", modifiers: { alt: true } }, cx);
         // Find in files opening over this viewer: it gets the selection, or the name under the caret.
         if (command === "selection") this.handOver();
       }
     });
   }
 
-  // Makes this viewer's pane the focused one and puts the keyboard on the view (not on the find bar when open).
+  // Makes this viewer's pane the focused one and gives the view the keyboard.
   takeKeyboard() {
     const file = props()?.file, tab = file ? shared("md-view")?.tabs?.[tabKey(file, machine())] : null;
     if (tab && focused()?.tab !== tab) return; // another tab is in front
     const mine = tab ? panes().find(p => p.tab === tab && p.mod === "md-view") : null;
     if (mine && focused()?.pane !== mine.pane) run("pane.focus", { pane: mine.pane });
     this.tookAt = Date.now();
-    if (this.editing && this.code && !this.finding) this.code.focus();
-    else if (this.finding) this.findInput.focus();
+    this.keyboard();
+  }
+
+  // The keyboard to the field that is open, else to the text.
+  keyboard() {
+    if (this.finding) this.findInput.focus();
     else if (this.goingTo) this.lineInput.focus();
     else if (this.noting) this.noteInput.focus();
     else if (this.inStructure) this.structureInput.focus();
     else if (this.isLog && Date.now() - (this.filterAsked ?? 0) < 1500) this.logFilter.focus();
-    else this.handle.focus();
+    else this.backToText();
   }
 
   // A key pressed on this file in the Files panel: carried out here, once, and never to switch off what shows already.
@@ -359,10 +367,11 @@ export default class MdView extends View {
   restyle() {
     const syntax = this.syntax();
     if (this.code) {
-      const range = this.code.selected_range();
+      const range = this.code.selected_range(), had = this.inText;
       this.code.release(); this.code = null;
       this.editor();
       this.code?.set_selected_range(range);
+      if (had) this.backToText();
     }
     for (const b of this.blocks) if (b.state) {
       const range = b.state.selected_range();
@@ -373,7 +382,7 @@ export default class MdView extends View {
   }
 
   release() {
-    this.code?.release(); this.code = null;
+    this.code?.release(); this.code = null; this.inText = false;
     for (const b of this.blocks) b.state?.release();
     this.matches = []; this.at = -1; this.sel = null;
     this.blocks = []; this.heads = []; this.structure = []; this.structureShown = [];
@@ -411,6 +420,8 @@ export default class MdView extends View {
       } catch (e) {
         this.error = /valid UTF-8/i.test(String(e?.message ?? e)) ? "Not UTF-8 text (another encoding) · this viewer reads UTF-8 only" : `Cannot read this file: ${e?.message ?? e}`;
       }
+      // The text's editor is made anew: it gets the keyboard back, or takes it from the frame.
+      const had = this.inText || this.handle.is_focused();
       this.release();
       if (this.text !== null) {
         const blocks = this.blocks = this.markdown ? parse(this.text) : [];
@@ -437,6 +448,7 @@ export default class MdView extends View {
         });
       }
       if (this.source) this.editor();
+      if (had) this.backToText();
       if (this.text !== null && !this.markdown && !this.isLog) {
         // Let the editor draw before scanning a large file for an outline that is closed.
         if (this.structureOn || this.text.length < 32000) this.makeStructure();
@@ -748,12 +760,14 @@ export default class MdView extends View {
     this.structureList.scroll_to_item(this.structPick);
   }
 
-  backToText() { if (this.source && this.code) this.code.focus(); else this.handle.focus(); }
+  // The keyboard to the text, so that the arrow keys move its caret. What has none (a diff, the history, blame, the
+  // preview, a log) leaves it on the frame, whose keys are in key().
+  backToText() { if (this.source && this.code && !this.past && !this.showDiff) this.code.focus(); else this.handle.focus(); }
 
   toggleDiff(cx) {
     if (this.past) closePast(this);
     this.showDiff = !this.showDiff;
-    if (this.showDiff) { this.closeFind(); this.loadDiff(cx); }
+    if (this.showDiff) { this.closeFind(); this.diffScroll.scroll_to_item(0); this.loadDiff(cx); } else this.backToText();
   }
 
   // What changed in this file since the last commit, from git.
@@ -856,17 +870,38 @@ export default class MdView extends View {
       const range = this.lineRange(line), c = range ? Math.min(range.start + Math.max(0, +m[2] - 1), range.end) : null;
       if (c !== null) this.code.set_selected_range({ start: c, end: c });
     }
-    if (this.source && this.code) this.code.focus(); else this.handle.focus();
+    this.backToText();
   }
   openFind() { if (this.past) closePast(this); this.showDiff = false; this.finding = true; this.inFind = true; this.findInput.focus(); }
-  closeFind() { this.finding = false; this.matches = []; this.at = -1; this.handle.focus(); }
+  closeFind() { this.finding = false; this.matches = []; this.at = -1; this.backToText(); }
+
+  // Scrolls what has no caret: a diff, a log, the preview. True when the key was taken.
+  scrollKey(k, cx) {
+    const dir = { up: -1, pageup: -1, home: -1, down: 1, pagedown: 1, end: 1 }[k];
+    if (!dir) return false;
+    // A list of equal rows and their height; the preview has no rows.
+    const [s, row] = this.isLog ? [this.logScroll, LOG_ROW] : this.past ? [this.past === "history" && this.pastDiff ? this.pastScroll : null, ROW]
+      : this.showDiff ? [this.diff ? this.diffScroll : null, ROW] : [this.source || this.text === null ? null : this.bodyScroll, null];
+    if (!s) return false;
+    if (this.isLog) this.log.follow = k === "end" || dir > 0 && this.log.follow;
+    const at = s.offset().y, seen = s.viewport_size().height, end = s.content_size().height - seen, step = row ?? CODE_LINE;
+    if (end <= 0) return true;
+    const to = Math.max(0, Math.min(end, at + dir * (k.startsWith("page") ? seen - step : k === "home" || k === "end" ? end : step)));
+    // A list brings a row to its near edge: the first row of the new place going up, the last going down.
+    if (row) { s.scroll_to_item(dir < 0 ? Math.floor(to / row) : Math.ceil((to + seen) / row) - 1); return true; }
+    // The preview scrolls to a child only: for a moment it gets an empty one, as high as the view, at the new place.
+    const mark = this.scrollMark = { top: to, height: seen };
+    s.scroll_to_item(this.blocks.length);
+    cx.spawn(async cx => { await cx.sleep(100); if (this.scrollMark === mark) { this.scrollMark = null; cx.notify(); } });
+    return true;
+  }
 
   key(e, cx) {
     const k = (e.key ?? "").toLowerCase(), ctrl = e.modifiers?.control || e.modifiers?.platform, shift = e.modifiers?.shift;
     if (k === "f" && ctrl && !shift && this.isLog) this.logFilter.focus();
     else if (k === "f" && ctrl && !shift) { this.openFind(); this.search(); }
-    else if (k === "escape" && this.noting) { this.noting = null; this.handle.focus(); }
-    else if (k === "escape" && this.goingTo) { this.goingTo = false; this.handle.focus(); }
+    else if (k === "escape" && this.noting) this.cancelNote();
+    else if (k === "escape" && this.goingTo) { this.goingTo = false; this.backToText(); }
     else if (k === "escape" && this.inStructure) { if (this.structureByKey) { this.structureOn = false; this.structureByKey = false; } this.backToText(); }
     else if ((k === "down" || k === "up") && this.inStructure) this.pickStructure(k === "down" ? 1 : -1);
     else if (k === "g" && ctrl && !shift && this.text !== null && !this.isLog) { this.goingTo = true; this.lineInput.set_value(""); this.lineInput.focus(); }
@@ -892,6 +927,7 @@ export default class MdView extends View {
     else if (k === "enter" && ctrl) this.send(cx);
     else if (k === "d" && ctrl && !shift && !this.isLog) this.toggleDiff(cx);
     else if (k === "f12" && ctrl && (this.markdown || this.structure.length)) this.toggleOutline(true);
+    else if (!ctrl && !shift && !e.modifiers?.alt && this.scrollKey(k, cx)) { /* taken */ }
     else return;
     cx.stop_propagation?.(); cx.notify();
   }
@@ -906,6 +942,8 @@ export default class MdView extends View {
   editor() {
     if (this.code || this.text === null) return;
     this.code = EditorState.new({ ...this.editorOptions(), readonly: !this.editing, value: this.text });
+    this.code.on("focus", () => { this.inText = true; });
+    this.code.on("blur", () => { this.inText = false; });
   }
 
   editorOptions() {
@@ -919,10 +957,10 @@ export default class MdView extends View {
     this.showDiff = false;
     this.source = !this.source;
     if (this.source) this.editor();
-    this.search(); this.go(0);
+    this.search(); this.go(0); this.keyboard();
   }
 
-  async close() { this.release(); pastRelease(this); this.versionList?.release?.(); this.structureInput?.release(); this.structureList?.release?.(); this.outlineList?.release?.(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
+  async close() { this.release(); pastRelease(this); this.versionList?.release?.(); this.pastScroll?.release?.(); this.diffScroll?.release?.(); this.structureInput?.release(); this.structureList?.release?.(); this.outlineList?.release?.(); this.findInput?.release(); this.noteInput?.release(); this.lineInput?.release(); this.logFilter?.release(); }
 
   // Ctrl+F4 and ✕: unsaved edits are asked about first, as Esc does.
   closeTab() {
@@ -1085,7 +1123,7 @@ export default class MdView extends View {
       .child(div().id("md-diff-x").size_full().overflow_x_scrollbar()
         .child(div().w_full().min_w(minW).h_full()
           .child(v_virtual_list("md-diff", rows.length, ROW, i => `${o.split ? "s" : "u"}${i}`,
-            range => rows.slice(range.start, range.end).map(r => row(r, { t, colors, digits, split: o.split }))).size_full())))
+            range => rows.slice(range.start, range.end).map(r => row(r, { t, colors, digits, split: o.split }))).track_scroll(this.diffScroll).size_full())))
       .child(Scrollbar.vertical("md-diff").viewport_from_layout().absolute().inset_0());
   }
 
@@ -1122,20 +1160,37 @@ export default class MdView extends View {
     this.say(findUsages(props()?.file ?? "", this.text, a, picked.includes("\n") ? "" : picked, machine()), cx);
   }
 
-  // The note bar for the selected lines; Enter saves the note under the file's repository and branch.
+  // The note bar for the selected lines; Enter saves the note under the file's repository and branch. An open one keeps
+  // its text and moves to the lines selected now.
   startNote(cx) {
-    const lines = this.selectedLines();
+    const lines = this.selectedLines(), file = (props()?.file ?? "").replace(/\\/g, "/");
+    if (this.noting) { this.noting = lines ?? this.noting; this.noteInput.focus(); return; }
     if (!lines) { this.say("Select lines first, then Note", cx); return; }
-    this.noting = lines; this.noteInput.set_value(""); this.noteInput.focus();
+    const pane = focused()?.pane;
+    cx.spawn(async cx => {
+      const root = await repoTop(file.slice(0, file.lastIndexOf("/")), machine());
+      if (!root) { this.say("Not in a git repository: a review note needs one", cx); return; }
+      if (this.noting || focused()?.pane !== pane) return;
+      this.noting = lines; this.noteInput.set_value(this.noteKept[`${lines.from}-${lines.to}`] ?? ""); this.noteInput.focus();
+      cx.notify();
+    });
+  }
+
+  // Esc and ✕: the text is there again when a note on the same lines is started.
+  cancelNote() {
+    this.noteKept[`${this.noting.from}-${this.noting.to}`] = this.noteInput.value();
+    this.noting = null; this.backToText();
   }
 
   saveNote(cx) {
     const lines = this.noting, text = this.noteInput.value().trim(), file = (props()?.file ?? "").replace(/\\/g, "/");
     const quote = lines && !this.cut ? quoteOf(this.text, lines.from, lines.to) : undefined;
-    this.noting = null; this.handle.focus();
-    if (!lines || !text) return;
-    const dir = file.slice(0, file.lastIndexOf("/"));
-    cx.spawn(async cx => {
+    if (!lines || this.noteSaving) return;
+    if (!text) { this.cancelNote(); return; }
+    const dir = file.slice(0, file.lastIndexOf("/")), pane = focused()?.pane;
+    this.noteSaving = true;
+    // The bar stays until the note is saved: after a failure its text is still there.
+    cx.spawn(async cx => { try {
       const root = await repoTop(dir, machine());
       if (!root) { this.say("Not in a git repository: a review note needs one", cx); return; }
       const { branch: at } = await headOf(root, machine()), branch = /^[0-9a-f]{7}$/.test(at) ? "" : at;
@@ -1143,8 +1198,11 @@ export default class MdView extends View {
       try {
         const list = await updateNotes(notesKey(root, branch), list => [...list, { id: newId(), path, from: lines.from, to: lines.to, text, at: Date.now(), quote }]);
         this.say(`Note added: ${list.length} for ${branch || "this checkout"} (Ctrl+Shift+D shows them)`, cx);
-      } catch (e) { this.say(String(e?.message ?? e), cx); }
-    });
+        delete this.noteKept[`${lines.from}-${lines.to}`];
+        this.noting = null;
+        if (focused()?.pane === pane) this.backToText();
+      } catch (e) { this.say(`Note not saved: ${e?.message ?? e}`, cx); }
+    } finally { this.noteSaving = false; } });
   }
 
   render() {
@@ -1165,8 +1223,10 @@ export default class MdView extends View {
               .on_mouse_down("left", (e, cx) => { if (e.modifiers?.control || e.modifiers?.platform) cx.spawn(async cx => { await cx.sleep(120); this.declaration(cx); cx.notify(); }); })
               .child(Editor.new(this.code).font_family(MONO).text_size(13).flex_1().min_h(0))
           : v_flex().id("md-body").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.bodyScroll).px(28).py(18).font_family(PROSE).text_size(13).text_color(c.text)
-              .children(this.blocks.map((b, i) => this.block(b, i, c)));
+              .children(this.blocks.map((b, i) => this.block(b, i, c)))
+              .when(Boolean(this.scrollMark), el => el.child(div().absolute().left(0).w(1).top(this.scrollMark.top).h(this.scrollMark.height)));
     return page(v_flex(), t).id("md-view").size_full().min_h(0).overflow_hidden().text_size(14)
+      .key_context("MdView").on_action("md_view_find", (_e, cx) => this.key({ key: "f", modifiers: { control: true } }, cx))
       .track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .on_size_change((size, cx) => { const w = size.width / (settings()?.zoom || 1); if (Math.abs(w - this.width) > 1) { this.width = w; cx.notify(); } })
       .child(h_flex().h(40).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
@@ -1203,7 +1263,7 @@ export default class MdView extends View {
         .when(!this.conflict && !this.asking, el => el.child(this.button("md-save", "Save", t, (_e, cx) => save(this, cx), this.dirty)))
         .when(this.conflict, el => el
           .child(this.button("md-save-anyway", "Save anyway", t, (_e, cx) => save(this, cx, true)))
-          .child(this.button("md-drop-reload", "Reload, drop my edits", t, (_e, cx) => stopEdit(this, cx))))
+          .child(this.button("md-drop-reload", "Reload, keep my edits", t, (_e, cx) => reloadKeeping(this, cx), false, "Shows the file as it is now; Restore brings your edits back")))
         .when(this.asking, el => el
           .when(this.asking === "close", el => el.child(this.button("md-save-close", "Save and close", t, (_e, cx) => save(this, cx, false, () => { this.asking = false; this.dismiss(); }), true)))
           .child(this.button("md-drop", "Drop edits", t, (_e, cx) => { const closing = this.asking === "close"; stopEdit(this, cx); if (closing) this.dismiss(); }))
@@ -1225,12 +1285,12 @@ export default class MdView extends View {
         .child(div().flex_none().text_size(12).text_color(t.dim).child(`Note on line${this.noting.to > this.noting.from ? `s ${this.noting.from}-${this.noting.to}` : ` ${this.noting.from}`}`))
         .child(Input.new(this.noteInput).flex_1().h(26).px(8).rounded(7).border_1().border_color(t.accent).bg(t.soft).text_size(12.8).text_color(t.foreground))
         .child(this.button("md-note-save", "Save", t, (_e, cx) => { this.saveNote(cx); cx.notify(); }, true))
-        .child(this.button("md-note-cancel", "✕", t, (_e, cx) => { this.noting = null; this.handle.focus(); cx.notify(); }))))
+        .child(this.button("md-note-cancel", "✕", t, (_e, cx) => { this.cancelNote(); cx.notify(); }))))
       .when(this.goingTo, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(div().flex_none().text_size(12).text_color(t.dim).child(`Go to line (1–${this.lineCount()})`))
         .child(Input.new(this.lineInput).w(160).h(26).px(8).rounded(7).border_1().border_color(t.accent).bg(t.soft).text_size(12.8).text_color(t.foreground))
         .child(this.button("md-line-go", "Go", t, (_e, cx) => { this.goToLine(this.lineInput.value(), cx); cx.notify(); }, true))
-        .child(this.button("md-line-cancel", "✕", t, (_e, cx) => { this.goingTo = false; this.handle.focus(); cx.notify(); }))))
+        .child(this.button("md-line-cancel", "✕", t, (_e, cx) => { this.goingTo = false; this.backToText(); cx.notify(); }))))
       .when(this.finding, el => el.child(h_flex().h(36).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
         .child(Input.new(this.findInput).w(280).h(26).px(8).rounded(7).border_1().border_color(t.input).bg(t.soft).text_size(12.8).text_color(t.foreground))
         .child(div().min_w(70).flex_none().text_size(12).text_color(this.query && !this.matches.length ? t.blocked : t.dim)

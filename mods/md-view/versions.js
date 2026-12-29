@@ -31,9 +31,11 @@ export function pastRelease(view) { view.pastCode?.release(); view.pastCode = nu
 // Turns History or Blame on, or off when it shows already.
 export function togglePast(view, what, cx) {
   if (view.editing) { view.say("Stop editing first (Esc)", cx); return; }
-  if (view.past === what) { closePast(view); return; }
+  if (view.past === what) { closePast(view); view.backToText(); return; }
   if (view.past) closePast(view);
   view.closeFind(); view.showDiff = false; view.past = what;
+  // Blame opens at the caret's line; the preview has none, so there at the line last gone to.
+  if (what === "blame") view.blameAt = (view.source && view.code ? view.caretLine() : view.placeLine ?? 0) - 1;
   view.handle.focus();
   loadPast(view, cx);
 }
@@ -112,7 +114,7 @@ async function loadHistory(view, cx, top, head) {
 export function showVersion(view, cx, keep = false) {
   const list = view.versions, v = list?.[view.versionAt], { file, dir } = place(), token = view.pastToken = {};
   if (!v) return;
-  if (!keep) { pastRelease(view); view.pastDiff = null; view.pastNote = "Reading…"; cx.notify(); }
+  if (!keep) { pastRelease(view); view.pastDiff = null; view.pastNote = "Reading…"; view.pastScroll.scroll_to_item(0); cx.notify(); }
   cx.spawn(async cx => {
     const stale = () => view.pastToken !== token, blob = c => `${c.hash}:${c.path}`;
     const done = note => { if (!stale()) { if (note) view.pastDiff = null; view.pastNote = note; cx.notify(); } };
@@ -173,9 +175,11 @@ async function loadBlame(view, cx) {
   // As a diff in which nothing changed: the same colours, built in parts.
   const made = await build([`@@ -1,${text.length} +1,${text.length} @@`, ...text], file, async () => { await cx.sleep(1); });
   if (view.pastToken !== token || view.past !== "blame") return;
+  const opened = !view.blame;
   view.pastTop = top;
   view.blame = { rows: made.unified.slice(1), of, wide: made.wide, digits: made.digits };
   view.blameAt = Math.min(view.blameAt, of.length - 1); view.pastNote = "";
+  if (opened) view.pastScroll.scroll_to_item(Math.max(0, view.blameAt), "center");
   cx.notify();
 }
 
@@ -196,6 +200,11 @@ export function pastKey(view, k, cx) {
       return true;
     }
     if (k === "enter") { review(view, view.versions[view.versionAt]); return true; }
+  }
+  if (view.past === "blame" && view.blame) {
+    const last = view.blame.of.length - 1, page = Math.max(1, Math.floor(view.pastScroll.viewport_size().height / ROW) - 1);
+    const by = step || { pageup: -page, pagedown: page, home: -last, end: last }[k];
+    if (by) { view.blameAt = Math.max(0, Math.min(last, view.blameAt + by)); view.pastScroll.scroll_to_item(view.blameAt); return true; }
   }
   if (view.past === "blame" && k === "enter" && view.blameAt >= 0) { review(view, view.blame?.of[view.blameAt]); return true; }
   return false;
@@ -255,13 +264,13 @@ function historyPanel(view, t, dark, mono) {
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim).child(to ? `${short(v)} against ${short(to)}` : ""))
         .when(view.versionShow !== "text", el => el.child(view.button("md-past-split", o.split ? "Side by side" : "Unified", t, (_e, cx) => { view.setDiff(d => { d.split = !d.split; }, cx); cx.notify(); })))
         .child(view.button("md-past-commit", "Open commit", t, () => review(view, v), false, "The whole commit in Review · Enter"))
-        .child(view.button("md-past-close", "✕", t, (_e, cx) => { closePast(view); cx.notify(); }, false, "Back to the file · Esc")))
+        .child(view.button("md-past-close", "✕", t, (_e, cx) => { closePast(view); view.backToText(); cx.notify(); }, false, "Back to the file · Esc")))
       .child(body));
 }
 
 // Rows of code in a list of their own, drawn only where they are seen.
 const lines = (view, id, rows, wide, mono, draw, colors, click) => {
-  const list = v_virtual_list(id, rows.length, ROW, i => String(i), range => rows.slice(range.start, range.end).map((r, k) => draw(r, colors, range.start + k))).size_full();
+  const list = v_virtual_list(id, rows.length, ROW, i => String(i), range => rows.slice(range.start, range.end).map((r, k) => draw(r, colors, range.start + k))).track_scroll(view.pastScroll).size_full();
   return div().flex_1().min_h(0).relative().font_family(mono).text_size(FONT)
     .child(div().id(`${id}-x`).size_full().overflow_x_scrollbar().child(div().w_full().min_w(wide).h_full().child(click ? list.on_item_click(click) : list)))
     .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0());
@@ -273,10 +282,10 @@ function blamePanel(view, t, dark, mono) {
   return v_flex().flex_1().min_h(0)
     .child(bar(t)
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(c ? t.foreground : t.dim)
-        .child(c ? `${c.hash ? `${short(c)} · ` : ""}${c.author}${c.hash ? ` · ${day(c.at)}` : ""} · ${c.subject}` : "Click a line for its commit, twice to open it in Review"))
+        .child(c ? `${c.hash ? `${short(c)} · ` : ""}${c.author}${c.hash ? ` · ${day(c.at)}` : ""} · ${c.subject}` : "Click a line or go to it with ↑↓ for its commit; twice, or Enter, opens it in Review"))
       .child(view.button("md-blame-history", "File history", t, (_e, cx) => { togglePast(view, "history", cx); cx.notify(); }, false, "Every version of this file · Alt+H"))
       .when(Boolean(c?.hash), el => el.child(view.button("md-blame-commit", "Open commit", t, () => review(view, c), false, "The whole commit in Review · Enter")))
-      .child(view.button("md-blame-close", "✕", t, (_e, cx) => { closePast(view); cx.notify(); }, false, "Back to the file · Esc")))
+      .child(view.button("md-blame-close", "✕", t, (_e, cx) => { closePast(view); view.backToText(); cx.notify(); }, false, "Back to the file · Esc")))
     .child(lines(view, "md-blame", b.rows, Math.max(300, NOTE + b.wide * CHAR + Math.ceil(b.digits * CHAR) + 40), mono, (r, colors, i) => {
       // Said once for each run of lines of one commit; the lines of the commit picked are tinted together.
       const of = b.of[i], first = i === 0 || b.of[i - 1] !== of;

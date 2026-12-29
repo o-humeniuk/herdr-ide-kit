@@ -4,8 +4,11 @@ uncommitted line, the hand-over of a commit to Review, and both opened by key on
 Needs Herdr on this machine: it opens a second window with a home of its own. Run by hand: python tests/window/past.py [picture.png]"""
 import sys,os,time,json,tempfile,subprocess;sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","..","src"));import scenes as sc
 f=os.path.realpath(tempfile.mkdtemp(prefix="herdr-kit-scenes-"));w=None;n=0;bad=0
+# Whose viewer is asked, once two are open: a tab that lost the keyboard speaks too, and may speak last.
+who="new.txt"
 def state():
     for x in sorted((x for x in os.listdir(w.home) if x.startswith("st.")),reverse=True):
+        if not x.endswith(who+".json"):continue
         try:return json.load(open(w.home+"/"+x,encoding="utf-8"))
         except (ValueError,OSError):pass
     return {}
@@ -29,7 +32,7 @@ DRIVE='''
     if (String(props()?.file).includes("herdr-kit-scenes-")) cx.timer.every(200, cx => { cx.spawn(async cx => { try {
       const s = { ask: shared('md-view.ask') ?? null, file: props().file.split('/').pop(), kb: this.handle.is_focused(), front: focused()?.tab, showDiff: this.showDiff, log: panes().some(p => p.mod === 'history'), past: this.past, note: this.pastNote, n: this.versions?.map(v => [v.subject, v.path]), at: this.versionAt, text: this.pastCode?.value?.() ?? null, view: this.text,
         diff: this.pastDiff?.unified.filter(r => r.kind !== "@").map(r => r.kind + r.text), blame: this.blame?.of.map(c => [c.author, c.subject]), rows: this.blame?.rows.map(r => r.text), want: shared("review")?.want ?? null };
-      const j = JSON.stringify(s); if (j !== this.__j) { this.__j = j; await __w('%s/st.' + Date.now() + '.json', j, null).catch(() => {}); }
+      const j = JSON.stringify(s); if (j !== this.__j) { this.__j = j; await __w('%s/st.' + Date.now() + '.' + s.file + '.json', j, null).catch(() => {}); }
       const d = JSON.parse(await readTextFile('%s/do.txt') ?? "null");
       if (d && d[0] > (globalThis.__done ?? 0)) { globalThis.__done = d[0]; '''+ACTS+'''[d[1]]?.(); cx.notify(); }
     } catch (e) { } }); });
@@ -70,7 +73,7 @@ try:
     git("commit","-qam","third");ok("a commit adds a version",lambda s:[v[0] for v in s["n"]]==["third","second line","renamed","made"],12)
     tell("esc");time.sleep(.5);tell("blame");ok("blame again",lambda s:len(s["blame"])==7)
     tell("line1");time.sleep(.5);tell("open");ok("the commit goes to Review, by its path then",lambda s:s["want"]["mode"]=="commit" and s["want"]["path"]=="src/old.txt")
-    files(".gitignore","alt-h");ok("Files, Alt+H on a file: its history",lambda s:s["past"]=="history" and s["n"]==[["x",".gitignore"]] and s["kb"],10)
+    who=".gitignore";files(".gitignore","alt-h");ok("Files, Alt+H on a file: its history",lambda s:s["past"]=="history" and s["n"]==[["x",".gitignore"]] and s["kb"],10)
     files(".gitignore","alt-b");ok("Alt+B on it, its tab open: its blame",lambda s:s["past"]=="blame" and s["blame"][0][1]=="x",10)
     files(".gitignore","alt-b");time.sleep(2);ok("again: it stays",lambda s:s["past"]=="blame")
     ok("the key is used up",lambda s:s["ask"] is None)

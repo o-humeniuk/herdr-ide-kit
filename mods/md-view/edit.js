@@ -17,6 +17,7 @@ export function cannotEdit(view) {
 // Unsaved text is kept as a draft while it is typed, so no way of closing the tab (Herdr's own key and menu, the window,
 // a crash) loses it: the next viewer of the file offers it back. { text, base: the file as it was read, at }.
 const draftKey = () => `draft:${tabKey(props()?.file ?? "", props()?.on ?? null)}`;
+const storeDraft = view => localStorage.setItem(draftKey(), JSON.stringify({ text: view.code.value(), base: view.raw, at: Date.now() }));
 function keepDraft(view, cx) {
   if (view.drafting) return;
   view.drafting = true;
@@ -24,7 +25,7 @@ function keepDraft(view, cx) {
     await cx.sleep(600);
     view.drafting = false;
     try {
-      if (view.editing && view.dirty && view.code) localStorage.setItem(draftKey(), JSON.stringify({ text: view.code.value(), base: view.raw, at: Date.now() }));
+      if (view.editing && view.dirty && view.code) storeDraft(view);
     } catch { /* full: the text stays in the editor */ }
   });
 }
@@ -79,12 +80,20 @@ export function startEdit(view, cx) {
   view.code.focus();
 }
 
-// Back to reading: the file is read again, so the preview, the outline and search see what was saved.
-export function stopEdit(view, cx) {
+// Back to reading: the file is read again, so the preview, the outline and search see what was saved. With no edits of
+// its own it leaves a draft that is still offered alone.
+export function stopEdit(view, cx, keep = false) {
+  if (view.dirty && !keep) dropDraft(view);
   view.editing = false; view.dirty = false; view.conflict = false; view.asking = false;
-  view.flagEditing(); dropDraft(view);
+  view.flagEditing();
   view.load(cx, { force: true });
   view.handle.focus();
+}
+
+// After a refused save: the file as it is on disk now, with the edits kept as a draft that the bar offers to restore.
+export function reloadKeeping(view, cx) {
+  try { storeDraft(view); } catch { view.say("Not reloaded: there is no room to keep your edits", cx); return; }
+  stopEdit(view, cx, true);
 }
 
 // Esc: leaves editing, after asking when there are unsaved edits.

@@ -16,7 +16,8 @@ export const isLogFile = path => /\.(log|out)$|\.log\.[\w.-]+$/i.test((path ?? "
 // PART, PART_CHARS: how much is classified in one step (Herdr stops a long one). BEHIND: with more bytes than this waiting,
 // the end is read again instead: `exec` returns 8 MiB at most, the worker's tail 4.
 const PART = 5000, PART_CHARS = 200000, BEHIND = 4 << 20;
-const FIRST = 5000, KEEP = 50000, ROW = 20, CHAR = 7.55, WIDEST = 3000;
+export const LOG_ROW = 20;
+const FIRST = 5000, KEEP = 50000, CHAR = 7.55, WIDEST = 3000;
 
 const kindOf = text => isFrameLine(text) ? "frame"
   : /\b(ERROR|FATAL|SEVERE)\b|^\s*Caused by:|^\S*(Exception|Error)\b/.test(text) ? "error"
@@ -52,13 +53,13 @@ const rows = L => {
 // Enter: the next ERROR line. Steps on from the one gone to last while the log has not scrolled since: near the end the
 // scroll cannot move, so the offset alone would find the same line again.
 function nextError(view, cx) {
-  const L = view.log, list = rows(L), top = Math.round(view.logScroll.offset().y / ROW), s = L.stepped;
+  const L = view.log, list = rows(L), top = Math.round(view.logScroll.offset().y / LOG_ROW), s = L.stepped;
   const from = s && s.shown === L.shown && s.count === L.lines.length && (s.top === null || s.top === top) ? s.at : top;
   const at = list.findIndex((i, k) => k > from && L.lines[i].kind === "error");
   if (at < 0) return;
   L.follow = false; view.logScroll.scroll_to_item(at, "top");
   const mark = L.stepped = { shown: L.shown, count: L.lines.length, at, top: null };
-  cx.spawn(async cx => { await cx.sleep(80); if (L.stepped === mark) mark.top = Math.round(view.logScroll.offset().y / ROW); });
+  cx.spawn(async cx => { await cx.sleep(80); if (L.stepped === mark) mark.top = Math.round(view.logScroll.offset().y / LOG_ROW); });
 }
 
 // Takes in what was read, up to `size` of the file. The lines are made in parts beside the log and put in at once, with the
@@ -169,10 +170,10 @@ export function logClick(view, file, key, cx) {
 function lineEl(l, t, dark) {
   const color = l.kind === "error" ? t.ansi1 : l.kind === "warn" ? t.ansi3 : l.kind === "frame" ? t.dim : dark ? "#bcbec4" : t.foreground;
   const text = l.text.length > WIDEST ? l.text.slice(0, WIDEST) + "…" : l.text || " ";
-  if (l.kind !== "frame") return div().h(ROW).flex_none().px(10).text_color(color).child(text);
+  if (l.kind !== "frame") return div().h(LOG_ROW).flex_none().px(10).text_color(color).child(text);
   // The "File.java:123" of a frame as a link.
   const f = parseFrame(text), [a, b] = f?.at ?? [text.length, text.length];
-  return h_flex().h(ROW).flex_none().px(10).text_color(color)
+  return h_flex().h(LOG_ROW).flex_none().px(10).text_color(color)
     .child(div().flex_none().child(text.slice(0, a))).child(div().flex_none().text_color(t.accent).child(text.slice(a, b))).child(div().flex_none().child(text.slice(b) || " "));
 }
 
@@ -189,7 +190,7 @@ export function logPanel(view, file, t, dark, mono) {
         .on_scroll_wheel((e, cx) => { if ((e.delta?.y ?? 0) > 0 && L.follow) { L.follow = false; cx.notify(); } })
         .child(div().id("md-log-x").size_full().overflow_x_scrollbar()
           .child(div().w_full().min_w(Math.max(300, L.widest * CHAR + 40)).h_full()
-            .child(v_virtual_list("md-log", list.length, ROW, i => String(list[i]), range => list.slice(range.start, range.end).map(i => lineEl(L.lines[i], t, dark)))
+            .child(v_virtual_list("md-log", list.length, LOG_ROW, i => String(list[i]), range => list.slice(range.start, range.end).map(i => lineEl(L.lines[i], t, dark)))
               .track_scroll(view.logScroll).size_full()
               .on_item_click((key, cx) => logClick(view, file, key, cx)))))
         .child(Scrollbar.vertical("md-log").viewport_from_layout().absolute().inset_0());
