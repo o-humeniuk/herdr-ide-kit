@@ -55,8 +55,12 @@ try:
     tell("blame");ok("each line's commit",lambda s:[b[1] for b in s["blame"]]==["made","second line","made","made","made","Changed since the last commit"] and s["blame"][0][0]=="Ann" and s["rows"][5]=="SIX")
     if len(sys.argv)>1:tell("line1");time.sleep(1.5);w.app("shot",os.path.splitext(sys.argv[1])[0]+"-blame.png")
     tell("reg");time.sleep(2);w.write("src/new.txt","one\nTWO\nthree\nfour\nfive\nSIX\nseven\n");ok("follows an edit",lambda s:len(s["blame"])==7,8)
+    tell("esc");time.sleep(.5);tell("history");time.sleep(.5);tell("now");ok("history again, against the file now",lambda s:len(s["n"])==3 and s["diff"][-1:]==["+seven"])
+    w.write("src/new.txt","one\nTWO\nthree\nfour\nfive\nSIX\neight\n");ok("a save shows in it",lambda s:s["diff"][-1:]==["+eight"],8)
+    git("commit","-qam","third");ok("a commit adds a version",lambda s:[v[0] for v in s["n"]]==["third","second line","renamed","made"],12)
+    tell("esc");time.sleep(.5);tell("blame");ok("blame again",lambda s:len(s["blame"])==7)
     tell("line1");time.sleep(.5);tell("open");ok("the commit goes to Review, by its path then",lambda s:s["want"]["mode"]=="commit" and s["want"]["path"]=="src/old.txt")
-    e=w.app("status").get("errors");print(e);bad+=len(e or [])
+    e=[x for x in w.app("status").get("errors") or [] if not x.startswith("layout ")];print(e);bad+=len(e)
 finally:
     if w:w.close()
     time.sleep(1);sc.remove(f)

@@ -3,8 +3,8 @@
 // file with the commit each line comes from beside it. Works on another machine too: all of it is git.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, v_virtual_list } from "gpui-base";
-import { exec, focused, spaces, props } from "herdr";
-import { repoTop } from "./repo.js";
+import { exec, focused, spaces, props, readTextFile } from "herdr";
+import { headOf, repoTop } from "./repo.js";
 import { openCommit } from "./open.js";
 import { ROW, CHAR, FONT, diffArgs, build, addedFile, palette, row, plainRow } from "./diff.js";
 
@@ -23,6 +23,8 @@ const git = (args, cwd) => exec("git", ["--no-optional-locks", "--literal-pathsp
 export function pastInit(view) {
   view.past = null; view.versions = null; view.versionAt = 0; view.versionTo = null; view.versionShow = "change";
   view.pastDiff = null; view.pastNote = ""; view.pastCode = null; view.blame = null; view.blameAt = -1;
+  // The commit the versions were read at; the read under way; and whether the file was saved since the last look.
+  view.pastHead = null; view.pastBusy = null; view.pastSaved = false;
 }
 export function pastRelease(view) { view.pastCode?.release(); view.pastCode = null; }
 
@@ -37,43 +39,81 @@ export function togglePast(view, what, cx) {
 }
 export function closePast(view) { pastRelease(view); pastInit(view); }
 
-// Also after the file changed under it.
+// Also after the file changed under it. One read at a time: a file saved again and again gets one more after it.
 export function loadPast(view, cx) {
-  if (view.past === "blame") loadBlame(view, cx); else if (view.past === "history") loadHistory(view, cx);
-}
-
-function loadHistory(view, cx) {
-  const { dir, name } = place(), token = view.pastToken = {};
-  if (!view.versions) view.pastNote = "Reading the file's history…";
+  if (!view.past) return;
+  view.pastSaved = true;
+  if (view.pastBusy) { view.pastBusy.again = true; return; }
+  const run = view.pastBusy = { again: false };
+  if (view.past === "history" && !view.versions) view.pastNote = "Reading the file's history…";
   cx.spawn(async cx => {
-    const top = await repoTop(dir, machine());
-    const r = top ? await git(["log", "--follow", `-n${MAX}`, "--format=%x01%H%x1f%an%x1f%at%x1f%s", "--name-only", "--", name], dir) : null;
-    if (view.pastToken !== token || view.past !== "history") return;
-    if (!r || r.code !== 0) { view.versions = null; view.pastNote = !top ? "This file is not in a git repository" : r ? "This repository has no commits yet" : "git did not answer"; cx.notify(); return; }
-    const kept = view.versions?.[view.versionAt]?.hash;
-    let path = null;
-    view.versions = r.stdout.replace(/\r\n/g, "\n").split("\x01").slice(1).map(part => {
-      const [head, ...rest] = part.split("\n"), [hash, author, at, subject] = head.split("\x1f");
-      // A merge names no file: it is where the commit above it is.
-      path = rest.find(Boolean)?.replace(/^"(.*)"$/, "$1") ?? path;
-      return { hash, author, at: +at * 1000, subject, path };
-    });
-    view.pastTop = top;
-    if (!view.versions.length) { view.pastNote = "A new file: git has no earlier version of it"; cx.notify(); return; }
-    view.versionAt = Math.max(0, view.versions.findIndex(v => v.hash === kept));
-    showVersion(view, cx);
+    try {
+      do { run.again = false; await (view.past === "blame" ? loadBlame(view, cx) : checkHistory(view, cx)); } while (run.again && view.pastBusy === run);
+    } finally { if (view.pastBusy === run) view.pastBusy = null; }
   });
 }
 
+// From a timer: a commit made while the history shows adds a version. Reads a few small files, starts no process.
+export function pastMoved(view, cx) {
+  if (view.past !== "history" || view.pastBusy || view.pastHead === null) return;
+  const head = view.pastHead;
+  cx.spawn(async cx => {
+    const top = await repoTop(place().dir, machine()), now = top ? await headSign(top, false) : null;
+    if (now !== null && now !== head && view.pastHead === head && view.past === "history" && !view.pastBusy) loadPast(view, cx);
+  });
+}
+
+// A text that changes with each commit: the branch and what its ref file holds (none when packed; a commit writes one).
+// Where the refs are elsewhere (a worktree, a reftable) git is asked, or null without `ask`.
+async function headSign(top, ask = true) {
+  const h = await headOf(top, machine());
+  if (h.head && !h.linked && h.branch !== ".invalid")
+    return `${h.branch} ${(await readTextFile(`${top}/.git/refs/heads/${h.branch}`, { on: machine() }).catch(() => null))?.trim() ?? ""}`;
+  if (!ask) return null;
+  const r = await git(["rev-parse", "--verify", "--quiet", "HEAD"], top);
+  return r ? `git ${r.stdout.trim()}` : null;
+}
+
+// The versions come from HEAD, not from the file: they are read again only when it moved. A save changes "Against now".
+async function checkHistory(view, cx) {
+  const top = await repoTop(place().dir, machine()), head = top ? await headSign(top) : null;
+  if (view.past !== "history") return;
+  const saved = view.pastSaved;
+  view.pastSaved = false;
+  if (head === null || head !== view.pastHead) await loadHistory(view, cx, top, head);
+  else if (saved && view.versionShow === "now" && view.versions?.length) showVersion(view, cx, true);
+}
+
+async function loadHistory(view, cx, top, head) {
+  const { dir, name } = place(), token = view.pastToken = {};
+  const r = top ? await git(["log", "--follow", `-n${MAX}`, "--format=%x01%H%x1f%an%x1f%at%x1f%s", "--name-only", "--", name], dir) : null;
+  if (view.pastToken !== token || view.past !== "history") return;
+  view.pastHead = r ? head : null;
+  if (!r || r.code !== 0) { view.versions = null; view.pastNote = !top ? "This file is not in a git repository" : r ? "This repository has no commits yet" : "git did not answer"; cx.notify(); return; }
+  const kept = view.versions?.[view.versionAt]?.hash;
+  let path = null;
+  view.versions = r.stdout.replace(/\r\n/g, "\n").split("\x01").slice(1).map(part => {
+    const [head, ...rest] = part.split("\n"), [hash, author, at, subject] = head.split("\x1f");
+    // A merge names no file: it is where the commit above it is.
+    path = rest.find(Boolean)?.replace(/^"(.*)"$/, "$1") ?? path;
+    return { hash, author, at: +at * 1000, subject, path };
+  });
+  view.pastTop = top;
+  if (!view.versions.length) { view.pastNote = "A new file: git has no earlier version of it"; cx.notify(); return; }
+  view.versionAt = Math.max(0, view.versions.findIndex(v => v.hash === kept));
+  showVersion(view, cx);
+}
+
 // The picked version as asked for: what its commit changed, against another version or the file now, or its text.
-export function showVersion(view, cx) {
+// `keep`: the same again after a save; what shows stays until the new one is there.
+export function showVersion(view, cx, keep = false) {
   const list = view.versions, v = list?.[view.versionAt], { file, dir } = place(), token = view.pastToken = {};
   if (!v) return;
-  pastRelease(view); view.pastDiff = null; view.pastNote = "Reading…"; cx.notify();
+  if (!keep) { pastRelease(view); view.pastDiff = null; view.pastNote = "Reading…"; cx.notify(); }
   cx.spawn(async cx => {
     const stale = () => view.pastToken !== token, blob = c => `${c.hash}:${c.path}`;
-    const done = note => { if (!stale()) { view.pastNote = note; cx.notify(); } };
-    const pause = async (n, total) => { done(`Loading… ${Math.round(n * 100 / total)}%`); await cx.sleep(1); };
+    const done = note => { if (!stale()) { if (note) view.pastDiff = null; view.pastNote = note; cx.notify(); } };
+    const pause = async (n, total) => { if (!keep) done(`Loading… ${Math.round(n * 100 / total)}%`); await cx.sleep(1); };
     if (view.versionShow === "text") {
       const r = await git(["show", blob(v)], dir);
       if (stale()) return;
@@ -108,34 +148,32 @@ export function showVersion(view, cx) {
   });
 }
 
-function loadBlame(view, cx) {
+async function loadBlame(view, cx) {
   const { file, dir, name } = place(), token = view.pastToken = {};
   if (!view.blame) view.pastNote = "Asking git where each line comes from…";
-  cx.spawn(async cx => {
-    const top = await repoTop(dir, machine()), r = top ? await git(["blame", "--porcelain", "--", name], dir) : null;
-    if (view.pastToken !== token || view.past !== "blame") return;
-    if (!r || r.code !== 0) { view.blame = null; view.pastNote = !top ? "This file is not in a git repository" : r ? "A new file: git does not know it yet" : "git did not answer"; cx.notify(); return; }
-    const commits = new Map(), of = [], text = [];
-    let c = null, seen = 0;
-    for (const raw of r.stdout.split("\n")) {
-      if (++seen % 20000 === 0) await cx.sleep(1);
-      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw, head = /^([0-9a-f]{40,64}) \d+ \d+/.exec(line);
-      if (line[0] === "\t") { of.push(c); text.push(` ${line.slice(1)}`); }
-      else if (head) { c = commits.get(head[1]); if (!c) commits.set(head[1], c = { hash: /^0+$/.test(head[1]) ? null : head[1], author: "", at: 0, subject: "", path: null }); }
-      else if (line.startsWith("author ")) c.author = c.hash ? line.slice(7) : "Not committed";
-      else if (line.startsWith("author-time ")) c.at = +line.slice(12) * 1000;
-      else if (line.startsWith("summary ")) c.subject = c.hash ? line.slice(8) : "Changed since the last commit";
-      else if (line.startsWith("filename ")) c.path = line.slice(9);
-    }
-    if (!of.length) { view.blame = null; view.pastNote = "An empty file"; cx.notify(); return; }
-    // As a diff in which nothing changed: the same colours, built in parts.
-    const made = await build([`@@ -1,${text.length} +1,${text.length} @@`, ...text], file, async () => { await cx.sleep(1); });
-    if (view.pastToken !== token || view.past !== "blame") return;
-    view.pastTop = top;
-    view.blame = { rows: made.unified.slice(1), of, wide: made.wide, digits: made.digits };
-    view.blameAt = Math.min(view.blameAt, of.length - 1); view.pastNote = "";
-    cx.notify();
-  });
+  const top = await repoTop(dir, machine()), r = top ? await git(["blame", "--porcelain", "--", name], dir) : null;
+  if (view.pastToken !== token || view.past !== "blame") return;
+  if (!r || r.code !== 0) { view.blame = null; view.pastNote = !top ? "This file is not in a git repository" : r ? "A new file: git does not know it yet" : "git did not answer"; cx.notify(); return; }
+  const commits = new Map(), of = [], text = [];
+  let c = null, seen = 0;
+  for (const raw of r.stdout.split("\n")) {
+    if (++seen % 20000 === 0) await cx.sleep(1);
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw, head = /^([0-9a-f]{40,64}) \d+ \d+/.exec(line);
+    if (line[0] === "\t") { of.push(c); text.push(` ${line.slice(1)}`); }
+    else if (head) { c = commits.get(head[1]); if (!c) commits.set(head[1], c = { hash: /^0+$/.test(head[1]) ? null : head[1], author: "", at: 0, subject: "", path: null }); }
+    else if (line.startsWith("author ")) c.author = c.hash ? line.slice(7) : "Not committed";
+    else if (line.startsWith("author-time ")) c.at = +line.slice(12) * 1000;
+    else if (line.startsWith("summary ")) c.subject = c.hash ? line.slice(8) : "Changed since the last commit";
+    else if (line.startsWith("filename ")) c.path = line.slice(9);
+  }
+  if (!of.length) { view.blame = null; view.pastNote = "An empty file"; cx.notify(); return; }
+  // As a diff in which nothing changed: the same colours, built in parts.
+  const made = await build([`@@ -1,${text.length} +1,${text.length} @@`, ...text], file, async () => { await cx.sleep(1); });
+  if (view.pastToken !== token || view.past !== "blame") return;
+  view.pastTop = top;
+  view.blame = { rows: made.unified.slice(1), of, wide: made.wide, digits: made.digits };
+  view.blameAt = Math.min(view.blameAt, of.length - 1); view.pastNote = "";
+  cx.notify();
 }
 
 // The commit in Review, in this viewer's space.

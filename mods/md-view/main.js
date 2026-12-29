@@ -16,7 +16,7 @@ import { isLogFile, logInit, loadLog, pollLog, logPanel } from "./log.js";
 import { gitTools } from "./frames.js";
 import { cannotEdit, startEdit, stopEdit, escapeEdit, save, dropDraft, findDraft, restoreDraft } from "./edit.js";
 import { cells, isSeparator, copyRich } from "./rich.js";
-import { pastInit, pastRelease, togglePast, closePast, loadPast, showVersion, pastKey, pastPanel } from "./versions.js";
+import { pastInit, pastRelease, togglePast, closePast, loadPast, pastMoved, showVersion, pastKey, pastPanel } from "./versions.js";
 import { structureOf, codeStructure } from "./structure.js";
 
 // The machine the file is on (a space's `machine`), or null for this computer.
@@ -231,7 +231,7 @@ export default class MdView extends View {
     // One timer, and it works only while this tab is in front: then the theme, the tab names, the place for Back,
     // the edit flag for the tab cap, and the file on disk. When the tab comes to the front or leaves it, the time is
     // noted for the tab cap: shared state is written then only.
-    let tick = 0, front = false;
+    let tick = 0, beat = 0, front = false;
     cx.timer.every(1500, cx => {
       const tab = shared("md-view")?.tabs?.[tabKey(file ?? "", machine())], now = Boolean(tab) && focused()?.tab === tab;
       if (tab && now !== front) setShared("md-view.seen", { ...(shared("md-view.seen") ?? {}), [tab]: Date.now() });
@@ -241,6 +241,7 @@ export default class MdView extends View {
       nameTabs(file);
       this.here(file, cx, true);
       this.flagEditing();
+      if (++beat % 4 === 0 && window()?.active !== false) pastMoved(this, cx);
       // A file here is followed by the watch below; read every 1.5 seconds only when it cannot watch, every 4.5 on
       // another machine (Herdr watches this computer's folders only).
       // A change met while the window was not the active one is read when it is again: the watch tells it only once.
