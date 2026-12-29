@@ -123,7 +123,8 @@ def tree_of(root, index_file):
             except OSError:
                 time.sleep(0.05)
         raise
-    if ".lock" in (added.stderr or ""):
+    # Named in full: git also warns about line ends in the person's own yarn.lock.
+    if os.path.basename(index_file) + ".lock" in (added.stderr or ""):
         return None
     # Nothing changed since the last snapshot: git left the index as it was, and its tree is known.
     told, mark = index_file + ".tree", index_mark(index_file)
@@ -213,8 +214,6 @@ def snapshot(cwd, folder=None):
                 return name, tree
         except OSError:
             pass
-        # Another snapshot of this repository holds the kept index (two agents at once), or there is none.
-        return copied(name, root, index)
     except subprocess.TimeoutExpired:
         # Gigabytes of new files: every prompt and turn end would try again, in vain. The other repositories go on.
         try:
@@ -223,6 +222,11 @@ def snapshot(cwd, folder=None):
         except OSError:
             pass
         return None
+    # Another snapshot of this repository holds the kept index (two agents at once), or there is none.
+    try:
+        return copied(name, root, index)
+    except subprocess.TimeoutExpired:
+        return None  # no rest: the snapshot that holds the kept index makes the next one quick
 
 
 def copied(name, root, index):
@@ -820,15 +824,23 @@ def snap(job):
             if r not in known:
                 new.add(got[0])
     target = os.path.join(folder, "turns.json")
+    # The agent changed into this repository during the turn: no prompt opened one here.
+    if found and job["event"] == "Stop" and found[0] not in known and not open_turn(target, found[0], job["session"]):
+        new.add(found[0])
+    # The turn under way in the agent's folder: when it began and its prompt, for the repositories met during it.
+    started = open_turn(target, found[0], job["session"]) if found and new and job["event"] == "Stop" else {}
+    firsts = {}
+    for r in new if job["event"] == "Stop" else ():
+        try:
+            firsts[r] = first_tree(r, trees[r], started.get("at", job["at"]), (extra or {}).get("edits") or [])
+        except subprocess.SubprocessError:
+            del trees[r]  # git was too slow there: the other repositories keep their turn
     if not trees:
         # Else the whole transcript would be read again at every turn's end.
         if extra and "scan" in extra:
             early = {k: extra[k] for k in EARLY if extra.get(k)}
             locked(target, lambda: keep_index(folder, job["session"], [], job["at"], extra["scan"], early))
         return
-    # The turn under way in the agent's folder: when it began and its prompt, for the repositories met during it.
-    started = open_turn(target, found[0], job["session"]) if found and new and job["event"] == "Stop" else {}
-    firsts = {r: first_tree(r, trees[r], started.get("at", job["at"]), (extra or {}).get("edits") or []) for r in new} if job["event"] == "Stop" else {}
 
     def change():
         for root, tree in trees.items():

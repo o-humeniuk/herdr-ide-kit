@@ -167,6 +167,58 @@ class Snap(Scratch):
         self.assertIsNotNone(self.turn.snapshot(self.path("one"), os.path.dirname(kept)))
         self.assertFalse(os.path.exists(marker))
 
+    def test_a_lock_file_of_the_project(self):
+        self.git("config", "core.autocrlf", "true", cwd=self.path("one"))
+        self.snap("UserPromptSubmit", "one")
+        with open(self.path("one", "yarn.lock"), "wb") as f:
+            f.write(b"a\nb\n")  # git warns about its line ends, by name
+        self.say(self.edited(self.path("one", "yarn.lock")))
+        self.snap("Stop", "one")
+        self.assertEqual(len(self.sessions("one")["turns"]), 1)
+
+    def test_too_slow_beside_another_snapshot_does_not_rest(self):
+        self.snap("UserPromptSubmit", "one")
+        kept = self.path(".claude", "run", "herdr-recent", "index")
+        lock = os.path.join(kept, next(f for f in os.listdir(kept) if "." not in f) + ".lock")
+        with open(lock, "w"):
+            pass
+        git = self.turn.git
+
+        def slow(args, cwd, env=None, given=None):
+            if args[0] == "add" and "herdr-turn-" in env["GIT_INDEX_FILE"]:
+                raise subprocess.TimeoutExpired("git", 60)
+            return git(args, cwd, env, given)
+        self.turn.git = slow
+        self.assertIsNone(self.turn.snapshot(self.path("one"), os.path.dirname(kept)))
+        os.remove(lock)
+        self.assertIsNotNone(self.turn.snapshot(self.path("one"), os.path.dirname(kept)))
+
+    def test_into_a_repository_during_a_turn(self):
+        self.say({"type": "user", "message": {"content": "hi"}}, {"type": "custom-title", "customTitle": "Name"}, self.edited("p1"))
+        self.snap("Stop", "plain")
+        self.snap("UserPromptSubmit", "plain")
+        self.write("one/b", "2")
+        self.say(self.edited(self.path("one", "b")))
+        self.snap("Stop", "one")
+        s = self.sessions("one")
+        self.assertEqual((s["title"], len(s["turns"])), ("Name", 1))
+        self.assertNotIn("early", self.index())
+
+    def test_git_too_slow_for_a_new_repository(self):
+        self.snap("UserPromptSubmit", "one")
+        self.write("one/c", "2")
+        self.write("two/b", "2")
+        self.say(self.edited(self.path("two", "b")))
+        first = self.turn.first_tree
+
+        def slow(root, *rest):
+            if root.endswith("two"):
+                raise subprocess.TimeoutExpired("git", 60)
+            return first(root, *rest)
+        self.turn.first_tree = slow
+        self.snap("Stop", "one")
+        self.assertEqual(len(self.sessions("one")["turns"]), 1)
+
     def test_a_real_git_that_is_stopped(self):
         for i in range(300):
             self.write("one/n%d" % i, str(i) * 20000)
