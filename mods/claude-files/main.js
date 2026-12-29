@@ -124,6 +124,10 @@ function changeDue(context, now) {
 }
 // A root row with its branch line under the path.
 const ROOT_H = 54;
+// Puts a folder's listing into a tree, unless it is the one there: the rows are made again after every set.
+function keep(entries, path, list) {
+  if (!entries.has(path) || JSON.stringify(entries.get(path)) !== JSON.stringify(list)) entries.set(path, list);
+}
 // The letters of Herdr's own Changes panel: U a conflict, D deleted, A new (untracked too), else M.
 // A root's branch line: the branch, and how many files under the root git sees changed.
 function rootChanges(repo, tree, base) {
@@ -131,7 +135,7 @@ function rootChanges(repo, tree, base) {
   return `${repo.branch || "git"}${n ? ` · ${n} changed` : ""}`;
 }
 // How many changed files each folder holds, at any depth: worked out once per git status read (a tree's marks are a
-// new object each time), not in a render, which has 50 ms.
+// new object each time), by the refresh and not in a render, which has 50 ms.
 const counted = new WeakMap();
 function changedIn(marks) {
   let out = counted.get(marks);
@@ -483,9 +487,13 @@ export default class Files extends View {
   async loadIn(tree, path) {
     const entries = await directory(path ? under(tree.root, path) : tree.root, null);
     if (!this.extras.includes(tree) || (path && !tree.folders.has(path))) return;
-    tree.entries.set(path, [...entries].sort(byKind).slice(0, PER_FOLDER));
+    keep(tree.entries, path, [...entries].sort(byKind).slice(0, PER_FOLDER));
     if (entries.length > PER_FOLDER) tree.limited = true;
     if (entries.git) tree.tops.add(path); else tree.tops.delete(path);
+  }
+  // What a refresh can change in an added folder, as one text to compare (looks() is the same for the main tree).
+  looksOf(tree) {
+    return JSON.stringify([[...tree.entries.entries()], [...tree.folders], [...tree.tops], tree.marks, tree.repo, tree.error, tree.limited, tree.loaded]);
   }
 
   // The open folders of a tree that are the top of a repository, the highest first.
@@ -535,7 +543,7 @@ export default class Files extends View {
       // Changes that follow one another are answered at a growing distance: a folder that never rests (a drive, a
       // build's output) must not be read all the time.
       tree.hurry = changed && tree.changedAt - (tree.doneAt ?? 0) < 3000 ? Math.min((tree.hurry ?? 0) + 1, 4) : 0;
-      const seen = tree.changes;
+      const seen = tree.changes, before = tree.loaded ? this.looksOf(tree) : null, version = treeVersion;
       cx.spawn(async cx => {
         const started = Date.now();
         let spent = 0;
@@ -549,8 +557,8 @@ export default class Files extends View {
             try { await this.loadIn(tree, path); }
             catch (e) { if (!path) throw e; tree.folders.delete(path); tree.entries.delete(path); }
           }
-          cx.notify();
-          if (localWindows(null)) { const paths = this.closed(tree); cx.spawn(async cx => { await readAhead(paths); cx.notify(); }); }
+          if (before === null || treeVersion !== version) cx.notify();
+          if (localWindows(null)) { const paths = this.closed(tree); cx.spawn(async cx => { if (await readAhead(paths)) cx.notify(); }); }
           const marks = {};
           const read = async at => {
             const state = await repoState(at, null, cx);
@@ -563,6 +571,7 @@ export default class Files extends View {
           if (top) await read(top);
           // No repository around the folder: the open folders that are one are asked, each for itself.
           else await Promise.all(this.reposIn(tree).map(path => read(under(tree.root, path))));
+          changedIn(marks);
           tree.marks = marks; tree.error = null;
         } catch { tree.error = "Cannot open this folder"; tree.entries = new TreeMap(); tree.marks = {}; }
         finally {
@@ -574,7 +583,7 @@ export default class Files extends View {
           tree.dueAt = done + (tree.watch ? 60000 : Math.max(10000, Math.min(60000, 5 * took)));
           // A slow git status is not asked for again at once, as for the terminal's own folder.
           tree.watchAt = done + Math.max(500 << tree.hurry, spent < 500 ? 0 : Math.min(60000, 5 * spent));
-          cx.notify();
+          if (before === null || this.looksOf(tree) !== before) cx.notify();
         }
       });
     }
@@ -699,7 +708,7 @@ export default class Files extends View {
     const entries = await directory(path ? under(root, path) : root, on);
     if (!this.current(context) || (path && !this.folders.has(path))) return;
     const used = [...this.entries.entries()].filter(([p]) => p !== path).reduce((n, [, e]) => n + e.length, 0);
-    this.entries.set(path, [...entries].sort(byKind).slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))));
+    keep(this.entries, path, [...entries].sort(byKind).slice(0, Math.max(0, Math.min(PER_FOLDER, TOTAL - used))));
     if (entries.length > PER_FOLDER || used + entries.length > TOTAL) this.limited = true;
   }
 
@@ -764,6 +773,7 @@ export default class Files extends View {
         for (const [xy, path] of state?.files.slice(0, TOTAL) ?? []) marks[norm(under(top, path))] = markOf(xy);
         context.watchAt = Date.now() + (state?.behind ? 5000 : 0);
         if (context.dirtyAt <= dirtyAtListing && !state?.behind) context.dirtyAt = 0;
+        changedIn(marks);
         this.marks = marks; this.error = null;
       } catch (e) { if (this.current(context)) this.error = message(e); }
       finally {
