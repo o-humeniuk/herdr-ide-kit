@@ -72,9 +72,11 @@ function capTabs(space) {
   setShared("md-view.seen", Object.fromEntries(Object.entries(seen).filter(([id]) => ids.has(id))));
 }
 
-export function openFile(path, space, line, on, mark, { record = true } = {}) {
+// `ask`: a key of the viewer ("alt-h", "ctrl-d") to carry out on the file once it shows: the Files panel hands its keys over so.
+export function openFile(path, space, line, on, mark, { record = true, ask = null } = {}) {
   if (record) navPush({ path: path.replace(/\\/g, "/"), on: on ?? null, line: line ?? null }, space ?? focused()?.space ?? "");
   const state = shared("md-view") ?? {}, key = tabKey(path, on), all = allTabs();
+  if (ask || shared("md-view.ask")) setShared("md-view.ask", ask ? { path: key, key: ask, at: Date.now() } : null);
   const tabs = Object.fromEntries(Object.entries(state.tabs ?? {}).filter(([, id]) => all.some(t => t.id === id)));
   const files = Object.fromEntries(Object.entries(state.files ?? {}).filter(([id]) => all.some(t => t.id === id)));
   const machines = Object.fromEntries(Object.entries(state.machines ?? {}).filter(([id]) => all.some(t => t.id === id)));
@@ -106,9 +108,11 @@ export function register(path, on) {
 }
 
 // A commit in the Review tab of a space, its file `path` in front: Review's Commit mode, with its notes, Back and Forward.
-export function openCommit(root, on, space, hash, path = null) {
+export const openCommit = (root, on, space, hash, path = null) => openReview({ cwd: root, on, space, mode: "commit", arg: hash, path });
+// The Review tab of a space on `cwd`'s repository, in a mode of its compare menu, with a file of it in front.
+export function openReview({ cwd, on, space, mode, arg = "", path = null }) {
   const at = spaces().find(s => s.id === space);
-  setShared("review", { ...(shared("review") ?? {}), want: { cwd: root, on, space, at: Date.now(), mode: "commit", arg: hash, path } });
+  setShared("review", { ...(shared("review") ?? {}), want: { cwd, on, space, at: Date.now(), mode, arg, path } });
   const tabs = new Set((at?.tabs ?? []).map(t => t.id)), mine = panes().find(p => p.mod === "review" && tabs.has(p.tab));
   if (mine) run("tab.select", { id: mine.tab });
   else run("tab.new", { mod: "review", name: "Review", ...(at ? { space, props: { space } } : {}) });

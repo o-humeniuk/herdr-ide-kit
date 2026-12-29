@@ -1,5 +1,5 @@
 """The viewer's file history and blame: a file that was renamed, each way to show a version, two versions, blame with an
-uncommitted line, and the hand-over of a commit to Review.
+uncommitted line, the hand-over of a commit to Review, and both opened by key on a file selected in the Files panel.
 
 Needs Herdr on this machine: it opens a second window with a home of its own. Run by hand: python tests/window/past.py [picture.png]"""
 import sys,os,time,json,tempfile,subprocess;sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","..","src"));import scenes as sc
@@ -18,15 +18,16 @@ def ok(label,cond,limit=6):
         time.sleep(.1)
     bad+=1;print("FAIL",label,json.dumps(state())[:700])
 def tell(js):
-    global n;n+=1;open(w.home+"/do.tmp","w",encoding="utf-8").write(json.dumps([n,js]));os.replace(w.home+"/do.tmp",w.home+"/do.txt")
+    global n;n+=1;w.at_home();open(w.home+"/do.tmp","w",encoding="utf-8").write(json.dumps([n,js]));os.replace(w.home+"/do.tmp",w.home+"/do.txt")
 def git(*a):subprocess.run(["git","-c","user.name=Ann","-c","user.email=x@x.invalid",*a],cwd=w.repo,capture_output=True,check=True)
 ACTS='''({ history: () => togglePast(this, "history", cx), blame: () => togglePast(this, "blame", cx), down: () => pastKey(this, "down", cx), esc: () => pastKey(this, "escape", cx),
   now: () => { this.versionShow = "now"; showVersion(this, cx); }, text: () => { this.versionShow = "text"; showVersion(this, cx); }, change: () => { this.versionShow = "change"; showVersion(this, cx); },
   two: () => { this.versionTo = this.versions[0]; this.versionShow = "change"; showVersion(this, cx); }, reg: () => { const m = shared("md-view") ?? {}; setShared("md-view", { ...m, tabs: { ...(m.tabs ?? {}), [tabKey(props().file, machine())]: panes().find(p => p.mod === "md-view" && p.focused)?.tab ?? focused()?.tab } }); },
   line1: () => { this.blameAt = 0; }, open: () => pastKey(this, "enter", cx) })'''
 DRIVE='''
-    cx.timer.every(200, cx => { cx.spawn(async cx => { try {
-      const s = { past: this.past, note: this.pastNote, n: this.versions?.map(v => [v.subject, v.path]), at: this.versionAt, text: this.pastCode?.value?.() ?? null, view: this.text,
+    // Only on the test's own files: a window can come to show a real space.
+    if (String(props()?.file).includes("herdr-kit-scenes-")) cx.timer.every(200, cx => { cx.spawn(async cx => { try {
+      const s = { ask: shared('md-view.ask') ?? null, file: props().file.split('/').pop(), kb: this.handle.is_focused(), front: focused()?.tab, showDiff: this.showDiff, log: panes().some(p => p.mod === 'history'), past: this.past, note: this.pastNote, n: this.versions?.map(v => [v.subject, v.path]), at: this.versionAt, text: this.pastCode?.value?.() ?? null, view: this.text,
         diff: this.pastDiff?.unified.filter(r => r.kind !== "@").map(r => r.kind + r.text), blame: this.blame?.of.map(c => [c.author, c.subject]), rows: this.blame?.rows.map(r => r.text), want: shared("review")?.want ?? null };
       const j = JSON.stringify(s); if (j !== this.__j) { this.__j = j; await __w('%s/st.' + Date.now() + '.json', j, null).catch(() => {}); }
       const d = JSON.parse(await readTextFile('%s/do.txt') ?? "null");
@@ -34,9 +35,18 @@ DRIVE='''
     } catch (e) { } }); });
     if (checking() || props()?.overlay) return;
 '''
+# The Files panel's own key handler, on a row picked as a click picks it.
+FILES='''    if (!checking()) cx.timer.every(200, cx => { if (!String(this.root).includes("herdr-kit-scenes-")) return; cx.spawn(async cx => { try {
+      const d = JSON.parse(await readTextFile('%s/files.txt') ?? "null"), item = d && this.items?.find(i => !i.note && i.path === d[1]);
+      if (item && d[0] > (globalThis.__filesDone ?? 0)) { globalThis.__filesDone = d[0]; this.pick(item.key, item); if (d[2].startsWith('menu-')) setShared('claude-files', { ...(shared('claude-files') ?? {}), ask: { to: this.panelId, id: `${Date.now()}:t`, key: item.key, op: d[2].slice(5) } }); else if (d[2] !== 'pick') this.keys({ key: d[2].split('-')[1], modifiers: { alt: d[2][0] === 'a', control: d[2][0] === 'c' } }, cx); }
+    } catch (e) { } }); });
+'''
+def files(path,key):
+    global n;n+=1;w.at_home();open(w.home+"/files.tmp","w",encoding="utf-8").write(json.dumps([n,path,key]));os.replace(w.home+"/files.tmp",w.home+"/files.txt")
 try:
     w=sc.Window(f,None);p=w.home+"/mods/md-view/main.js"
     sc.patch(p,lambda s:sc.awake(s).replace("    if (checking() || props()?.overlay) return;\n",DRIVE%(w.home,w.home),1).replace('from "herdr";','from "herdr";\nimport { writeTextFile as __w } from "herdr";',1))
+    sc.patch(w.home+"/mods/claude-files/main.js",lambda s:s.replace("    cx.timer.every(500,",FILES%w.home+"    cx.timer.every(500,",1))
     w.write("src/old.txt","one\ntwo\nthree\nfour\nfive\nsix\n");git("add","-A");git("commit","-qm","made")
     git("mv","src/old.txt","src/new.txt");git("commit","-qm","renamed")
     w.write("src/new.txt","one\nTWO\nthree\nfour\nfive\nsix\n");git("commit","-qam","second line")
@@ -60,6 +70,20 @@ try:
     git("commit","-qam","third");ok("a commit adds a version",lambda s:[v[0] for v in s["n"]]==["third","second line","renamed","made"],12)
     tell("esc");time.sleep(.5);tell("blame");ok("blame again",lambda s:len(s["blame"])==7)
     tell("line1");time.sleep(.5);tell("open");ok("the commit goes to Review, by its path then",lambda s:s["want"]["mode"]=="commit" and s["want"]["path"]=="src/old.txt")
+    files(".gitignore","alt-h");ok("Files, Alt+H on a file: its history",lambda s:s["past"]=="history" and s["n"]==[["x",".gitignore"]] and s["kb"],10)
+    files(".gitignore","alt-b");ok("Alt+B on it, its tab open: its blame",lambda s:s["past"]=="blame" and s["blame"][0][1]=="x",10)
+    files(".gitignore","alt-b");time.sleep(2);ok("again: it stays",lambda s:s["past"]=="blame")
+    ok("the key is used up",lambda s:s["ask"] is None)
+    files(".gitignore","ctrl-d");ok("Ctrl+D on it: the diff",lambda s:s["showDiff"] and s["past"] is None,10)
+    # Another tab and back, as a click in the tab row does it: the viewer has the keyboard.
+    mine=state()["front"];other=next(t["id"] for x in w.app("ls")["spaces"] if x["id"]==w.space for t in x["tabs"] if t["id"]!=mine)
+    w.app("do","tab.select",json.dumps({"id":other}));time.sleep(1.5);w.app("do","tab.select",json.dumps({"id":mine}))
+    time.sleep(.3);ok("its tab chosen: the keys work",lambda s:s["file"]==".gitignore" and s["front"]==mine and s["kb"],3)
+    w.app("do","md-view.history");ok("the command Alt+H sends in the viewer",lambda s:s["file"]==".gitignore" and s["past"]=="history",5)
+    files(".gitignore","menu-diff");ok("menu: Diff with last commit",lambda s:s["showDiff"] and s["past"] is None,10)
+    files(".gitignore","menu-blame");ok("menu: Blame",lambda s:s["past"]=="blame",10)
+    files("src","pick");time.sleep(.5);w.app("do","claude-files.history");ok("the command Alt+H sends in Files, on a folder: the History tab",lambda s:s["log"],10)
+    files(".gitignore","menu-review");ok("menu: Uncommitted in Review",lambda s:s["want"]["mode"]=="local" and s["want"]["path"]==".gitignore",10)
     e=[x for x in w.app("status").get("errors") or [] if not x.startswith("layout ")];print(e);bad+=len(e)
 finally:
     if w:w.close()

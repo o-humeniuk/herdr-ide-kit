@@ -5,7 +5,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, Scrollbar, VirtualListScrollHandle, v_virtual_list } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, pickFolder, settings, window, props, home, checking, shared, setShared, openOverlay, closeOverlay, run, notify, nextCommand, layout } from "herdr";
 import { theme, page, guard } from "./style.js";
-import { openFile, reference, sendToAgent, paneName, agentPane, agentWord } from "./open.js";
+import { openFile, openReview, navGo, reference, sendToAgent, paneName, agentPane, agentWord } from "./open.js";
 import { core } from "./core.js";
 import { headOf, homeOf, repoTop, repoState, watching, gitBin } from "./repo.js";
 import { labels, trashName, reveal, copyItem, trash } from "./actions.js";
@@ -111,6 +111,8 @@ const RECENT_DIR = () => `${home()}/.claude/run/herdr-recent`, RECENT = () => `$
 const FRESH_MS = 30 * 60 * 1000;
 const norm = path => path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 // Forward slashes and none at the end, but for the root of a drive or of the file system: "D:" alone is not the root.
+// A log opens in the log viewer, which has no diff, history or blame (isLogFile in md-view/log.js).
+const LOG = /\.(log|out)$|\.log\.[\w.-]+$/i;
 const slashes = path => { const p = path.replace(/\\/g, "/").replace(/\/+$/, ""); return !p || /^[a-z]:$/i.test(p) ? `${p}/` : p; };
 const stored = name => { try { return JSON.parse(localStorage.getItem(name) ?? "null"); } catch { return null; } };
 const message = e => String(e?.message ?? e);
@@ -330,6 +332,10 @@ export default class Files extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "focus") { this.handle.focus(); if (!this.picked) this.keys({ key: "home" }, cx); cx.notify(); continue; }
+        // Alt+H, from keys.json, on the row picked.
+        // Ctrl+-, which Herdr has for a smaller window.
+        if (command === "fold") { this.keys({ key: "-", modifiers: { control: true } }, cx); continue; }
+        if (command === "history") { if (this.picked) this.keys({ key: "h", modifiers: { alt: true } }, cx); continue; }
         if (command !== "delete") continue;
         const ask = shared("claude-files")?.trash;
         if (!ask || ask.to !== this.panelId || Date.now() - ask.at > 120000) continue;
@@ -838,10 +844,11 @@ export default class Files extends View {
   }
 
   // A file opens in an md-view tab, also one on another machine (the viewer reads it there).
-  open(tree, path, cx) {
+  // `ask`: a key of the viewer to carry out on it there.
+  open(tree, path, cx, ask = null) {
     const abs = under(tree.root, path).replace(/\\/g, "/"), key = norm(abs);
     if (this.recent.has(key)) { this.dismissed.add(`${key}@${this.recent.get(key).at}`); this.recent.delete(key); }
-    openFile(abs, location().space ?? undefined, undefined, tree.main ? this.on ?? undefined : undefined);
+    openFile(abs, location().space ?? undefined, undefined, tree.main ? this.on ?? undefined : undefined, undefined, { ask });
     cx.notify();
   }
 
@@ -969,7 +976,8 @@ export default class Files extends View {
   }
 
   // The tree from the keyboard, as in an IDE's project view: ↑↓ move, → opens a folder or goes into it, ← closes it
-  // or goes to the folder above, Enter and F4 open, Ctrl+- closes every folder, letters jump to a name.
+  // or goes to the folder above, Enter and F4 open, Ctrl+- closes every folder, letters jump to a name. The viewer's keys
+  // work on the file picked: history, blame, diff, find, go to line, outline, to the agent. History of a folder is the History tab's.
   keys(e, cx) {
     const k = (e.key ?? "").toLowerCase(), m = e.modifiers ?? {}, ctrl = m.control || m.platform;
     const items = this.items ?? [], rows = items.filter(item => !item.note);
@@ -990,17 +998,29 @@ export default class Files extends View {
     else if (k === "end") go(rows.length - 1);
     else if (k === "pagedown") go(at + 15);
     else if (k === "pageup") go(at - 15);
-    else if (!item && (k === "right" || k === "left" || k === "enter" || k === "f4")) go(0);
-    else if (k === "right" && item.root) { if (item.shut) { this.fold(item.tree.root, false); this.extrasAt = 0; cx.notify(); } else go(at + 1); }
-    else if (k === "left" && item.root) { if (!item.shut) { this.fold(item.tree.root, true); cx.notify(); } }
-    else if (k === "right") { if (item.entry?.dir && !item.open) this.toggle(item.tree, item.path, cx); else if (item.entry?.dir) go(at + 1); }
-    else if (k === "left") { if (item.entry?.dir && item.open) this.toggle(item.tree, item.path, cx); else up(); }
-    else if (k === "enter" || k === "f4") {
+    else if (!item && !ctrl && (k === "right" || k === "left" || k === "enter" || k === "f4")) go(0);
+    else if (k === "right" && !ctrl && item.root) { if (item.shut) { this.fold(item.tree.root, false); this.extrasAt = 0; cx.notify(); } else go(at + 1); }
+    else if (k === "left" && !ctrl && item.root) { if (!item.shut) { this.fold(item.tree.root, true); cx.notify(); } }
+    else if (k === "right" && !ctrl) { if (item.entry?.dir && !item.open) this.toggle(item.tree, item.path, cx); else if (item.entry?.dir) go(at + 1); }
+    else if (k === "left" && !ctrl) { if (item.entry?.dir && item.open) this.toggle(item.tree, item.path, cx); else up(); }
+    else if ((k === "enter" && !ctrl) || k === "f4") {
       if (item.show) { this.hideMain(false); cx.notify(); }
       else if (item.root) { this.fold(item.tree.root, !item.shut); this.extrasAt = 0; cx.notify(); }
       else if (item.entry?.dir) this.toggle(item.tree, item.path, cx);
       else this.open(item.tree, item.path, cx);
     }
+    else if (m.alt && !ctrl && !m.shift && ["h", "b"].includes(k)) {
+      if (!item || item.show) return;
+      if (!item.root && !item.entry?.dir) this.open(item.tree, item.path, cx, `alt-${k}`);
+      else { this.pick(item.key, item); run("mod.open", { name: "history" }); }
+    }
+    else if (ctrl && !m.alt && !m.shift && ["d", "f", "g", "f12"].includes(k)) {
+      if (!item || item.root || item.entry?.dir || item.show) return;
+      this.open(item.tree, item.path, cx, `ctrl-${k}`);
+    }
+    else if (ctrl && !m.alt && !m.shift && k === "enter") { if (!item || item.show) return; this.send(item.tree, item.path, cx); }
+    else if (ctrl && !m.alt && !m.shift && k === "e") run("mod.open", { name: "recent-files" });
+    else if (ctrl && m.alt && (k === "left" || k === "right")) navGo(k === "left" ? -1 : 1);
     else if (ctrl && (k === "-" || k === "minus" || k === "subtract")) {
       for (const tree of [this.main(), ...(this.on ? [] : this.extras)])
         for (const folder of [...tree.folders].filter(f => !f.includes("/"))) this.toggle(tree, folder, cx);
@@ -1075,6 +1095,8 @@ export default class Files extends View {
     const here = !(tree.main && this.on), dir = Boolean(item.root || item.entry?.dir);
     const groups = [
       [item.root ? ["fold", item.shut ? "Expand" : "Collapse"] : dir ? ["toggle", item.open ? "Collapse" : "Expand"] : ["open", "Open"]],
+      // Git, only to look: agents work in the same checkout.
+      this.inRepo(item) && !LOG.test(path ?? "") ? [!dir && ["diff", "Diff with last commit"], ["history", dir ? "History" : "File history"], !dir && ["blame", "Blame"], ["review", "Uncommitted in Review"]] : [],
       [["copy", "Copy path"], path && ["copy-relative", "Copy relative path"], here && ["copy-item", dir ? "Copy the folder itself" : "Copy the file itself"]],
       [["send", `Send to ${agentWord(agentPane(abs))}`]],
       // The search dialogs, on this folder and what is under it.
@@ -1095,8 +1117,8 @@ export default class Files extends View {
   menuView(t) {
     const { menu, overlay } = props();
     const go = (op, cx) => {
-      if (op === "copy") cx.write_to_clipboard(menu.abs);
-      else if (op === "copy-relative") cx.write_to_clipboard(menu.path);
+      if (op === "copy") { cx.write_to_clipboard(menu.abs); notify({ title: "Path copied", timeout: 2000 }); }
+      else if (op === "copy-relative") { cx.write_to_clipboard(menu.path); notify({ title: "Path copied", timeout: 2000 }); }
       else setShared("claude-files", { ...(shared("claude-files") ?? {}), ask: { id: `${Date.now()}:${Math.random()}`, to: menu.from, op, key: menu.key } });
       closeOverlay(overlay);
     };
@@ -1112,8 +1134,11 @@ export default class Files extends View {
     this.answered = ask.id;
     const item = this.byKey?.get(ask.key);
     if (!item || Date.now() - parseInt(ask.id, 10) > 10000) return;
-    const { tree, path } = item;
+    const { tree, path } = item, dir = Boolean(item.root || item.entry?.dir);
     if (ask.op === "open") this.open(tree, path, cx);
+    else if (ask.op === "history" && dir) run("mod.open", { name: "history" });
+    else if (ask.op === "review") this.review(tree, path, dir, cx);
+    else if (ask.op === "history" || ask.op === "blame" || ask.op === "diff") this.open(tree, path, cx, ask.op === "blame" ? "alt-b" : ask.op === "diff" ? "ctrl-d" : "alt-h");
     else if (ask.op === "toggle") this.toggle(tree, path, cx);
     else if (ask.op === "fold") { this.fold(tree.root, !item.shut); this.extrasAt = 0; }
     else if (ask.op === "remove") { if (tree.main) this.hideMain(true); else this.removeFolder(tree, cx); }
@@ -1139,11 +1164,31 @@ export default class Files extends View {
       }
     }
     else if (ask.op === "send") {
-      const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
-      const sent = sendToAgent(cwd => `${reference(abs, cwd)} `, cx, abs);
-      if (sent?.blocked) notify({ title: `${paneName(sent.pane)} waits for an answer`, body: "Nothing was pasted: the reference is on the clipboard.", level: "warning" });
+      this.send(tree, path, cx);
     }
     cx.notify();
+  }
+
+  // Whether a row is in a repository, as far as the panel knows: the tree's own, or one inside an added folder.
+  inRepo({ tree, path, entry }) {
+    return Boolean(tree.repo) || [...(tree.tops ?? [])].some(top => top && (path === top || path.startsWith(top + "/"))) || Boolean(entry?.dir && ahead.get(norm(under(tree.root, path)))?.repo);
+  }
+
+  // What is not committed in the row's repository, in the Review tab; a file's own diff in front.
+  review(tree, path, dir, cx) {
+    const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root), on = tree.main ? this.on ?? null : null, space = location().space;
+    const cwd = dir ? abs : abs.replace(/\/[^/]*$/, "");
+    cx.spawn(async () => {
+      const top = await repoTop(cwd, on), inside = top && !dir && norm(abs).startsWith(norm(top) + "/");
+      openReview({ cwd, on, space, mode: "local", path: inside ? abs.slice(slashes(top).length + 1) : null });
+    });
+  }
+
+  send(tree, path, cx) {
+    const abs = path ? under(tree.root, path).replace(/\\/g, "/") : slashes(tree.root);
+    const sent = sendToAgent(cwd => `${reference(abs, cwd)} `, cx, abs);
+    if (!sent) notify({ title: "No terminal in this space to send to", level: "warning", timeout: 4000 });
+    else if (sent.blocked) notify({ title: `${paneName(sent.pane)} waits for an answer`, body: "Nothing was pasted: the reference is on the clipboard.", level: "warning" });
   }
 
   // A viewer may need several folder reads before its row exists. A click or key

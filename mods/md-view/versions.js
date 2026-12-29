@@ -1,4 +1,4 @@
-// The file's past in the viewer. History (Alt+H): the commits that changed this file, across renames; the one picked
+// The file's past in the viewer. History (Alt+H, which the kit binds for the viewer in keys.json: elsewhere it is Herdr's): the commits that changed this file, across renames; the one picked
 // shows what it changed, how it differs from the file now or from another version, or its whole text. Blame (Alt+B): the
 // file with the commit each line comes from beside it. Works on another machine too: all of it is git.
 import { div } from "gpui-kit";
@@ -90,7 +90,7 @@ async function loadHistory(view, cx, top, head) {
   if (view.pastToken !== token || view.past !== "history") return;
   view.pastHead = r ? head : null;
   if (!r || r.code !== 0) { view.versions = null; view.pastNote = !top ? "This file is not in a git repository" : r ? "This repository has no commits yet" : "git did not answer"; cx.notify(); return; }
-  const kept = view.versions?.[view.versionAt]?.hash;
+  const kept = view.versions?.[view.versionAt]?.hash, was = view.versions?.map(v => v.hash).join();
   let path = null;
   view.versions = r.stdout.replace(/\r\n/g, "\n").split("\x01").slice(1).map(part => {
     const [head, ...rest] = part.split("\n"), [hash, author, at, subject] = head.split("\x1f");
@@ -99,9 +99,12 @@ async function loadHistory(view, cx, top, head) {
     return { hash, author, at: +at * 1000, subject, path };
   });
   view.pastTop = top;
+  // The list is new: the version compared with is found in it again.
+  if (view.versionTo) view.versionTo = view.versions.find(v => v.hash === view.versionTo.hash) ?? null;
   if (!view.versions.length) { view.pastNote = "A new file: git has no earlier version of it"; cx.notify(); return; }
   view.versionAt = Math.max(0, view.versions.findIndex(v => v.hash === kept));
-  showVersion(view, cx);
+  // A commit that did not touch this file: what shows stays as it is, without a flash.
+  showVersion(view, cx, Boolean(was) && was === view.versions.map(v => v.hash).join());
 }
 
 // The picked version as asked for: what its commit changed, against another version or the file now, or its text.

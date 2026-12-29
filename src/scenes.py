@@ -61,6 +61,7 @@ class Window:
         self.real = (os.environ.get("HERDR_APP_HOME") or os.path.join(os.path.expanduser("~"), ".config", "herdr-app")).replace("\\", "/")
         self.env = dict(os.environ, HERDR_APP_HOME=self.home, GIT_TRACE2_EVENT=self.home + "/trace.txt")
         self.space = self.process = None
+        self.opened = False  # its own space is on screen
         shutil.copytree(self.real, self.home, ignore=LEFT_OUT)
         self.prepare(mods)
         for i in range(300):
@@ -91,7 +92,15 @@ class Window:
               .replace("    cx.timer.every(500,", WRITE % (self.home + "/renders.json") + "    cx.timer.every(500,", 1))
         patch(live + "review/main.js", awake)
 
+    def at_home(self):
+        """Stops the test when its window shows another space: that is one of the person's, and a test must not act there."""
+        shown = self.app("status").get("space")
+        if self.opened and shown and shown != self.space:
+            raise SystemExit("the test window left its own space: stopped")
+
     def app(self, *args, real=False):
+        if args[0] == "do" and not real:
+            self.at_home()
         done = subprocess.run(["herdr-app"] + list(args), env=None if real else self.env, capture_output=True, encoding="utf-8", creationflags=NO_WINDOW)
         try:
             return json.loads(done.stdout)
@@ -114,6 +123,7 @@ class Window:
             if self.app("status").get("space") == self.space:
                 # On screen also when the person has it closed: a hidden Files panel rests, and nothing is left to test.
                 self.app("do", "layout.show", json.dumps({"id": "panel"}))
+                self.opened = True
                 return
             if i == 10:
                 self.app("do", "space.select", json.dumps({"id": self.space}))

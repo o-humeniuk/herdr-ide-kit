@@ -31,6 +31,11 @@ DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review", "
 # mods: the kit makes copies of them, with these text patches.
 TABS_COPY = "ide-tabs"
 TABS_PATCHES = [
+    # A click on a file's tab gives the viewer the keyboard, also when the tab was in front. Not the second click of two,
+    # which renames the tab.
+    ('          else run("tab.select", { id: c.id });\n',
+     '          else {\n            run("tab.select", { id: c.id });\n'
+     '            if (Date.now() - (this.clickedAt ?? 0) > 500) run("md-view.tab");\n            this.clickedAt = Date.now();\n          }\n'),
     ('} from "./sidebar.js";\n',
      '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\n'),
     ('    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n  }\n',
@@ -87,9 +92,15 @@ KEYS = {("global", "shift shift"): "mod.open:file-find", ("global", "ctrl-shift-
         ("global", "ctrl-shift-s"): "mod.open:text-find", ("global", "ctrl-shift-f"): "mod.open:text-find",
         ("global", "ctrl-shift-r"): "mod.open:recent-files", ("global", "ctrl-shift-d"): "mod.open:review",
         ("global", "ctrl-shift-h"): "mod.open:history",
+        # Alt+H is Herdr's for the pane to the left: a mod's own section wins only while that mod has the keyboard.
+        ("mod:md-view", "alt-h"): "md-view.history", ("mod:claude-files", "alt-h"): "claude-files.history",
+        ("mod:claude-files", "ctrl--"): "claude-files.fold",  # Herdr's: a smaller window
         ("terminal", "ctrl-shift-f"): "mod.open:text-find", ("terminal", "ctrl-f"): "terminal.search"}
 KEY_OPENS = {"mod.open:file-find": "the file search", "mod.open:text-find": "the text search", "mod.open:recent-files": "the recent files",
-             "mod.open:review": "the Review tab", "mod.open:history": "the History tab", "terminal.search": "the terminal's find bar"}
+             "mod.open:review": "the Review tab", "mod.open:history": "the History tab", "md-view.history": "the file's history",
+             "claude-files.history": "the history of the row picked",
+             "claude-files.fold": "the tree with every folder closed", "terminal.search": "the terminal's find bar"}
+KEY_WHERE = {"global": "", "terminal": " in a terminal", "mod:md-view": " in the viewer", "mod:claude-files": " in the Files panel"}
 # Herdr's own bindings the kit may take over, and puts back on uninstall: its terminal find bar moves to Ctrl+F.
 # Taken only together with the key it moves to, so that the find bar always has one.
 HERDR_KEYS = {("terminal", "ctrl-shift-f"): ("terminal.search", ("terminal", "ctrl-f"))}
@@ -537,7 +548,7 @@ class Kit:
         free = lambda key: bound(key) in (None, KEYS[key])
         todo = []
         for key, action in KEYS.items():
-            name = key[1] + (" in a terminal" if key[0] == "terminal" else "")
+            name = key[1] + KEY_WHERE[key[0]]
             herdr = HERDR_KEYS.get(key)
             if bound(key) == action:
                 self.say("ok", "%s opens %s" % (name, KEY_OPENS[action]))
@@ -548,7 +559,7 @@ class Kit:
             else:
                 todo.append(key)
         if todo and self.act("bind %s (Herdr then stops adding its new default keys to this file)"
-                             % ", ".join("%s%s to %s" % (k[1], " in a terminal" if k[0] == "terminal" else "", KEY_OPENS[KEYS[k]]) for k in todo)):
+                             % ", ".join("%s%s to %s" % (k[1], KEY_WHERE[k[0]], KEY_OPENS[KEYS[k]]) for k in todo)):
             self.backup(path, self.home, "herdr")
             for key in todo:
                 keys.setdefault(key[0], {})[key[1]] = KEYS[key]
@@ -1028,6 +1039,7 @@ class Kit:
                 # Herdr's own binding goes back where the kit took it from.
                 if key in HERDR_KEYS: keys[key[0]][key[1]] = HERDR_KEYS[key][0]
                 else: del keys[key[0]][key[1]]
+                if key[0].startswith("mod:") and not keys[key[0]]: del keys[key[0]]  # the kit made this section
             self.write_json(path, keys)
         for mod in MODS + list(COPIES):
             folder = os.path.join(self.home, "mods", mod)
@@ -1122,7 +1134,7 @@ class Kit:
                                              ", Files panel uses the kit" if '"claude-files"' in text else "",
                                              ", md-view link handler on" if '"md-view"' in text else ""))
         keys = self.read_json(os.path.join(self.home, "keys.json")) or {}
-        print("  keys       : %s" % (", ".join(k[1] + (" (terminal)" if k[0] == "terminal" else "") for k, a in KEYS.items()
+        print("  keys       : %s" % (", ".join(k[1] + KEY_WHERE[k[0]] for k, a in KEYS.items()
                                                if (keys.get(k[0]) or {}).get(k[1]) == a) or "none bound"))
         for copy, (_name, _file, _patches, _extras, what, _adds) in COPIES.items():
             files = self.copy_build(copy)

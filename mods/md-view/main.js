@@ -7,7 +7,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, InputState, Input, ScrollHandle, Scrollbar, v_virtual_list, VirtualListScrollHandle, Popover } from "gpui-base";
 import { readTextFile, exec, settings, props, closeOverlay, focused, panes, spaces, window, run, nextCommand, checking, shared, setShared, watchFolder, home } from "herdr";
 import { theme, page, card, pill, guard } from "./style.js";
-import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo, agentPane, agentWord } from "./open.js";
+import { register, tabKey, reference, sendToAgent, paneName, openFile, navGo, agentPane, agentWord, viewerOnly } from "./open.js";
 import { headOf, repoTop } from "./repo.js";
 import { ROW, CHAR, FONT, CONTEXTS, diffArgs, build, palette, row } from "./diff.js";
 import { notesKey, updateNotes, newId, quoteOf } from "./notes.js";
@@ -249,6 +249,13 @@ export default class MdView extends View {
       if (missed) this.missed = false;
       if (missed || (machine() ? ++tick % 3 === 0 : !this.watching)) this.followFile(file, cx);
     });
+    // Its tab clicked or switched to: the keys work at once, without a click into the file.
+    let wasFront = false;
+    cx.timer.every(250, () => {
+      const tab = shared("md-view")?.tabs?.[tabKey(file ?? "", machine())], now = Boolean(tab) && focused()?.tab === tab;
+      if (now && !wasFront && viewerOnly(tab) && Date.now() - (this.tookAt ?? 0) > 600) this.takeKeyboard();
+      wasFront = now;
+    });
     // The tab in front watches its file's folder and reads the file when a change names it: one watch at a time, of
     // the 64 Herdr shares among all mods. Leaving the front cancels it (the timer above). On Windows the watch takes
     // in every folder below (a build's target/, .git), so a batch is narrowed by the file's name before anything else,
@@ -291,10 +298,14 @@ export default class MdView extends View {
           const want = shared("md-view")?.goto;
           if (want && file && want.path === tabKey(file, machine()) && want.at > this.gotoAt) { this.gotoAt = want.at; this.wantLine = want.line; this.wantMark = want.mark ?? null; }
           // Unsaved edits are never thrown away by a reload: only the line is shown.
-          if (this.dirty) { if (this.wantLine) { this.jump(this.wantLine, this.wantMark); this.wantLine = null; } cx.notify(); }
+          if (this.dirty) { if (this.wantLine) { this.jump(this.wantLine, this.wantMark); this.wantLine = null; } this.asked(cx); cx.notify(); }
           else this.load(cx);
         }
         if (command === "reload" || command === "focus") this.takeKeyboard();
+        // Its tab was clicked (the tab row): not in a tab split with a terminal, which may have the keyboard.
+        if (command === "tab" && viewerOnly(focused()?.tab)) this.takeKeyboard();
+        // Alt+H, from keys.json: every viewer gets it, the one with the keyboard answers.
+        if (command === "history" && (this.handle.is_focused() || panes().some(p => p.mod === "md-view" && p.pane === focused()?.pane && p.tab === shared("md-view")?.tabs?.[tabKey(file ?? "", machine())]))) this.key({ key: "h", modifiers: { alt: true } }, cx);
         // Find in files opening over this viewer: it gets the selection, or the name under the caret.
         if (command === "selection") this.handOver();
       }
@@ -307,7 +318,28 @@ export default class MdView extends View {
     if (tab && focused()?.tab !== tab) return; // another tab is in front
     const mine = tab ? panes().find(p => p.tab === tab && p.mod === "md-view") : null;
     if (mine && focused()?.pane !== mine.pane) run("pane.focus", { pane: mine.pane });
-    if (this.editing && this.code && !this.finding) this.code.focus(); else if (this.finding) this.findInput.focus(); else this.handle.focus();
+    this.tookAt = Date.now();
+    if (this.editing && this.code && !this.finding) this.code.focus();
+    else if (this.finding) this.findInput.focus();
+    else if (this.goingTo) this.lineInput.focus();
+    else if (this.noting) this.noteInput.focus();
+    else if (this.inStructure) this.structureInput.focus();
+    else if (this.isLog && Date.now() - (this.filterAsked ?? 0) < 1500) this.logFilter.focus();
+    else this.handle.focus();
+  }
+
+  // A key pressed on this file in the Files panel: carried out here, once, and never to switch off what shows already.
+  asked(cx) {
+    const want = shared("md-view.ask");
+    if (!want || want.at <= (this.askedAt ?? 0) || Date.now() - want.at > 15000 || want.path !== tabKey(props()?.file ?? "", machine())) return;
+    this.askedAt = want.at;
+    setShared("md-view.ask", null);
+    const [mod, k] = want.key.split("-");
+    if (mod === "alt" ? this.past === (k === "b" ? "blame" : "history") : k === "d" ? this.showDiff : k === "f12" && (this.markdown ? this.outline : this.structureOn)) return;
+    if (this.isLog && k === "f") this.filterAsked = Date.now();
+    // Of a large file the structure is made a moment later: here it is asked for now.
+    if (k === "f12" && !this.markdown && !this.structure.length && this.text !== null) this.makeStructure();
+    this.key({ key: k, modifiers: { alt: mod === "alt", control: mod === "ctrl" } }, cx);
   }
 
   syntax() {
@@ -351,7 +383,7 @@ export default class MdView extends View {
     const file = props()?.file;
     if (!file) { this.error = "No file given"; return; }
     if (this.dirty && !force) { this.say("Unsaved edits: save them (Ctrl+S) or stop editing first", cx); return; }
-    if (this.isLog) { if (!checking()) loadLog(this, file, cx); return; }
+    if (this.isLog) { if (!checking()) { loadLog(this, file, cx); this.asked(cx); } return; }
     cx.spawn(async cx => {
       try {
         let text, big = null;
@@ -422,6 +454,7 @@ export default class MdView extends View {
       findDraft(this);
       if (this.showDiff) this.loadDiff(cx);
       if (this.past) loadPast(this, cx);
+      this.asked(cx);
       const line = this.wantLine, mark = this.wantMark;
       this.wantLine = null; this.wantMark = null;
       if (line) {
@@ -495,7 +528,7 @@ export default class MdView extends View {
         return;
       }
       // Markdown: read again; the preview keeps its scroll handle, the source puts the caret back on its line.
-      if (this.source && this.code && !this.showDiff) this.wantLine = this.lineOf(this.text, this.code.selected_range().start);
+      if (this.source && this.code && !this.showDiff && !this.past) this.wantLine = this.lineOf(this.text, this.code.selected_range().start);
       this.load(cx);
     } finally { this.following = false; }
   }
@@ -842,7 +875,7 @@ export default class MdView extends View {
     else if (k === "s" && ctrl && !shift && this.editing) save(this, cx);
     else if (k === "escape" && this.editing && !this.finding) escapeEdit(this, cx);
     else if (k === "d" && ctrl && this.editing) return; // the editor's own
-    else if ((k === "h" || k === "b") && e.modifiers?.alt && !ctrl && !this.isLog) togglePast(this, k === "h" ? "history" : "blame", cx);
+    else if ((k === "h" || k === "b") && e.modifiers?.alt && !ctrl && !this.isLog) togglePast(this, k !== "b" ? "history" : "blame", cx);
     else if (this.past && !ctrl && !e.modifiers?.alt && pastKey(this, k, cx)) { /* taken */ }
     else if (k === "n" && e.modifiers?.alt && !ctrl) this.startNote(cx);
     else if (k === "b" && ctrl && !shift) { this.here(); this.declaration(cx); }
@@ -857,10 +890,10 @@ export default class MdView extends View {
     else if (k === "f4" && !ctrl && !this.editing && !this.isLog && !this.cut && this.text !== null) startEdit(this, cx);
     else if (k === "f5" && !ctrl && !this.editing) this.load(cx);
     else if (k === "enter" && ctrl) this.send(cx);
-    else if (k === "d" && ctrl && !shift) this.toggleDiff(cx);
+    else if (k === "d" && ctrl && !shift && !this.isLog) this.toggleDiff(cx);
     else if (k === "f12" && ctrl && (this.markdown || this.structure.length)) this.toggleOutline(true);
     else return;
-    cx.stop_propagation(); cx.notify();
+    cx.stop_propagation?.(); cx.notify();
   }
 
   // Paints this TextView's matches: all in one color, the current one stronger.
