@@ -32,10 +32,12 @@ DIALOGS = ("file-find", "text-find", "recent-files", "claude-usage", "review", "
 TABS_COPY = "ide-tabs"
 TABS_PATCHES = [
     # A click on a file's tab gives the viewer the keyboard, also when the tab was in front. Not the second click of two,
-    # which renames the tab.
+    # which renames the tab. Only a viewer on screen hears the command: sent to none, Herdr shows an error.
     ('          else run("tab.select", { id: c.id });\n',
-     '          else {\n            run("tab.select", { id: c.id });\n'
-     '            if (Date.now() - (this.clickedAt ?? 0) > 500) run("md-view.tab");\n            this.clickedAt = Date.now();\n          }\n'),
+     '          else {\n            const inTab = panes().filter(p => p.tab === c.id);\n'
+     '            const viewer = c.active && inTab.length > 0 && inTab.every(p => p.mod === "md-view" && !p.terminal);\n'
+     '            run("tab.select", { id: c.id });\n'
+     '            if (viewer && Date.now() - (this.clickedAt ?? 0) > 500) run("md-view.tab");\n            this.clickedAt = Date.now();\n          }\n'),
     ('} from "./sidebar.js";\n',
      '} from "./sidebar.js";\nimport { usageStart, usageWidth, usageChip } from "./chip.js";\n'),
     ('    this.widths = new Map();\n    this.edges = { left: [], right: [] };\n  }\n',
