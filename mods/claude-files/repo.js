@@ -76,19 +76,29 @@ export function watching(root) {
       kept.eyes.set(id, eye);
     },
     changed(paths) {
-      const all = paths.map(norm), list = all.filter(p => !all.some(q => q.length > p.length && q.startsWith(p + "/")));
+      // A folder is named with what changed in it: only the innermost paths count. A build names thousands, so no pairs.
+      const all = paths.map(norm), above = new Set();
+      for (const p of all) for (let i = p.lastIndexOf("/"); i > 0; i = p.lastIndexOf("/", i - 1)) {
+        const dir = p.slice(0, i);
+        if (above.has(dir)) break;
+        above.add(dir);
+      }
+      const list = all.filter(p => !above.has(p));
+      // The watched folder itself: more changed than Herdr could list, so anything may have.
+      const everything = all.includes(at);
       // A new repository in the folder: what is inside it belongs to it now. Git touches a known one's .git all the time.
       if (all.some(p => p.endsWith("/.git") && ![...kept.tops.values()].some(t => t.top && norm(t.top) === p.slice(0, -5)))) kept.tops.clear();
       let any = false;
       const loose = new Set(list);
       for (const e of kept.states.values()) {
         if (e.on || !(within(e.root, at) || within(at, e.root))) continue;
+        if (everything) { e.dirty = true; continue; }
         for (const p of list) if (within(p, e.root)) {
           loose.delete(p);
           if (matters(p.slice(e.root.length + 1), e.state)) { e.dirty = true; any = true; }
         }
       }
-      return any || loose.size > 0;
+      return everything || any || loose.size > 0;
     },
     end() { kept.eyes.delete(id); },
   };
